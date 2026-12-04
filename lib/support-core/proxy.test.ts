@@ -52,6 +52,46 @@ describe('lib/support-core/proxy', () => {
     expect(getGuaranteedClientIp(requestWithHeaders({ 'cf-connecting-ip': 'not-an-ip' }))).toBeNull()
   })
 
+  it('getGuaranteedClientIp ignores X-Real-IP and X-Forwarded-By default', () => {
+    expect(getGuaranteedClientIp(requestWithHeaders({ 'x-real-ip': '203.0.113.9' }))).toBeNull()
+    expect(getGuaranteedClientIp(requestWithHeaders({ 'x-forwarded-for': '203.0.113.9' }))).toBeNull()
+    expect(
+      getGuaranteedClientIp(requestWithHeaders({ 'x-real-ip': '203.0.113.9', 'x-forwarded-for': '1.2.3.4' })),
+    ).toBeNull()
+    expect(getGuaranteedClientIp(requestWithHeaders({ 'x-real-ip': '', 'cf-connecting-ip': '203.0.113.9' }))).toBe(
+      '203.0.113.9',
+    )
+  })
+
+  it('getGuaranteedClientIp trusts a single X-Real-IP when SUPPORT_CORE_TRUST_X_REAL_IP=true', () => {
+    vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
+    expect(getGuaranteedClientIp(requestWithHeaders({ 'x-real-ip': '203.0.113.9' }))).toBe('203.0.113.9')
+    vi.unstubAllEnvs()
+  })
+
+  it('getGuaranteedClientIp rejects multiple X-Real-IP values', () => {
+    vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
+    expect(getGuaranteedClientIp(requestWithHeaders({ 'x-real-ip': '203.0.113.9, 198.51.100.4' }))).toBeNull()
+    expect(getGuaranteedClientIp(requestWithHeaders({ 'x-real-ip': '203.0.113.9 198.51.100.4' }))).toBeNull()
+    vi.unstubAllEnvs()
+  })
+
+  it('getGuaranteedClientIp rejects invalid X-Real-IP', () => {
+    vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
+    expect(getGuaranteedClientIp(requestWithHeaders({ 'x-real-ip': 'not-an-ip' }))).toBeNull()
+    expect(getGuaranteedClientIp(requestWithHeaders({ 'x-real-ip': '' }))).toBeNull()
+    vi.unstubAllEnvs()
+  })
+
+  it('getGuaranteedClientIp never trusts X-Forwarded-For even when flag is enabled', () => {
+    vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
+    expect(getGuaranteedClientIp(requestWithHeaders({ 'x-forwarded-for': '203.0.113.9' }))).toBeNull()
+    expect(
+      getGuaranteedClientIp(requestWithHeaders({ 'x-real-ip': '203.0.113.9', 'x-forwarded-for': '1.2.3.4' })),
+    ).toBe('203.0.113.9')
+    vi.unstubAllEnvs()
+  })
+
   it('isSameOrigin allows matching origin and missing origin', () => {
     const same = new Request('http://localhost/api/support-core/session', {
       headers: { origin: 'http://localhost' },

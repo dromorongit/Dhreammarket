@@ -140,4 +140,55 @@ describe('app/api/support-core/session', () => {
 
     vi.unstubAllGlobals()
   })
+
+  it('forwards a trusted X-Real-IP as X-Forwarded-For only when SUPPORT_CORE_TRUST_X_REAL_IP=true', async () => {
+    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+    vi.stubEnv('SUPPORT_CORE_S2S_SECRET', 's2s-secret')
+    vi.stubEnv('SUPPORT_CORE_PROXY_SECRET', 'proxy-secret')
+    vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
+
+    const backend = new Response(
+      JSON.stringify({ session_id: 's1', session_token: 'token-abc', expires_at: '2026-12-05T00:00:00Z' }),
+      { status: 201, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: {},
+        headers: { 'x-real-ip': '203.0.113.9' },
+      }),
+    )
+    expect(res.status).toBe(201)
+
+    const calls = (globalThis.fetch as ReturnType<typeof vi.fn> & { mock: { calls: unknown[] } }).mock.calls
+    const [, init] = calls[0] as [string, RequestInit]
+    expect(init.headers).toMatchObject({ 'X-Forwarded-For': '203.0.113.9', 'X-Proxy-Secret': 'proxy-secret' })
+  })
+
+  it('does not forward X-Forwarded-For from the browser when SUPPORT_CORE_TRUST_X_REAL_IP is unset', async () => {
+    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+    vi.stubEnv('SUPPORT_CORE_S2S_SECRET', 's2s-secret')
+    vi.stubEnv('SUPPORT_CORE_PROXY_SECRET', 'proxy-secret')
+
+    const backend = new Response(
+      JSON.stringify({ session_id: 's1', session_token: 'token-abc', expires_at: '2026-12-05T00:00:00Z' }),
+      { status: 201, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: {},
+        headers: { 'x-forwarded-for': '1.2.3.4' },
+      }),
+    )
+    expect(res.status).toBe(201)
+
+    const calls = (globalThis.fetch as ReturnType<typeof vi.fn> & { mock: { calls: unknown[] } }).mock.calls
+    const [, init] = calls[0] as [string, RequestInit]
+    expect(init.headers['X-Forwarded-For']).toBeUndefined()
+  })
 })

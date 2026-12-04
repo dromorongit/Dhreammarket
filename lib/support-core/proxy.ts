@@ -22,21 +22,39 @@ export function isSupportCoreEnabled(): boolean {
   return env('SUPPORT_CORE_ENABLED') === 'true'
 }
 
+export function isTrustXRealIpEnabled(): boolean {
+  return env('SUPPORT_CORE_TRUST_X_REAL_IP') === 'true'
+}
+
+function isSingleIp(value: string): boolean {
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return false
+  if (trimmed.includes(',')) return false
+  if (/\s/.test(trimmed)) return false
+  return /^[0-9a-fA-F:.]+$/.test(trimmed)
+}
+
 export function supportCoreNotFound(): NextResponse {
   return NextResponse.json({ error: 'Not found' }, { status: 404 })
 }
 
-// Client IP forwarded to the backend is taken ONLY from a header the hosting
-// platform guarantees (cf-connecting-ip). x-forwarded-for / x-real-ip are
-// client-forwardable and must never be trusted for rate-limit bucketing or
-// backend IP trust. When the guaranteed source is absent, return null: send
-// no IP to the backend and report it server-side.
+// Client IP forwarded to the backend is taken from cf-connecting-ip, the
+// header the hosting platform guarantees. x-forwarded-for is browser-supplied
+// and is never used as a client IP source. x-real-ip is accepted only as a
+// single validated IP when SUPPORT_CORE_TRUST_X_REAL_IP=true; otherwise it is
+// ignored. When no usable source is present, return null: send no IP to the
+// backend and report it server-side.
 export function getGuaranteedClientIp(headers: Headers): string | null {
   const cf = headers.get('cf-connecting-ip')
-  if (!cf) return null
-  const trimmed = cf.trim()
-  // Accept IPv4 or IPv6 only; reject anything that looks client-forged.
-  if (/^[0-9a-fA-F:.]+$/.test(trimmed) && trimmed.length > 0) return trimmed
+  if (cf) {
+    const trimmed = cf.trim()
+    if (/^[0-9a-fA-F:.]+$/.test(trimmed) && trimmed.length > 0) return trimmed
+    return null
+  }
+  if (isTrustXRealIpEnabled()) {
+    const real = headers.get('x-real-ip')
+    if (real && isSingleIp(real)) return real.trim()
+  }
   return null
 }
 
