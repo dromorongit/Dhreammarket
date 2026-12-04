@@ -39,19 +39,12 @@ export function supportCoreNotFound(): NextResponse {
   return NextResponse.json({ error: 'Not found' }, { status: 404 })
 }
 
-// Client IP forwarded to the backend is taken from cf-connecting-ip, the
-// header the hosting platform guarantees. x-forwarded-for is browser-supplied
-// and is never used as a client IP source. x-real-ip is accepted only as a
-// single validated IP when SUPPORT_CORE_TRUST_X_REAL_IP=true; otherwise it is
-// ignored. When no usable source is present, return null: send no IP to the
-// backend and report it server-side.
+// Client IP sent to the backend comes only from x-real-ip when
+// SUPPORT_CORE_TRUST_X_REAL_IP=true. cf-connecting-ip and x-forwarded-for are
+// never trusted as client IP sources: both can be spoofed. When no usable
+// source is present, return null: send no IP to the backend and report it
+// server-side.
 export function getGuaranteedClientIp(headers: Headers): string | null {
-  const cf = headers.get('cf-connecting-ip')
-  if (cf) {
-    const trimmed = cf.trim()
-    if (/^[0-9a-fA-F:.]+$/.test(trimmed) && trimmed.length > 0) return trimmed
-    return null
-  }
   if (isTrustXRealIpEnabled()) {
     const real = headers.get('x-real-ip')
     if (real && isSingleIp(real)) return real.trim()

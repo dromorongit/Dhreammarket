@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
 import { POST } from './route'
 import { getPrisma } from '@/lib/prisma'
-import { MAX_HANDOFFS_PER_DAY } from './route'
+import { MAX_HANDOFFS_PER_DAY, MAX_GLOBAL_HANDOFFS_PER_DAY } from './route'
 import { redactSensitiveText } from '@/lib/support-core/redact'
 
 const BASE_URL = 'http://localhost/api/support-core/handoff'
@@ -205,5 +205,40 @@ describe('app/api/support-core/handoff', () => {
     )
     expect(res.status).toBe(201)
     expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores spoofed cf-connecting-ip and x-forwarded-for', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })))
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'hi' },
+        headers: { 'cf-connecting-ip': '203.0.113.9', 'x-forwarded-for': '1.2.3.4' },
+      }),
+    )
+    expect(res.status).toBe(201)
+    expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(1)
+
+    const calls = (globalThis.fetch as ReturnType<typeof vi.fn> & { mock: { calls: unknown[] } }).mock.calls
+    const [, init] = calls[0] as [string, RequestInit]
+    expect(init.headers['X-Forwarded-For']).toBeUndefined()
+
+    vi.unstubAllGlobals()
+  })
+
+  it('reports the daily handoff count for both caps and creates one ticket', async () => {
+    mockPrisma.supportTicket.count.mockResolvedValue(0)
+    const res = await POST(buildRequest({ body: { message: 'hi' } }))
+    expect(res.status).toBe(201)
+    expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(1)
+    expect(mockPrisma.supportTicket.count).toHaveBeenCalledTimes(2)
+  })
+
+  it('enforces the global daily handoff cap as a backstop', async () => {
+    mockPrisma.supportTicket.count.mockResolvedValueOnce(MAX_GLOBAL_HANDOFFS_PER_DAY)
+    const res = await POST(buildRequest({ body: { message: 'hi' } }))
+    expect(res.status).toBe(429)
+    expect(mockPrisma.supportTicket.create).not.toHaveBeenCalled()
   })
 })

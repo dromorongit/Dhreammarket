@@ -44,12 +44,14 @@ describe('lib/support-core/proxy', () => {
     expect(res.status).toBe(404)
   })
 
-  it('getGuaranteedClientIp returns cf-connecting-ip only', () => {
-    expect(getGuaranteedClientIp(requestWithHeaders({ 'cf-connecting-ip': '203.0.113.9' }))).toBe('203.0.113.9')
+  it('getGuaranteedClientIp ignores cf-connecting-ip and x-forwarded-for', () => {
+    expect(getGuaranteedClientIp(requestWithHeaders({ 'cf-connecting-ip': '203.0.113.9' }))).toBeNull()
+    expect(getGuaranteedClientIp(requestWithHeaders({ 'cf-connecting-ip': '1.2.3.4', 'x-real-ip': '5.6.7.8' }))).toBeNull()
     expect(getGuaranteedClientIp(requestWithHeaders({ 'x-forwarded-for': '203.0.113.9' }))).toBeNull()
-    expect(getGuaranteedClientIp(requestWithHeaders({ 'x-real-ip': '198.51.100.4' }))).toBeNull()
-    expect(getGuaranteedClientIp(requestWithHeaders({}))).toBeNull()
+    expect(getGuaranteedClientIp(requestWithHeaders({ 'x-forwarded-for': '1.2.3.4, 5.6.7.8' }))).toBeNull()
+    expect(getGuaranteedClientIp(requestWithHeaders({ 'cf-connecting-ip': '203.0.113.9', 'x-forwarded-for': '1.2.3.4' }))).toBeNull()
     expect(getGuaranteedClientIp(requestWithHeaders({ 'cf-connecting-ip': 'not-an-ip' }))).toBeNull()
+    expect(getGuaranteedClientIp(requestWithHeaders({}))).toBeNull()
   })
 
   it('getGuaranteedClientIp ignores X-Real-IP and X-Forwarded-By default', () => {
@@ -58,9 +60,7 @@ describe('lib/support-core/proxy', () => {
     expect(
       getGuaranteedClientIp(requestWithHeaders({ 'x-real-ip': '203.0.113.9', 'x-forwarded-for': '1.2.3.4' })),
     ).toBeNull()
-    expect(getGuaranteedClientIp(requestWithHeaders({ 'x-real-ip': '', 'cf-connecting-ip': '203.0.113.9' }))).toBe(
-      '203.0.113.9',
-    )
+    expect(getGuaranteedClientIp(requestWithHeaders({ 'x-real-ip': '', 'cf-connecting-ip': '203.0.113.9' }))).toBeNull()
   })
 
   it('getGuaranteedClientIp trusts a single X-Real-IP when SUPPORT_CORE_TRUST_X_REAL_IP=true', () => {

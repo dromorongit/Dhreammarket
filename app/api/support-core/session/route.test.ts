@@ -101,7 +101,9 @@ describe('app/api/support-core/session', () => {
     expect(calls.length).toBe(1)
     const [url, init] = calls[0] as [string, RequestInit]
     expect(url).toBe('http://backend.example/ai-support/sessions')
-    expect(init.headers).toMatchObject({ 'X-S2S-Secret': 's2s-secret', 'X-Proxy-Secret': 'proxy-secret', 'X-Forwarded-For': '203.0.113.9' })
+    expect(init.headers).toMatchObject({ 'X-S2S-Secret': 's2s-secret' })
+    expect(init.headers['X-Forwarded-For']).toBeUndefined()
+    expect(init.headers['X-Proxy-Secret']).toBeUndefined()
 
     const cookie = res.headers.get('set-cookie') ?? ''
     expect(cookie).toContain('support_core_session=token-abc')
@@ -190,5 +192,31 @@ describe('app/api/support-core/session', () => {
     const calls = (globalThis.fetch as ReturnType<typeof vi.fn> & { mock: { calls: unknown[] } }).mock.calls
     const [, init] = calls[0] as [string, RequestInit]
     expect(init.headers['X-Forwarded-For']).toBeUndefined()
+  })
+
+  it('ignores spoofed cf-connecting-ip and x-forwarded-for', async () => {
+    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+    vi.stubEnv('SUPPORT_CORE_S2S_SECRET', 's2s-secret')
+    vi.stubEnv('SUPPORT_CORE_PROXY_SECRET', 'proxy-secret')
+
+    const backend = new Response(
+      JSON.stringify({ session_id: 's1', session_token: 'token-abc', expires_at: '2026-12-05T00:00:00Z' }),
+      { status: 201, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: {},
+        headers: { 'cf-connecting-ip': '203.0.113.9', 'x-forwarded-for': '1.2.3.4' },
+      }),
+    )
+    expect(res.status).toBe(201)
+
+    const calls = (globalThis.fetch as ReturnType<typeof vi.fn> & { mock: { calls: unknown[] } }).mock.calls
+    const [, init] = calls[0] as [string, RequestInit]
+    expect(init.headers['X-Forwarded-For']).toBeUndefined()
+    expect(init.headers['X-Proxy-Secret']).toBeUndefined()
   })
 })

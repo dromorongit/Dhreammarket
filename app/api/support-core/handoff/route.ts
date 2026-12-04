@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
-import { rateLimit } from '@/lib/rate-limit'
 import { randomBytes } from 'crypto'
 import {
   isSupportCoreEnabled,
@@ -8,6 +7,7 @@ import {
   isSameOrigin,
   isLoggedIn,
   getGuaranteedClientIp,
+  supportCoreRateLimit,
   buildProxyHeaders,
   forwardToBackend,
   SUPPORT_CORE_PATHS,
@@ -19,6 +19,10 @@ import { redactSensitiveText } from '@/lib/support-core/redact'
 export const dynamic = 'force-dynamic'
 
 export const MAX_HANDOFFS_PER_DAY = 5
+
+// Global daily handoff backstop: caps all handoffs across every guest/IP so a
+// single exhausted guest or shared NAT cannot be used to keep submitting.
+export const MAX_GLOBAL_HANDOFFS_PER_DAY = 100
 
 // Honeypot fields: real visitors never fill these; a non-empty value indicates a bot.
 const HONEYPOT_FIELDS = ['website', 'url', 'hp', 'confirm']
@@ -95,10 +99,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const rateLimitCheck = rateLimit('support-ticket')(request)
-  if (rateLimitCheck.success !== true) {
-    return rateLimitCheck.response
-  }
+  const ip = getGuaranteedClientIp(request.headers)
+  const rateLimit = supportCoreRateLimit(ip, 'handoff')
+  if (rateLimit.success !== true) return rateLimit.response
 
   try {
     const { token: guestToken, isNew } = await getGuestToken(request)
@@ -164,9 +167,17 @@ export async function POST(request: NextRequest) {
       return response
     }
 
-    // Cap handoffs per day per guest.
+    // Global daily handoff cap as a backstop across all guests and IPs.
     const todayStart = new Date()
     todayStart.setUTCHours(0, 0, 0, 0)
+    const globalTodayCount = await prisma.supportTicket.count({
+      where: { createdAt: { gte: todayStart } },
+    })
+    if (globalTodayCount >= MAX_GLOBAL_HANDOFFS_PER_DAY) {
+      return NextResponse.json({ error: 'Too many requests. Please try again later.' }, { status: 429 })
+    }
+
+    // Cap handoffs per day per guest.
     const todayCount = await prisma.supportTicket.count({
       where: { guestToken, createdAt: { gte: todayStart } },
     })

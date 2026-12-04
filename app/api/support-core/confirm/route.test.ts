@@ -114,4 +114,29 @@ describe('app/api/support-core/confirm', () => {
 
     vi.unstubAllGlobals()
   })
+
+  it('ignores spoofed cf-connecting-ip and x-forwarded-for', async () => {
+    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+
+    const backend = new Response(
+      JSON.stringify({ action: 'CONFIRM', text: 'confirmed', chunk_id: 'c1', title: 'T' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { message_id: 'm1', chunk_id: 'c1' },
+        cookies: { support_core_session: 'sess-token-xyz' },
+        headers: { 'cf-connecting-ip': '203.0.113.9', 'x-forwarded-for': '1.2.3.4' },
+      }),
+    )
+    expect(res.status).toBe(200)
+
+    const calls = (globalThis.fetch as ReturnType<typeof vi.fn> & { mock: { calls: unknown[] } }).mock.calls
+    const [, init] = calls[0] as [string, RequestInit]
+    expect(init.headers).toMatchObject({ 'X-Session-Token': 'sess-token-xyz' })
+    expect(init.headers['X-Forwarded-For']).toBeUndefined()
+  })
 })
