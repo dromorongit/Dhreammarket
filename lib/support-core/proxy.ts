@@ -11,6 +11,7 @@ export const SUPPORT_CORE_PATHS = {
   chat: '/ai-support/chat',
   feedback: '/ai-support/feedback',
   confirm: '/ai-support/confirm',
+  handoff: '/ai-support/handoff',
 } as const
 
 // Server-only env, never shipped to the browser.
