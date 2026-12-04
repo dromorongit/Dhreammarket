@@ -1,0 +1,143 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { NextRequest } from 'next/server'
+import { POST } from './route'
+
+const BASE_URL = 'http://localhost/api/support-core/session'
+
+function buildRequest(opts: {
+  body?: unknown
+  cookies?: Record<string, string>
+  headers?: Record<string, string>
+  url?: string
+}): NextRequest {
+  const headers: Record<string, string> = { ...(opts.headers ?? {}) }
+  if (opts.cookies) {
+    headers['cookie'] = Object.entries(opts.cookies)
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ')
+  }
+  return new NextRequest(opts.url ?? BASE_URL, {
+    method: 'POST',
+    headers,
+    ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+  })
+}
+
+function mockFetch(response: Response): ReturnType<typeof vi.stubGlobal> {
+  return vi.stubGlobal('fetch', vi.fn(async () => response))
+}
+
+describe('app/api/support-core/session', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.unstubAllEnvs()
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  it('returns 404 when the flag is off', async () => {
+    vi.stubEnv('SUPPORT_CORE_ENABLED', 'false')
+    const res = await POST(buildRequest({}))
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'Not found' })
+  })
+
+  it('returns 404 when the flag is unset', async () => {
+    const res = await POST(buildRequest({}))
+    expect(res.status).toBe(404)
+  })
+
+  it('rejects cross-origin requests', async () => {
+    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    const res = await POST(buildRequest({ body: {}, headers: { origin: 'https://evil.example' } }))
+    expect(res.status).toBe(403)
+  })
+
+  it('rejects logged-in visitors (anonymous only)', async () => {
+    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    const res = await POST(buildRequest({ body: {}, cookies: { token: 'logged-in-token' } }))
+    expect(res.status).toBe(403)
+  })
+
+  it('rejects oversize bodies', async () => {
+    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    const res = await POST(
+      buildRequest({
+        body: { message: 'x'.repeat(5000) },
+        headers: { 'content-length': String(5000) },
+      }),
+    )
+    expect(res.status).toBe(413)
+  })
+
+  it('creates a session and stores the token in an HttpOnly Secure cookie, never in the body', async () => {
+    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+    vi.stubEnv('SUPPORT_CORE_S2S_SECRET', 's2s-secret')
+    vi.stubEnv('SUPPORT_CORE_PROXY_SECRET', 'proxy-secret')
+
+    const backend = new Response(
+      JSON.stringify({ session_id: 's1', session_token: 'token-abc', expires_at: '2026-12-05T00:00:00Z' }),
+      { status: 201, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: {},
+        headers: { 'cf-connecting-ip': '203.0.113.9' },
+      }),
+    )
+    expect(res.status).toBe(201)
+    const json = await res.json()
+    expect(json.session_id).toBe('s1')
+    expect(json.expires_at).toBe('2026-12-05T00:00:00Z')
+    expect(json.session_token).toBeUndefined()
+
+    const calls = (globalThis.fetch as ReturnType<typeof vi.fn> & { mock: { calls: unknown[] } }).mock.calls
+    expect(calls.length).toBe(1)
+    const [url, init] = calls[0] as [string, RequestInit]
+    expect(url).toBe('http://backend.example/ai-support/sessions')
+    expect(init.headers).toMatchObject({ 'X-S2S-Secret': 's2s-secret', 'X-Proxy-Secret': 'proxy-secret', 'X-Forwarded-For': '203.0.113.9' })
+
+    const cookie = res.headers.get('set-cookie') ?? ''
+    expect(cookie).toContain('support_core_session=token-abc')
+    expect(cookie).toContain('HttpOnly')
+    expect(cookie).toContain('Secure')
+  })
+
+  it('strips secrets from backend error responses', async () => {
+    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+
+    const backend = new Response(
+      JSON.stringify({ error: 'forbidden', requestId: 'r1', session_token: 'leaked-token' }),
+      { status: 403, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(buildRequest({ body: {} }))
+    expect(res.status).toBe(403)
+    const json = await res.json()
+    expect(json.session_token).toBeUndefined()
+    expect(json.error).toBe('forbidden')
+  })
+
+  it('returns a safe 502 when the backend times out or errors', async () => {
+    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new Error('backend timed out')
+    }))
+
+    const res = await POST(buildRequest({ body: {} }))
+    expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({ error: 'Upstream unavailable. Please try again later.' })
+
+    vi.unstubAllGlobals()
+  })
+})
