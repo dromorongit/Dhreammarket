@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import {
-  isSupportCoreEnabled,
+  isSupportCoreAccessAllowed,
   supportCoreNotFound,
   isSameOrigin,
   isLoggedIn,
@@ -19,7 +19,7 @@ export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
 export async function POST(request: NextRequest) {
-  if (!isSupportCoreEnabled()) return supportCoreNotFound()
+  if (!(await isSupportCoreAccessAllowed(request))) return supportCoreNotFound()
 
   if (!isSameOrigin(request)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

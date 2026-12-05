@@ -1,17 +1,27 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
+import { createHash } from 'crypto'
+import { SignJWT } from 'jose'
 import {
+  isSupportCoreAccessAllowed,
   isSupportCoreEnabled,
+  isSupportCorePreview,
+  supportCoreMode,
   supportCoreNotFound,
   getGuaranteedClientIp,
   isSameOrigin,
   supportCoreRateLimit,
+  supportCorePreviewKeyRateLimit,
   readJsonBody,
   buildProxyHeaders,
   redactSecrets,
   setSessionCookie,
   SUPPORT_CORE_SESSION_COOKIE,
+  SUPPORT_CORE_PREVIEW_COOKIE,
   MAX_REQUEST_BODY_BYTES,
+  signSupportCorePreviewToken,
+  verifySupportCorePreviewCookie,
+  isSupportCorePreviewKeyValid,
 } from '@/lib/support-core/proxy'
 
 function requestWithHeaders(headers: Record<string, string>): Headers {
@@ -28,15 +38,35 @@ describe('lib/support-core/proxy', () => {
     vi.unstubAllEnvs()
   })
 
-  it('isSupportCoreEnabled is false unless SUPPORT_CORE_ENABLED=true', () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'false')
-    expect(isSupportCoreEnabled()).toBe(false)
+  it('supportCoreMode defaults to off and rejects invalid values', () => {
+    expect(supportCoreMode()).toBe('off')
+
+    vi.stubEnv('SUPPORT_CORE_MODE', 'off')
+    expect(supportCoreMode()).toBe('off')
+
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    expect(supportCoreMode()).toBe('preview')
+
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
+    expect(supportCoreMode()).toBe('on')
+
+    vi.stubEnv('SUPPORT_CORE_MODE', 'maybe')
+    expect(supportCoreMode()).toBe('off')
+
+    vi.stubEnv('SUPPORT_CORE_MODE', '')
+    expect(supportCoreMode()).toBe('off')
 
     vi.unstubAllEnvs()
-    expect(isSupportCoreEnabled()).toBe(false)
+  })
 
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+  it('isSupportCoreEnabled is true only in on mode', () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'off')
+    expect(isSupportCoreEnabled()).toBe(false)
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    expect(isSupportCoreEnabled()).toBe(false)
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     expect(isSupportCoreEnabled()).toBe(true)
+    vi.unstubAllEnvs()
   })
 
   it('supportCoreNotFound returns 404', () => {
@@ -180,5 +210,160 @@ describe('lib/support-core/proxy', () => {
     expect(cookie).toContain('Secure')
     expect(cookie.toLowerCase()).toContain('samesite=lax')
     expect(cookie).toContain('Path=/')
+  })
+})
+
+describe('preview mode access', () => {
+  function previewRequest(token: string | null): NextRequest {
+    const headers: Record<string, string> = {}
+    if (token !== null) headers['cookie'] = `${SUPPORT_CORE_PREVIEW_COOKIE}=${token}`
+    return new NextRequest('http://localhost/support-preview', { headers })
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.unstubAllEnvs()
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  it('off mode is never accessible', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'off')
+    expect(await isSupportCoreAccessAllowed(previewRequest(null))).toBe(false)
+    expect(await isSupportCoreAccessAllowed(previewRequest('some-token'))).toBe(false)
+  })
+
+  it('preview mode is inaccessible without a cookie', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    expect(await isSupportCoreAccessAllowed(previewRequest(null))).toBe(false)
+  })
+
+  it('preview mode is accessible with a valid signed cookie', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
+    const token = await signSupportCorePreviewToken()
+    expect(await isSupportCoreAccessAllowed(previewRequest(token))).toBe(true)
+  })
+
+  it('preview mode rejects a forged cookie (wrong signature)', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'wrong')
+    const forged = await signSupportCorePreviewToken()
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'right')
+    expect(await isSupportCoreAccessAllowed(previewRequest(forged))).toBe(false)
+  })
+
+  it('preview mode rejects an expired cookie', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
+    const secret = new TextEncoder().encode('secret')
+    const expired = await new SignJWT({})
+      .setProtectedHeader({ alg: 'HS256' })
+      .setExpirationTime(Math.floor(Date.now() / 1000) - 100)
+      .sign(secret)
+    expect(await isSupportCoreAccessAllowed(previewRequest(expired))).toBe(false)
+  })
+
+  it('on mode is accessible without a cookie', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
+    expect(await isSupportCoreAccessAllowed(previewRequest(null))).toBe(true)
+  })
+
+  it('invalid mode is treated as off', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'not-a-mode')
+    expect(await isSupportCoreAccessAllowed(previewRequest(null))).toBe(false)
+    expect(await isSupportCoreAccessAllowed(previewRequest('token'))).toBe(false)
+  })
+})
+
+describe('preview cookie signing', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.unstubAllEnvs()
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  it('signs and verifies a token round trip', async () => {
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
+    const token = await signSupportCorePreviewToken()
+    expect(typeof token).toBe('string')
+    expect(token.length).toBeGreaterThan(0)
+    expect(await verifySupportCorePreviewCookie(token)).toBe(true)
+  })
+
+  it('rejects a tampered cookie', async () => {
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
+    const token = await signSupportCorePreviewToken()
+    const tampered = token.slice(0, -2) + '00'
+    expect(await verifySupportCorePreviewCookie(tampered)).toBe(false)
+  })
+
+  it('returns false when the signing secret is not configured', async () => {
+    expect(await verifySupportCorePreviewCookie('anything')).toBe(false)
+  })
+})
+
+describe('preview key validation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.unstubAllEnvs()
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  it('validates a key whose SHA-256 matches SUPPORT_CORE_PREVIEW_KEY_HASH', async () => {
+    const key = 'preview-tester-key-123'
+    const hash = createHash('sha256').update(key).digest('hex')
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_KEY_HASH', hash)
+    expect(isSupportCorePreviewKeyValid(key)).toBe(true)
+  })
+
+  it('rejects a wrong key', async () => {
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_KEY_HASH', createHash('sha256').update('real-key').digest('hex'))
+    expect(isSupportCorePreviewKeyValid('wrong-key')).toBe(false)
+  })
+
+  it('returns false when the hash env is missing or invalid', async () => {
+    expect(isSupportCorePreviewKeyValid('any-key')).toBe(false)
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_KEY_HASH', 'not-hex')
+    expect(isSupportCorePreviewKeyValid('any-key')).toBe(false)
+  })
+
+  it('rejects empty or non-string keys', async () => {
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_KEY_HASH', createHash('sha256').update('k').digest('hex'))
+    expect(isSupportCorePreviewKeyValid('')).toBe(false)
+    expect(isSupportCorePreviewKeyValid(null)).toBe(false)
+    expect(isSupportCorePreviewKeyValid(123)).toBe(false)
+  })
+})
+
+describe('preview key rate limit', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.unstubAllEnvs()
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('allows attempts up to the limit then rejects', () => {
+    const ip = '203.0.113.9'
+    for (let i = 0; i < 5; i++) {
+      expect(supportCorePreviewKeyRateLimit(ip).success).toBe(true)
+    }
+    const limited = supportCorePreviewKeyRateLimit(ip)
+    expect(limited.success).toBe(false)
+    expect(limited.response.status).toBe(429)
   })
 })

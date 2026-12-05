@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
+import { SignJWT } from 'jose'
 import { POST } from './route'
+import {
+  signSupportCorePreviewToken,
+  SUPPORT_CORE_PREVIEW_COOKIE,
+} from '@/lib/support-core/proxy'
 
 const BASE_URL = 'http://localhost/api/support-core/session'
 
@@ -39,7 +44,7 @@ describe('app/api/support-core/session', () => {
   })
 
   it('returns 404 when the flag is off', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'false')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'off')
     const res = await POST(buildRequest({}))
     expect(res.status).toBe(404)
     expect(await res.json()).toEqual({ error: 'Not found' })
@@ -51,19 +56,19 @@ describe('app/api/support-core/session', () => {
   })
 
   it('rejects cross-origin requests', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     const res = await POST(buildRequest({ body: {}, headers: { origin: 'https://evil.example' } }))
     expect(res.status).toBe(403)
   })
 
   it('rejects logged-in visitors (anonymous only)', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     const res = await POST(buildRequest({ body: {}, cookies: { token: 'logged-in-token' } }))
     expect(res.status).toBe(403)
   })
 
   it('rejects oversize bodies', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     const res = await POST(
       buildRequest({
         body: { message: 'x'.repeat(5000) },
@@ -74,7 +79,7 @@ describe('app/api/support-core/session', () => {
   })
 
   it('creates a session and stores the token in an HttpOnly Secure cookie, never in the body', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
     vi.stubEnv('SUPPORT_CORE_S2S_SECRET', 's2s-secret')
     vi.stubEnv('SUPPORT_CORE_PROXY_SECRET', 'proxy-secret')
@@ -112,7 +117,7 @@ describe('app/api/support-core/session', () => {
   })
 
   it('strips secrets from backend error responses', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
 
     const backend = new Response(
@@ -129,7 +134,7 @@ describe('app/api/support-core/session', () => {
   })
 
   it('returns a safe 502 when the backend times out or errors', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
 
     vi.stubGlobal('fetch', vi.fn(async () => {
@@ -144,7 +149,7 @@ describe('app/api/support-core/session', () => {
   })
 
   it('forwards a trusted X-Real-IP as X-Forwarded-For only when SUPPORT_CORE_TRUST_X_REAL_IP=true', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
     vi.stubEnv('SUPPORT_CORE_S2S_SECRET', 's2s-secret')
     vi.stubEnv('SUPPORT_CORE_PROXY_SECRET', 'proxy-secret')
@@ -170,7 +175,7 @@ describe('app/api/support-core/session', () => {
   })
 
   it('does not forward X-Forwarded-For from the browser when SUPPORT_CORE_TRUST_X_REAL_IP is unset', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
     vi.stubEnv('SUPPORT_CORE_S2S_SECRET', 's2s-secret')
     vi.stubEnv('SUPPORT_CORE_PROXY_SECRET', 'proxy-secret')
@@ -195,7 +200,7 @@ describe('app/api/support-core/session', () => {
   })
 
   it('ignores spoofed cf-connecting-ip and x-forwarded-for', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
     vi.stubEnv('SUPPORT_CORE_S2S_SECRET', 's2s-secret')
     vi.stubEnv('SUPPORT_CORE_PROXY_SECRET', 'proxy-secret')
@@ -218,5 +223,90 @@ describe('app/api/support-core/session', () => {
     const [, init] = calls[0] as [string, RequestInit]
     expect(init.headers['X-Forwarded-For']).toBeUndefined()
     expect(init.headers['X-Proxy-Secret']).toBeUndefined()
+  })
+})
+
+describe('preview mode gating', () => {
+  function previewRequest(cookie: string | null, body: unknown = {}): NextRequest {
+    const headers: Record<string, string> = {}
+    if (cookie !== null) headers['cookie'] = `${SUPPORT_CORE_PREVIEW_COOKIE}=${cookie}`
+    return new NextRequest(BASE_URL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    })
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.unstubAllEnvs()
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  it('returns 404 in off mode', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'off')
+    const res = await POST(previewRequest(null))
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'Not found' })
+  })
+
+  it('returns 404 in preview mode without a cookie', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    const res = await POST(previewRequest(null))
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'Not found' })
+  })
+
+  it('does not return 404 in preview mode with a valid signed cookie', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
+    const token = await signSupportCorePreviewToken()
+    const res = await POST(previewRequest(token))
+    // No SUPPORT_CORE_BASE_URL is configured, so the gate passes and the
+    // request fails at the backend call with a safe 502 instead of 404.
+    expect(res.status).toBe(502)
+  })
+
+  it('returns 404 in preview mode with a forged cookie', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'wrong')
+    const forged = await signSupportCorePreviewToken()
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'right')
+    const res = await POST(previewRequest(forged))
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'Not found' })
+  })
+
+  it('returns 404 in preview mode with an expired cookie', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
+    const secret = new TextEncoder().encode('secret')
+    const expired = await new SignJWT({})
+      .setProtectedHeader({ alg: 'HS256' })
+      .setExpirationTime(Math.floor(Date.now() / 1000) - 100)
+      .sign(secret)
+    const res = await POST(previewRequest(expired))
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'Not found' })
+  })
+
+  it('works in on mode without a cookie', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+    vi.stubEnv('SUPPORT_CORE_S2S_SECRET', 's2s-secret')
+    vi.stubEnv('SUPPORT_CORE_PROXY_SECRET', 'proxy-secret')
+
+    const backend = new Response(
+      JSON.stringify({ session_id: 's1', session_token: 't', expires_at: '2026-12-05T00:00:00Z' }),
+      { status: 201, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(previewRequest(null, {}))
+    expect(res.status).toBe(201)
   })
 })

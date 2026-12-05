@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { checkRateLimit } from '@/lib/rate-limit'
+import { createHash, timingSafeEqual } from 'crypto'
+import { SignJWT, jwtVerify } from 'jose'
 
 export const SUPPORT_CORE_SESSION_COOKIE = 'support_core_session'
+export const SUPPORT_CORE_PREVIEW_COOKIE = 'support_core_preview'
 export const BACKEND_REQUEST_TIMEOUT_MS = 10000
 export const MAX_REQUEST_BODY_BYTES = 4096
 
@@ -14,13 +17,140 @@ export const SUPPORT_CORE_PATHS = {
   handoff: '/ai-support/handoff',
 } as const
 
+// Preview key attempts are rate limited strictly so the preview key cannot be
+// brute-forced through the website.
+export const SUPPORT_CORE_PREVIEW_KEY_RATE_LIMIT = { windowMs: 15 * 60 * 1000, maxRequests: 5 }
+
+// Preview cookie lives for one week.
+export const SUPPORT_CORE_PREVIEW_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 7
+
+export type SupportCoreMode = 'off' | 'preview' | 'on'
+
 // Server-only env, never shipped to the browser.
 function env(key: string): string | undefined {
   return process.env[key]
 }
 
+// SUPPORT_CORE_MODE replaces SUPPORT_CORE_ENABLED: off | preview | on,
+// default off; missing or invalid means off.
+export function supportCoreMode(): SupportCoreMode {
+  const value = env('SUPPORT_CORE_MODE')
+  if (value === 'preview' || value === 'on') return value
+  return 'off'
+}
+
 export function isSupportCoreEnabled(): boolean {
-  return env('SUPPORT_CORE_ENABLED') === 'true'
+  return supportCoreMode() === 'on'
+}
+
+export function isSupportCorePreview(): boolean {
+  return supportCoreMode() === 'preview'
+}
+
+export function getSupportCorePreviewCookie(request: NextRequest): string | null {
+  return request.cookies.get(SUPPORT_CORE_PREVIEW_COOKIE)?.value ?? null
+}
+
+function previewSigningSecret(): Uint8Array | null {
+  const secret = env('SUPPORT_CORE_PREVIEW_SECRET')
+  if (!secret || secret.length === 0) return null
+  return new TextEncoder().encode(secret)
+}
+
+// Sign a preview cookie token (signature + expiry). Throws when the signing
+// secret is not configured.
+export async function signSupportCorePreviewToken(): Promise<string> {
+  const secret = previewSigningSecret()
+  if (!secret) throw new Error('SUPPORT_CORE_PREVIEW_SECRET is not configured')
+  return new SignJWT({})
+    .setProtectedHeader({ alg: 'HS256' })
+    .setExpirationTime(`${SUPPORT_CORE_PREVIEW_COOKIE_MAX_AGE_SECONDS}s`)
+    .sign(secret)
+}
+
+// Verify a preview cookie token: valid signature and not expired. Fail closed.
+export async function verifySupportCorePreviewCookie(token: string): Promise<boolean> {
+  const secret = previewSigningSecret()
+  if (!secret) return false
+  try {
+    await jwtVerify(token, secret)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function setSupportCorePreviewCookie(response: NextResponse, token: string): void {
+  response.cookies.set({
+    name: SUPPORT_CORE_PREVIEW_COOKIE,
+    value: token,
+    httpOnly: true,
+    secure: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: SUPPORT_CORE_PREVIEW_COOKIE_MAX_AGE_SECONDS,
+  })
+}
+
+export function clearSupportCorePreviewCookie(response: NextResponse): void {
+  response.cookies.set({
+    name: SUPPORT_CORE_PREVIEW_COOKIE,
+    value: '',
+    httpOnly: true,
+    secure: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 0,
+  })
+}
+
+// Access decision for Chloe and every support-core route:
+// on: always accessible. preview: only with a valid, unexpired cookie. off: never.
+export async function isSupportCoreAccessAllowed(request: NextRequest): Promise<boolean> {
+  const mode = supportCoreMode()
+  if (mode === 'on') return true
+  if (mode === 'preview') {
+    const token = getSupportCorePreviewCookie(request)
+    return token !== null && (await verifySupportCorePreviewCookie(token))
+  }
+  return false
+}
+
+export function supportCorePreviewKeyRateLimit(
+  ip: string | null,
+): { success: true } | { success: false; response: NextResponse } {
+  const key = `${ip ?? 'unknown'}:support-core:preview-key`
+  const result = checkRateLimit(key, SUPPORT_CORE_PREVIEW_KEY_RATE_LIMIT)
+  if (!result.success) {
+    return {
+      success: false,
+      response: NextResponse.json(
+        { error: 'Too many requests. Please try again later.' },
+        { status: 429 },
+      ),
+    }
+  }
+  return { success: true }
+}
+
+export function supportCorePreviewKeyHash(key: string): Buffer {
+  return createHash('sha256').update(key).digest()
+}
+
+function expectedSupportCorePreviewKeyHash(): Buffer | null {
+  const hex = env('SUPPORT_CORE_PREVIEW_KEY_HASH')
+  if (!hex || hex.length !== 64) return null
+  const buf = Buffer.from(hex, 'hex')
+  return buf.length === 32 ? buf : null
+}
+
+// Constant-time comparison of the SHA-256 of the submitted preview key against
+// SUPPORT_CORE_PREVIEW_KEY_HASH. Never logs or echoes the key.
+export function isSupportCorePreviewKeyValid(key: unknown): boolean {
+  if (typeof key !== 'string' || key.length === 0) return false
+  const expected = expectedSupportCorePreviewKeyHash()
+  if (!expected) return false
+  return timingSafeEqual(supportCorePreviewKeyHash(key), expected)
 }
 
 export function isTrustXRealIpEnabled(): boolean {

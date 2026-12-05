@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
 import {
-  isSupportCoreEnabled,
+  isSupportCoreAccessAllowed,
   supportCoreNotFound,
   isSameOrigin,
   isLoggedIn,
@@ -46,7 +46,7 @@ async function findGuestConversation(prisma: ReturnType<typeof getPrisma>, guest
 // No ticket id is accepted from the browser. Only message text, sender and time
 // are exposed; no staff ids or internal fields.
 export async function GET(request: NextRequest) {
-  if (!isSupportCoreEnabled()) return supportCoreNotFound()
+  if (!(await isSupportCoreAccessAllowed(request))) return supportCoreNotFound()
 
   if (!isSameOrigin(request)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -101,7 +101,7 @@ export async function GET(request: NextRequest) {
 // conversation. Follows the existing resolved/closed ticket status rule: a guest
 // reply reopens a resolved or closed ticket and the status is reported back.
 export async function POST(request: NextRequest) {
-  if (!isSupportCoreEnabled()) return supportCoreNotFound()
+  if (!(await isSupportCoreAccessAllowed(request))) return supportCoreNotFound()
 
   if (!isSameOrigin(request)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

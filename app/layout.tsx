@@ -1,3 +1,4 @@
+import { cookies } from 'next/headers'
 import type { Metadata, Viewport } from 'next'
 import './globals.css'
 import { Navbar } from '@/components/Navbar'
@@ -9,7 +10,7 @@ import { CookieConsentBanner } from '@/components/CookieConsentBanner'
 import { OrganizationJsonLd } from '@/components/seo/OrganizationJsonLd'
 import GoogleAnalytics from '@/components/GoogleAnalytics'
 import { getServerSession } from '@/lib/auth'
-import { isSupportCoreEnabled } from '@/lib/support-core/proxy'
+import { supportCoreMode, SUPPORT_CORE_PREVIEW_COOKIE, verifySupportCorePreviewCookie } from '@/lib/support-core/proxy'
 import { isReturnsFlowEnabled } from '@/lib/feature-flags'
 import WaitlistPromo from '@/components/WaitlistPromo'
 import { SupportChatWidget } from '@/components/support-ai/support-chat-widget'
@@ -53,7 +54,11 @@ export default async function RootLayout({
 }) {
   const session = await getServerSession()
   const returnsFlowEnabled = isReturnsFlowEnabled()
-  const showChloe = shouldShowChloe(isSupportCoreEnabled(), session !== null)
+  const mode = supportCoreMode()
+  const previewToken = cookies().get(SUPPORT_CORE_PREVIEW_COOKIE)?.value ?? null
+  const supportCoreAccessible =
+    mode === 'on' || (mode === 'preview' && previewToken !== null && (await verifySupportCorePreviewCookie(previewToken)))
+  const showChloe = shouldShowChloe(supportCoreAccessible, session !== null)
 
   return (
     <html lang="en">

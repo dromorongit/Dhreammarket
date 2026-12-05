@@ -86,7 +86,7 @@ const baseConversation = {
 describe('app/api/support-core/thread', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     mockGetPrisma.mockReturnValue(mockPrisma)
     mockCheckRateLimit.mockReturnValue({ success: true })
 
@@ -114,7 +114,7 @@ describe('app/api/support-core/thread', () => {
   })
 
   it('returns 404 when the flag is off', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'false')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'off')
     const res = await GET(buildRequest({}))
     expect(res.status).toBe(404)
     expect(await res.json()).toEqual({ error: 'Not found' })

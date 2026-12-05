@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
 import { randomBytes } from 'crypto'
 import {
-  isSupportCoreEnabled,
+  isSupportCoreAccessAllowed,
   supportCoreNotFound,
   isSameOrigin,
   isLoggedIn,
@@ -89,7 +89,7 @@ async function createConversationForTicket(ticketId: string, guestToken?: string
 // admins in-app, then best-effort calls the backend handoff. A backend failure
 // never loses the site ticket.
 export async function POST(request: NextRequest) {
-  if (!isSupportCoreEnabled()) return supportCoreNotFound()
+  if (!(await isSupportCoreAccessAllowed(request))) return supportCoreNotFound()
 
   if (!isSameOrigin(request)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

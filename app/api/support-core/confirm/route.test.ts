@@ -39,31 +39,31 @@ describe('app/api/support-core/confirm', () => {
   })
 
   it('returns 404 when the flag is off', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'false')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'off')
     const res = await POST(buildRequest({ body: { message_id: 'm1', chunk_id: 'c1' } }))
     expect(res.status).toBe(404)
   })
 
   it('rejects cross-origin requests', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     const res = await POST(buildRequest({ body: { message_id: 'm1', chunk_id: 'c1' }, headers: { origin: 'https://evil.example' } }))
     expect(res.status).toBe(403)
   })
 
   it('rejects logged-in visitors', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     const res = await POST(buildRequest({ body: { message_id: 'm1', chunk_id: 'c1' }, cookies: { token: 'logged-in-token' } }))
     expect(res.status).toBe(403)
   })
 
   it('returns 401 when there is no support session cookie', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     const res = await POST(buildRequest({ body: { message_id: 'm1', chunk_id: 'c1' } }))
     expect(res.status).toBe(401)
   })
 
   it('validates required fields', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     const missing = await POST(buildRequest({ body: {} }))
     expect(missing.status).toBe(400)
 
@@ -72,7 +72,7 @@ describe('app/api/support-core/confirm', () => {
   })
 
   it('forwards the session token and relays a successful confirmation', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
 
     const backend = new Response(
@@ -99,7 +99,7 @@ describe('app/api/support-core/confirm', () => {
   })
 
   it('returns a safe 502 when the backend is unreachable', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
 
     vi.stubGlobal('fetch', vi.fn(async () => {
@@ -116,7 +116,7 @@ describe('app/api/support-core/confirm', () => {
   })
 
   it('ignores spoofed cf-connecting-ip and x-forwarded-for', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
 
     const backend = new Response(

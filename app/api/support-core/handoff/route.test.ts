@@ -71,7 +71,7 @@ const baseTicket = {
 describe('app/api/support-core/handoff', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'true')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     mockGetPrisma.mockReturnValue(mockPrisma)
 
     mockPrisma.supportConversation.findFirst.mockResolvedValue(null)
@@ -93,7 +93,7 @@ describe('app/api/support-core/handoff', () => {
   })
 
   it('returns 404 when the flag is off', async () => {
-    vi.stubEnv('SUPPORT_CORE_ENABLED', 'false')
+    vi.stubEnv('SUPPORT_CORE_MODE', 'off')
     const res = await POST(
       buildRequest({ body: { message: 'hi' }, headers: { 'cf-connecting-ip': '1.1.1.1' } }),
     )
