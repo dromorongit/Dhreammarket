@@ -182,16 +182,27 @@ export function getGuaranteedClientIp(headers: Headers): string | null {
   return null
 }
 
-// Same-origin guard: when an Origin header is present it must match the
-// request's own origin. Missing origin (non-browser callers) is allowed.
+// Allowed origins for same-origin checks on support-core and support-preview
+// routes. Comma-separated list of origins (scheme + host + port) read from
+// SUPPORT_CORE_ALLOWED_ORIGIN. Behind Railway's proxy, request.url resolves to
+// an internal hostname, so Origin must be compared against this explicit
+// server-side allowlist, not against request.url.origin. Host and
+// X-Forwarded-Host are never trusted as they are client-controlled.
+function allowedOrigins(): string[] {
+  const value = env('SUPPORT_CORE_ALLOWED_ORIGIN')
+  if (!value || value.length === 0) return []
+  return value.split(',').map((o) => o.trim()).filter(Boolean)
+}
+
+// Same-origin guard: the Origin header must match an entry in
+// SUPPORT_CORE_ALLOWED_ORIGIN. Missing or null origin is rejected (fail
+// closed). Host and X-Forwarded-Host are never trusted.
 export function isSameOrigin(request: NextRequest): boolean {
   const origin = request.headers.get('origin')
-  if (!origin) return true
-  try {
-    return origin === new URL(request.url).origin
-  } catch {
-    return false
-  }
+  if (!origin) return false
+  const allowed = allowedOrigins()
+  if (allowed.length === 0) return false
+  return allowed.includes(origin)
 }
 
 export function supportCoreRateLimit(

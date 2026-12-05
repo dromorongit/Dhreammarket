@@ -122,19 +122,56 @@ describe('lib/support-core/proxy', () => {
     vi.unstubAllEnvs()
   })
 
-  it('isSameOrigin allows matching origin and missing origin', () => {
-    const same = new Request('http://localhost/api/support-core/session', {
-      headers: { origin: 'http://localhost' },
+  it('isSameOrigin accepts allowed origin behind an internal proxy host', () => {
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    const behindProxy = new Request('http://proxy.internal/api/support-core/session', {
+      headers: { origin: 'https://dhreamarket.com' },
     })
-    expect(isSameOrigin(same as unknown as import('next/server').NextRequest)).toBe(true)
+    expect(
+      isSameOrigin(behindProxy as unknown as import('next/server').NextRequest),
+    ).toBe(true)
+    vi.unstubAllEnvs()
+  })
 
-    const none = new Request('http://localhost/api/support-core/session')
-    expect(isSameOrigin(none as unknown as import('next/server').NextRequest)).toBe(true)
-
-    const cross = new Request('http://localhost/api/support-core/session', {
+  it('isSameOrigin rejects other origins', () => {
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    const other = new Request('http://proxy.internal/api/support-core/session', {
       headers: { origin: 'https://evil.example' },
     })
-    expect(isSameOrigin(cross as unknown as import('next/server').NextRequest)).toBe(false)
+    expect(
+      isSameOrigin(other as unknown as import('next/server').NextRequest),
+    ).toBe(false)
+    vi.unstubAllEnvs()
+  })
+
+  it('isSameOrigin rejects lookalike origins', () => {
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    const lookalike = new Request('http://proxy.internal/api/support-core/session', {
+      headers: { origin: 'https://dhreamarket.com.evil.example' },
+    })
+    expect(
+      isSameOrigin(lookalike as unknown as import('next/server').NextRequest),
+    ).toBe(false)
+    vi.unstubAllEnvs()
+  })
+
+  it('isSameOrigin rejects missing origin (fail closed)', () => {
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    const missing = new Request('http://proxy.internal/api/support-core/session')
+    expect(
+      isSameOrigin(missing as unknown as import('next/server').NextRequest),
+    ).toBe(false)
+    vi.unstubAllEnvs()
+  })
+
+  it('isSameOrigin rejects all origins when allowlist is not configured', () => {
+    vi.unstubAllEnvs()
+    const anyOrigin = new Request('http://proxy.internal/api/support-core/session', {
+      headers: { origin: 'https://dhreamarket.com' },
+    })
+    expect(
+      isSameOrigin(anyOrigin as unknown as import('next/server').NextRequest),
+    ).toBe(false)
   })
 
   it('buildProxyHeaders sends proxy secret + forwarded IP only when IP known', () => {

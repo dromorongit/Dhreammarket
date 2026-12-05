@@ -15,7 +15,10 @@ function buildRequest(opts: {
   cookies?: Record<string, string>
   headers?: Record<string, string>
 }): NextRequest {
-  const headers: Record<string, string> = { ...(opts.headers ?? {}) }
+  const headers: Record<string, string> = {
+    origin: 'http://localhost',
+    ...(opts.headers ?? {}),
+  }
   if (opts.cookies) {
     headers['cookie'] = Object.entries(opts.cookies)
       .map(([k, v]) => `${k}=${v}`)
@@ -35,6 +38,7 @@ function buildFormRequest(opts: {
 }): NextRequest {
   const headers: Record<string, string> = {
     'content-type': 'application/x-www-form-urlencoded',
+    origin: 'http://localhost',
     ...(opts.headers ?? {}),
   }
   if (opts.cookies) {
@@ -54,6 +58,7 @@ describe('app/api/support-preview/key', () => {
     vi.clearAllMocks()
     vi.unstubAllEnvs()
     vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'http://localhost')
   })
 
   afterEach(() => {
@@ -204,15 +209,36 @@ describe('app/api/support-preview/key', () => {
     expect(res.status).toBe(403)
   })
 
-  it('rejects Origin dhreamarket.com behind a proxy host', async () => {
+  it('accepts Origin dhreamarket.com behind a proxy host', async () => {
     vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
     vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    vi.stubEnv(
+      'SUPPORT_CORE_PREVIEW_KEY_HASH',
+      createHash('sha256').update('real-key').digest('hex'),
+    )
     const proxyUrl = 'http://proxy.internal/api/support-preview/key'
     const req = new NextRequest(proxyUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/x-www-form-urlencoded',
         origin: 'https://dhreamarket.com',
+        'x-real-ip': '10.10.10.10',
+      },
+      body: 'key=real-key',
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(303)
+    expect(res.headers.get('location')).toBe('/')
+  })
+
+  it('rejects missing origin (fail closed)', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
+    const req = new NextRequest(BASE_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
         'x-real-ip': '10.10.10.10',
       },
       body: 'key=any',
