@@ -28,6 +28,27 @@ function buildRequest(opts: {
   })
 }
 
+function buildFormRequest(opts: {
+  body?: string
+  cookies?: Record<string, string>
+  headers?: Record<string, string>
+}): NextRequest {
+  const headers: Record<string, string> = {
+    'content-type': 'application/x-www-form-urlencoded',
+    ...(opts.headers ?? {}),
+  }
+  if (opts.cookies) {
+    headers['cookie'] = Object.entries(opts.cookies)
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ')
+  }
+  return new NextRequest(BASE_URL, {
+    method: 'POST',
+    headers,
+    ...(opts.body !== undefined ? { body: opts.body } : {}),
+  })
+}
+
 describe('app/api/support-preview/key', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -61,7 +82,7 @@ describe('app/api/support-preview/key', () => {
     expect(res.status).toBe(401)
   })
 
-  it('returns 401 for a wrong key', async () => {
+  it('returns 401 for a wrong key (JSON)', async () => {
     vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
     vi.stubEnv(
       'SUPPORT_CORE_PREVIEW_KEY_HASH',
@@ -74,7 +95,7 @@ describe('app/api/support-preview/key', () => {
     expect(res.status).toBe(401)
   })
 
-  it('sets a signed HttpOnly Secure cookie and redirects for the right key', async () => {
+  it('returns 303 with relative Location / and sets cookie for the right key (JSON)', async () => {
     vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
     vi.stubEnv(
       'SUPPORT_CORE_PREVIEW_KEY_HASH',
@@ -85,7 +106,8 @@ describe('app/api/support-preview/key', () => {
     const res = await POST(
       buildRequest({ body: { key: 'real-key' }, headers: { 'x-real-ip': '4.4.4.4' } }),
     )
-    expect(res.status).toBe(302)
+    expect(res.status).toBe(303)
+    expect(res.headers.get('location')).toBe('/')
     const cookie = res.headers.get('set-cookie') ?? ''
     expect(cookie).toContain(`${SUPPORT_CORE_PREVIEW_COOKIE}=`)
     expect(cookie).toContain('HttpOnly')
@@ -117,7 +139,7 @@ describe('app/api/support-preview/key', () => {
     expect(await verifySupportCorePreviewCookie(match![1])).toBe(true)
   })
 
-  it('rate limits key attempts per IP', async () => {
+  it('rate limits key attempts per IP (JSON)', async () => {
     vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
     vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
     const ip = '6.6.6.6'
@@ -129,6 +151,88 @@ describe('app/api/support-preview/key', () => {
     }
     const res = await POST(
       buildRequest({ body: { key: 'wrong' }, headers: { 'x-real-ip': ip } }),
+    )
+    expect(res.status).toBe(429)
+  })
+
+  // --- form-encoded POST tests ---
+
+  it('returns 303 with relative Location / and sets cookie for the right key (form-encoded)', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    vi.stubEnv(
+      'SUPPORT_CORE_PREVIEW_KEY_HASH',
+      createHash('sha256').update('real-key').digest('hex'),
+    )
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
+
+    const res = await POST(
+      buildFormRequest({ body: 'key=real-key', headers: { 'x-real-ip': '7.7.7.7' } }),
+    )
+    expect(res.status).toBe(303)
+    expect(res.headers.get('location')).toBe('/')
+    const cookie = res.headers.get('set-cookie') ?? ''
+    expect(cookie).toContain(`${SUPPORT_CORE_PREVIEW_COOKIE}=`)
+  })
+
+  it('redirects to the preview page with a generic error for a wrong key (form-encoded)', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    vi.stubEnv(
+      'SUPPORT_CORE_PREVIEW_KEY_HASH',
+      createHash('sha256').update('real-key').digest('hex'),
+    )
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
+
+    const res = await POST(
+      buildFormRequest({ body: 'key=wrong-key', headers: { 'x-real-ip': '8.8.8.8' } }),
+    )
+    expect(res.status).toBe(303)
+    expect(res.headers.get('location')).toBe('/support-preview?error=1')
+    const text = await res.text()
+    expect(text).not.toContain('wrong-key')
+    expect(text).not.toContain('real-key')
+  })
+
+  it('rejects cross-origin requests (bad origin)', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
+    const res = await POST(
+      buildFormRequest({
+        body: 'key=any',
+        headers: { origin: 'https://evil.com', 'x-real-ip': '9.9.9.9' },
+      }),
+    )
+    expect(res.status).toBe(403)
+  })
+
+  it('rejects Origin dhreamarket.com behind a proxy host', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
+    const proxyUrl = 'http://proxy.internal/api/support-preview/key'
+    const req = new NextRequest(proxyUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'https://dhreamarket.com',
+        'x-real-ip': '10.10.10.10',
+      },
+      body: 'key=any',
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(403)
+  })
+
+  it('rate limits form-encoded key attempts per IP', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
+    const ip = '11.11.11.11'
+    for (let i = 0; i < 5; i++) {
+      const res = await POST(
+        buildFormRequest({ body: 'key=wrong', headers: { 'x-real-ip': ip } }),
+      )
+      expect(res.status).toBe(303)
+    }
+    const res = await POST(
+      buildFormRequest({ body: 'key=wrong', headers: { 'x-real-ip': ip } }),
     )
     expect(res.status).toBe(429)
   })
