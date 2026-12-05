@@ -188,7 +188,7 @@ export function getGuaranteedClientIp(headers: Headers): string | null {
 // an internal hostname, so Origin must be compared against this explicit
 // server-side allowlist, not against request.url.origin. Host and
 // X-Forwarded-Host are never trusted as they are client-controlled.
-function allowedOrigins(): string[] {
+export function allowedOrigins(): string[] {
   const value = env('SUPPORT_CORE_ALLOWED_ORIGIN')
   if (!value || value.length === 0) return []
   return value.split(',').map((o) => o.trim()).filter(Boolean)

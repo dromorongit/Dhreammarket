@@ -209,6 +209,57 @@ describe('app/api/support-preview/key', () => {
     expect(res.status).toBe(403)
   })
 
+  it('accepts Origin www.dhreamarket.com behind a proxy host', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com,https://www.dhreamarket.com')
+    vi.stubEnv(
+      'SUPPORT_CORE_PREVIEW_KEY_HASH',
+      createHash('sha256').update('real-key').digest('hex'),
+    )
+    const proxyUrl = 'http://proxy.internal/api/support-preview/key'
+    const req = new NextRequest(proxyUrl, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'https://www.dhreamarket.com',
+        'x-real-ip': '10.10.10.10',
+      },
+      body: 'key=real-key',
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(303)
+    expect(res.headers.get('location')).toBe('/')
+  })
+
+  it('logs origin rejection with marker and no secrets', async () => {
+    const logSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com,https://www.dhreamarket.com')
+
+    const res = await POST(
+      buildFormRequest({
+        body: 'key=any&cookie=secret-value&authorization=Bearer token',
+        headers: { origin: 'https://evil.com', 'x-real-ip': '9.9.9.9' },
+      }),
+    )
+    expect(res.status).toBe(403)
+
+    expect(logSpy).toHaveBeenCalledTimes(1)
+    const logged = JSON.parse((logSpy as unknown as ReturnType<typeof vi.fn> & { mock: { calls: unknown[][] } }).mock.calls[0][0] as string)
+    expect(logged.marker).toBe('support-core-origin-v2')
+    expect(logged.method).toBe('POST')
+    expect(logged.origin).toBe('https://evil.com')
+    expect(logged.allowlist).toEqual(['https://dhreamarket.com', 'https://www.dhreamarket.com'])
+    expect(JSON.stringify(logged)).not.toContain('secret-value')
+    expect(JSON.stringify(logged)).not.toContain('Bearer token')
+    expect(JSON.stringify(logged)).not.toContain('cookie')
+    expect(JSON.stringify(logged)).not.toContain('authorization')
+
+    logSpy.mockRestore()
+  })
+
   it('accepts Origin dhreamarket.com behind a proxy host', async () => {
     vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
     vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')

@@ -10,6 +10,7 @@ import {
   setSupportCorePreviewCookie,
   supportCoreNotFound,
   supportCorePreviewKeyRateLimit,
+  allowedOrigins,
 } from '@/lib/support-core/proxy'
 
 export const runtime = 'nodejs'
@@ -53,6 +54,22 @@ async function readPreviewKey(request: NextRequest): Promise<
   return { ok: true, key: typeof key === 'string' ? key : null, form: false }
 }
 
+// Log a same-origin rejection on rejection only. Never logs cookies, body, or
+// secrets. Marker support-core-origin-v2 lets ops filter these lines.
+function logSupportCoreOriginRejection(request: NextRequest): void {
+  const origin = request.headers.get('origin') ?? '(none)'
+  const secFetchSite = request.headers.get('sec-fetch-site') ?? '(none)'
+  console.error(
+    JSON.stringify({
+      marker: 'support-core-origin-v2',
+      method: request.method,
+      origin,
+      'sec-fetch-site': secFetchSite,
+      allowlist: allowedOrigins(),
+    })
+  )
+}
+
 export async function POST(request: NextRequest) {
   if (!isSupportCorePreview()) return supportCoreNotFound()
 
@@ -62,6 +79,7 @@ export async function POST(request: NextRequest) {
 
   // Same-origin guard: reject cross-origin form posts.
   if (!isSameOrigin(request)) {
+    logSupportCoreOriginRejection(request)
     return NextResponse.json({ error: 'Invalid request origin' }, { status: 403 })
   }
 
