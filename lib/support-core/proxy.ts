@@ -194,14 +194,25 @@ function allowedOrigins(): string[] {
   return value.split(',').map((o) => o.trim()).filter(Boolean)
 }
 
-// Same-origin guard: the Origin header must match an entry in
-// SUPPORT_CORE_ALLOWED_ORIGIN. Missing or null origin is rejected (fail
-// closed). Host and X-Forwarded-Host are never trusted.
+// Same-origin guard:
+// - GET: if Origin is present it must be in the allowlist; if absent, require
+//   Sec-Fetch-Site: same-origin.
+// - POST and other methods: an allowlisted Origin is required. Missing origin
+//   is rejected (fail closed). Host and X-Forwarded-Host are never trusted.
 export function isSameOrigin(request: NextRequest): boolean {
+  const method = request.method
   const origin = request.headers.get('origin')
-  if (!origin) return false
   const allowed = allowedOrigins()
   if (allowed.length === 0) return false
+
+  if (method === 'GET') {
+    if (origin) return allowed.includes(origin)
+    // No Origin: accept only same-site navigation requests.
+    return request.headers.get('sec-fetch-site') === 'same-origin'
+  }
+
+  // POST and other methods require an allowlisted Origin.
+  if (!origin) return false
   return allowed.includes(origin)
 }
 

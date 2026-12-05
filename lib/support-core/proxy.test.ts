@@ -155,11 +155,72 @@ describe('lib/support-core/proxy', () => {
     vi.unstubAllEnvs()
   })
 
-  it('isSameOrigin rejects missing origin (fail closed)', () => {
+  it('isSameOrigin accepts GET with no Origin but Sec-Fetch-Site: same-origin', () => {
     vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
-    const missing = new Request('http://proxy.internal/api/support-core/session')
+    const sameSiteGet = new Request('http://proxy.internal/api/support-core/session', {
+      method: 'GET',
+      headers: { 'sec-fetch-site': 'same-origin' },
+    })
     expect(
-      isSameOrigin(missing as unknown as import('next/server').NextRequest),
+      isSameOrigin(sameSiteGet as unknown as import('next/server').NextRequest),
+    ).toBe(true)
+    vi.unstubAllEnvs()
+  })
+
+  it('isSameOrigin rejects GET with no Origin and no Sec-Fetch-Site', () => {
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    const noHeaders = new Request('http://proxy.internal/api/support-core/session', {
+      method: 'GET',
+    })
+    expect(
+      isSameOrigin(noHeaders as unknown as import('next/server').NextRequest),
+    ).toBe(false)
+    vi.unstubAllEnvs()
+  })
+
+  it('isSameOrigin rejects GET with no Origin but cross-site Sec-Fetch-Site', () => {
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    const crossSite = new Request('http://proxy.internal/api/support-core/session', {
+      method: 'GET',
+      headers: { 'sec-fetch-site': 'cross-site' },
+    })
+    expect(
+      isSameOrigin(crossSite as unknown as import('next/server').NextRequest),
+    ).toBe(false)
+    vi.unstubAllEnvs()
+  })
+
+  it('isSameOrigin accepts GET with an allowed Origin', () => {
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    const withOrigin = new Request('http://proxy.internal/api/support-core/session', {
+      method: 'GET',
+      headers: { origin: 'https://dhreamarket.com' },
+    })
+    expect(
+      isSameOrigin(withOrigin as unknown as import('next/server').NextRequest),
+    ).toBe(true)
+    vi.unstubAllEnvs()
+  })
+
+  it('isSameOrigin rejects GET with a foreign Origin', () => {
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    const foreign = new Request('http://proxy.internal/api/support-core/session', {
+      method: 'GET',
+      headers: { origin: 'https://evil.example' },
+    })
+    expect(
+      isSameOrigin(foreign as unknown as import('next/server').NextRequest),
+    ).toBe(false)
+    vi.unstubAllEnvs()
+  })
+
+  it('isSameOrigin rejects POST without Origin', () => {
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    const postNoOrigin = new Request('http://proxy.internal/api/support-core/session', {
+      method: 'POST',
+    })
+    expect(
+      isSameOrigin(postNoOrigin as unknown as import('next/server').NextRequest),
     ).toBe(false)
     vi.unstubAllEnvs()
   })
@@ -167,6 +228,7 @@ describe('lib/support-core/proxy', () => {
   it('isSameOrigin rejects all origins when allowlist is not configured', () => {
     vi.unstubAllEnvs()
     const anyOrigin = new Request('http://proxy.internal/api/support-core/session', {
+      method: 'GET',
       headers: { origin: 'https://dhreamarket.com' },
     })
     expect(
