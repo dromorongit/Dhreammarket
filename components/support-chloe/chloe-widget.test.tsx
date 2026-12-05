@@ -85,4 +85,36 @@ describe('chloe-widget source', () => {
     expect(layout).not.toContain('<ChloeWidget /><SupportChatWidget>')
     expect(layout).not.toContain('<SupportChatWidget /><ChloeWidget>')
   })
+
+  it('fetches the guest thread from the support-core thread route with cookies', () => {
+    expect(API_SOURCE).toContain("/api/support-core/thread")
+    expect(API_SOURCE).toContain("credentials: 'include'")
+  })
+
+  it('polls the thread about every 10 seconds only while open and visible', () => {
+    expect(SOURCE).toContain('setInterval(loadThread, 10000)')
+    expect(SOURCE).toContain('visibilityState')
+    expect(SOURCE).toContain('threadStatusRef.current === \'OPEN\'')
+  })
+
+  it('shows the thread after handoff and after reload', () => {
+    expect(SOURCE).toContain("setView('thread')")
+    expect(SOURCE.split('fetchChloeThread()').length - 1).toBeGreaterThanOrEqual(2)
+  })
+
+  it('tells the visitor replies appear when they return on this device and browser', () => {
+    expect(SOURCE).toContain('appear here when you return on this device and browser')
+  })
+
+  it('keeps official contacts visible alongside the thread', () => {
+    expect(SOURCE).toContain('mailto:')
+    expect(SOURCE).toContain('tel:')
+    expect(SOURCE).toContain('https://wa.me/')
+    expect(SOURCE).toContain('Hours: {HOURS_TEXT}')
+    expect(SOURCE).toContain('Official contacts')
+  })
+
+  it('renders thread replies as plain text without HTML injection', () => {
+    expect(SOURCE).not.toContain('dangerouslySetInnerHTML')
+  })
 })

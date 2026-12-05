@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
   createChloeSession,
+  fetchChloeThread,
   sendChloeMessage,
+  sendChloeThreadReply,
   sendChloeFeedback,
   requestChloeHandoff,
 } from './chloe-api'
@@ -82,5 +84,60 @@ describe('support-core api helpers', () => {
     ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(mockResponse({ error: 'down' }, 502))
     const failed = await requestChloeHandoff('x', 'y')
     expect(failed).toEqual({ ok: false })
+  })
+
+  describe('thread', () => {
+    it('fetchChloeThread returns the conversation and messages', async () => {
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+        mockResponse({
+          conversation: { status: 'OPEN' },
+          messages: [
+            { text: 'hi', sender: 'visitor', time: '2026-12-05T00:00:00Z' },
+            { text: 'hello', sender: 'support', time: '2026-12-05T00:01:00Z' },
+          ],
+        }),
+      )
+      const result = await fetchChloeThread()
+      expect(result).toEqual({
+        conversation: { status: 'OPEN' },
+        messages: [
+          { text: 'hi', sender: 'visitor', time: '2026-12-05T00:00:00Z' },
+          { text: 'hello', sender: 'support', time: '2026-12-05T00:01:00Z' },
+        ],
+      })
+      const [url, init] = lastFetch()
+      expect(url).toBe('/api/support-core/thread')
+      expect(init.method).toBe('GET')
+      expect(init.credentials).toBe('include')
+    })
+
+    it('fetchChloeThread returns empty on error or malformed payload', async () => {
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(mockResponse({ error: 'down' }, 502))
+      expect(await fetchChloeThread()).toEqual({ conversation: null, messages: [] })
+
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(mockResponse({ messages: 'not-an-array' }))
+      expect(await fetchChloeThread()).toEqual({ conversation: null, messages: [] })
+    })
+
+    it('sendChloeThreadReply posts the message and returns the relayed reply', async () => {
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+        mockResponse({ text: 'I still need help', time: '2026-12-05T00:05:00Z', status: 'OPEN', reopened: false }, 201),
+      )
+      const result = await sendChloeThreadReply('I still need help')
+      expect(result).toEqual({ ok: true, text: 'I still need help', time: '2026-12-05T00:05:00Z', status: 'OPEN', reopened: false })
+      const [url, init] = lastFetch()
+      expect(url).toBe('/api/support-core/thread')
+      expect(init.method).toBe('POST')
+      expect(init.credentials).toBe('include')
+      expect(JSON.parse(init.body as string)).toEqual({ message: 'I still need help' })
+    })
+
+    it('sendChloeThreadReply returns ok false on error', async () => {
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(mockResponse({ error: 'down' }, 500))
+      expect(await sendChloeThreadReply('hi')).toEqual({ ok: false })
+
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('down'))
+      expect(await sendChloeThreadReply('hi')).toEqual({ ok: false })
+    })
   })
 })

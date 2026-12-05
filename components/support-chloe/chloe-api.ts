@@ -1,5 +1,6 @@
 const SESSION_ROUTE = '/api/support-core/session'
 const CHAT_ROUTE = '/api/support-core/chat'
+const THREAD_ROUTE = '/api/support-core/thread'
 const FEEDBACK_ROUTE = '/api/support-core/feedback'
 const HANDOFF_ROUTE = '/api/support-core/handoff'
 
@@ -42,6 +43,76 @@ export async function sendChloeMessage(message: string): Promise<{ ok: boolean; 
       ? data.message
       : "I'm sorry, I had trouble with that. Please try again."
   return { ok: true, content, sessionExpired: false }
+}
+
+export interface ThreadMessage {
+  text: string
+  sender: 'visitor' | 'support'
+  time: string
+}
+
+export interface ThreadResult {
+  conversation: { status: string } | null
+  messages: ThreadMessage[]
+}
+
+export async function fetchChloeThread(): Promise<ThreadResult> {
+  try {
+    const res = await fetch(THREAD_ROUTE, {
+      method: 'GET',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      cache: 'no-store',
+    })
+    if (!res.ok) return { conversation: null, messages: [] }
+    const data = (await res.json().catch(() => ({}))) as {
+      conversation?: unknown
+      messages?: unknown
+    }
+    return {
+      conversation:
+        data.conversation && typeof data.conversation === 'object' && !Array.isArray(data.conversation)
+          ? (data.conversation as { status: string })
+          : null,
+      messages: Array.isArray(data.messages) ? (data.messages as ThreadMessage[]) : [],
+    }
+  } catch {
+    return { conversation: null, messages: [] }
+  }
+}
+
+export async function sendChloeThreadReply(message: string): Promise<{
+  ok: boolean
+  text?: string
+  time?: string
+  status?: string
+  reopened?: boolean
+}> {
+  try {
+    const res = await fetch(THREAD_ROUTE, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message }),
+      credentials: 'include',
+      cache: 'no-store',
+    })
+    if (!res.ok) return { ok: false }
+    const data = (await res.json().catch(() => ({}))) as {
+      text?: unknown
+      time?: unknown
+      status?: unknown
+      reopened?: unknown
+    }
+    return {
+      ok: true,
+      text: typeof data.text === 'string' ? data.text : undefined,
+      time: typeof data.time === 'string' ? data.time : undefined,
+      status: typeof data.status === 'string' ? data.status : undefined,
+      reopened: Boolean(data.reopened),
+    }
+  } catch {
+    return { ok: false }
+  }
 }
 
 export async function sendChloeFeedback(messageId: string, helpful: boolean): Promise<void> {

@@ -1,8 +1,17 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/Button'
-import { createChloeSession, requestChloeHandoff, sendChloeFeedback, sendChloeMessage, type ChloeContacts } from '@/components/support-chloe/chloe-api'
+import {
+  createChloeSession,
+  fetchChloeThread,
+  requestChloeHandoff,
+  sendChloeFeedback,
+  sendChloeMessage,
+  sendChloeThreadReply,
+  type ChloeContacts,
+  type ThreadMessage,
+} from '@/components/support-chloe/chloe-api'
 import { handleKeyDown } from '@/components/support-chloe/chloe-decisions'
 
 const CHLOE_HEAD_96 = '/support/chloe/chloe-head-96.png'
@@ -21,7 +30,9 @@ const DEFAULT_CONTACTS = {
   whatsapp: '+44 7869 840464',
 }
 
-type View = 'welcome' | 'chat' | 'contacts'
+const RETURN_NOTICE = `Replies from our support team appear here when you return on this device and browser.`
+
+type View = 'welcome' | 'chat' | 'thread' | 'contacts'
 
 interface ChloeMessage {
   id: string
@@ -30,8 +41,24 @@ interface ChloeMessage {
   timestamp: Date
 }
 
+interface ThreadItem {
+  id: string
+  sender: 'visitor' | 'support'
+  content: string
+  timestamp: Date
+}
+
 function formatTime(date: Date): string {
   return new Date(date).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+}
+
+function threadItem(msg: ThreadMessage): ThreadItem {
+  return {
+    id: `${msg.sender}_${msg.time}`,
+    sender: msg.sender,
+    content: msg.text,
+    timestamp: new Date(msg.time),
+  }
 }
 
 export function WelcomeView({ connecting, onStart }: { connecting: boolean; onStart: () => void }) {
@@ -225,6 +252,129 @@ export function ContactsView({
   )
 }
 
+function ThreadView({
+  thread,
+  replyInput,
+  sendingReply,
+  error,
+  onSendReply,
+  onChange,
+  onKeyDown,
+  onShowContacts,
+  contacts,
+}: {
+  thread: { status: string; items: ThreadItem[] }
+  replyInput: string
+  sendingReply: boolean
+  error: string
+  onSendReply: (e: React.FormEvent) => void
+  onChange: (value: string) => void
+  onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => void
+  onShowContacts: () => void
+  contacts: ChloeContacts
+}) {
+  const whatsappHref = `https://wa.me/${contacts.whatsapp.replace(/\D/g, '')}`
+  const open = thread.status === 'OPEN'
+  return (
+    <div className="flex flex-col h-full">
+      <div className="bg-gradient-to-r from-deep-navy to-royal-blue text-white p-3 rounded-t-3xl flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <img src={CHLOE_HEAD_256} alt="Chloe" className="w-8 h-8 rounded-full object-cover" />
+          <div>
+            <div className="font-semibold text-xs">Support thread</div>
+            <div className={`text-xs text-white/80 capitalize`}>{open ? 'Open' : thread.status}</div>
+          </div>
+        </div>
+        <button
+          onClick={onShowContacts}
+          className="text-xs font-semibold text-white/90 underline underline-offset-4 hover:text-gold transition-colors"
+          aria-label="Show official contacts"
+        >
+          Official contacts
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-[300px] max-h-[360px]">
+        {thread.items.length === 0 && (
+          <div className="text-center py-8 text-slate-500 text-sm">
+            No messages yet. Send a reply below.
+          </div>
+        )}
+        {thread.items.map((msg) => (
+          <div key={msg.id} className={`flex ${msg.sender === 'visitor' ? 'justify-end' : 'justify-start'} mb-2`}>
+            <div
+              className={`max-w-[85%] rounded-2xl px-4 py-2.5 ${
+                msg.sender === 'visitor' ? 'bg-royal-blue text-white rounded-bl-sm' : 'bg-slate-100 text-deep-navy rounded-br-sm'
+              }`}
+            >
+              {msg.sender === 'support' && (
+                <div className="flex items-center gap-1.5 mb-1">
+                  <span className="text-[10px] font-semibold text-royal-blue">Support</span>
+                </div>
+              )}
+              <p className="text-sm whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+              <p className={`text-xs mt-1 ${msg.sender === 'visitor' ? 'text-white/70' : 'text-slate-400'}`}>
+                {formatTime(msg.timestamp)}
+              </p>
+            </div>
+          </div>
+        ))}
+        {error && <p className="text-xs text-rose-600">{error}</p>}
+      </div>
+
+      <p className="text-[10px] text-slate-500 text-center px-2">{RETURN_NOTICE}</p>
+
+      <div className="border-t border-slate-200 bg-white p-2 text-center">
+        <h3 className="font-semibold text-deep-navy text-xs mb-2">Official contacts</h3>
+        <p className="text-[10px] text-deep-navy mb-1">
+          Email:{' '}
+          <a href={`mailto:${contacts.email}`} className="text-royal-blue underline underline-offset-2">
+            {contacts.email}
+          </a>
+        </p>
+        {contacts.phones.map((phone) => (
+          <p key={phone} className="text-[10px] text-deep-navy mb-1">
+            Phone:{' '}
+            <a href={`tel:${phone.replace(/\s/g, '')}`} className="text-royal-blue underline underline-offset-2">
+              {phone}
+            </a>
+          </p>
+        ))}
+        <p className="text-[10px] text-deep-navy mb-2">
+          WhatsApp:{' '}
+          <a href={whatsappHref} className="text-royal-blue underline underline-offset-2">
+            {contacts.whatsapp}
+          </a>
+        </p>
+        <p className="text-[10px] text-deep-navy font-medium">Hours: {HOURS_TEXT}</p>
+      </div>
+
+      <div className="p-2 border-t border-slate-200 flex gap-2">
+        <form onSubmit={onSendReply} className="flex gap-2 flex-1 min-w-0">
+          <input
+            autoFocus
+            type="text"
+            value={replyInput}
+            onChange={(e) => onChange(e.target.value)}
+            onKeyDown={onKeyDown}
+            disabled={sendingReply}
+            placeholder="Type a reply..."
+            className="flex-1 min-w-0 rounded-2xl border border-slate-200 bg-white/80 px-4 py-3 text-base md:text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-royal-blue/50 disabled:bg-slate-50 disabled:cursor-not-allowed"
+          />
+          <Button type="submit" size="sm" disabled={!replyInput.trim() || sendingReply} className="px-4">
+            Send
+          </Button>
+        </form>
+      </div>
+      {!open && (
+        <p className="text-[10px] text-slate-500 text-center px-2 mb-2">
+          This conversation is closed. Replying reopens it so our team can get back to you.
+        </p>
+      )}
+    </div>
+  )
+}
+
 export function ChloeWidget({ enabled }: { enabled: boolean }) {
   const [view, setView] = useState<View>('welcome')
   const [sessionReady, setSessionReady] = useState(false)
@@ -235,14 +385,84 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
   const [error, setError] = useState('')
   const [feedbackSending, setFeedbackSending] = useState<Set<string>>(new Set())
   const [handoffResult, setHandoffResult] = useState<{ ok: boolean; ticketRef?: string; contacts?: ChloeContacts } | null>(null)
+  const [thread, setThread] = useState<{ status: string; items: ThreadItem[] } | null>(null)
+  const [threadLoading, setThreadLoading] = useState(false)
+  const [replyInput, setReplyInput] = useState('')
+  const [sendingReply, setSendingReply] = useState(false)
+  const [replyError, setReplyError] = useState('')
+
+  const threadStatusRef = useRef<string | null>(null)
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+
+  const contacts = handoffResult?.contacts ?? DEFAULT_CONTACTS
+
+  useEffect(() => {
+    if (!enabled) return
+    let cancelled = false
+    let timer: ReturnType<typeof setInterval> | null = null
+
+    const loadThread = async () => {
+      setThreadLoading(true)
+      try {
+        const data = await fetchChloeThread()
+        if (cancelled) return
+        threadStatusRef.current = data.conversation?.status ?? null
+        setThread(
+          data.conversation
+            ? { status: data.conversation.status, items: data.messages.map(threadItem) }
+            : null,
+        )
+      } catch {
+        if (!cancelled) setThread(null)
+      } finally {
+        if (!cancelled) setThreadLoading(false)
+      }
+    }
+
+    const armPoll = () => {
+      if (timer) {
+        clearInterval(timer)
+        timer = null
+      }
+      if (document.visibilityState === 'visible' && threadStatusRef.current === 'OPEN') {
+        timer = setInterval(loadThread, 10000)
+      }
+    }
+
+    loadThread().then(() => {
+      if (!cancelled) armPoll()
+    })
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') armPoll()
+      else if (timer) {
+        clearInterval(timer)
+        timer = null
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+
+    return () => {
+      cancelled = true
+      if (timer) clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [enabled])
 
   useEffect(() => {
     if (!enabled) return
     let cancelled = false
     createChloeSession()
-      .then(() => {
-        if (!cancelled) {
-          setSessionReady(true)
+      .then(async () => {
+        if (cancelled) return
+        setSessionReady(true)
+        const data = await fetchChloeThread()
+        if (cancelled) return
+        if (data.conversation) {
+          threadStatusRef.current = data.conversation.status
+          setThread({ status: data.conversation.status, items: data.messages.map(threadItem) })
+          setView('thread')
+        } else {
           setView('chat')
         }
       })
@@ -310,6 +530,40 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
     [input, sending, addBotMessage]
   )
 
+  const handleSendReply = useCallback(
+    async (e?: React.FormEvent) => {
+      if (e) e.preventDefault()
+      const text = replyInput.trim()
+      if (!text || sendingReply) return
+
+      setReplyInput('')
+      setSendingReply(true)
+      setReplyError('')
+
+      try {
+        const result = await sendChloeThreadReply(text)
+        if (!result.ok) {
+          setReplyError("Couldn't send your reply. Please try again.")
+          return
+        }
+        if (thread) {
+          setThread({
+            status: result.status ?? thread.status,
+            items: [
+              ...thread.items,
+              { id: `visitor_${Date.now()}`, sender: 'visitor', content: text, timestamp: new Date() },
+            ],
+          })
+        }
+      } catch {
+        setReplyError("Couldn't send your reply. Please try again.")
+      } finally {
+        setSendingReply(false)
+      }
+    },
+    [replyInput, sendingReply, thread]
+  )
+
   const handleFeedback = useCallback(
     async (messageId: string, helpful: boolean) => {
       if (feedbackSending.has(messageId)) return
@@ -329,6 +583,15 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
     const message = lastUser ? lastUser.content : 'I would like to talk to human support.'
     const result = await requestChloeHandoff('Human support requested', message)
     setHandoffResult(result)
+    if (result.ok) {
+      const data = await fetchChloeThread()
+      if (data.conversation) {
+        threadStatusRef.current = data.conversation.status
+        setThread({ status: data.conversation.status, items: data.messages.map(threadItem) })
+        setView('thread')
+        return
+      }
+    }
     setView('contacts')
   }, [messages])
 
@@ -337,7 +600,15 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
     [handleSend]
   )
 
-  const contacts = handoffResult?.contacts ?? DEFAULT_CONTACTS
+  const replyKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault()
+        handleSendReply()
+      }
+    },
+    [handleSendReply]
+  )
 
   if (!enabled) return null
 
@@ -363,16 +634,29 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
           feedbackSending={feedbackSending}
         />
       ) : null}
+      {view === 'thread' ? (
+        <ThreadView
+          thread={thread ?? { status: '', items: [] }}
+          replyInput={replyInput}
+          sendingReply={sendingReply}
+          error={replyError}
+          onSendReply={handleSendReply}
+          onChange={setReplyInput}
+          onKeyDown={replyKeyDown}
+          onShowContacts={() => setView('contacts')}
+          contacts={contacts}
+        />
+      ) : null}
       {view === 'contacts' ? (
         <ContactsView ticketRef={handoffResult?.ticketRef} contacts={contacts} />
       ) : null}
 
       <Button
-        onClick={() => setView(view === 'chat' ? 'welcome' : 'chat')}
+        onClick={() => setView(view === 'chat' || view === 'thread' ? 'welcome' : 'chat')}
         className="w-14 h-14 rounded-full shadow-lg bg-gradient-to-r from-royal-blue to-deep-navy hover:shadow-xl relative"
-        aria-label={view === 'chat' ? 'Close Chloe support chat' : 'Open Chloe support chat'}
+        aria-label={view === 'chat' || view === 'thread' ? 'Close Chloe support chat' : 'Open Chloe support chat'}
       >
-        {view === 'chat' ? (
+        {view === 'chat' || view === 'thread' ? (
           <svg className="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
           </svg>
