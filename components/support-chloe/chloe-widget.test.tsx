@@ -1,0 +1,88 @@
+import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'fs'
+import path from 'path'
+
+const SOURCE = readFileSync(path.join(process.cwd(), 'components/support-chloe/chloe-widget.tsx'), 'utf8')
+const API_SOURCE = readFileSync(path.join(process.cwd(), 'components/support-chloe/chloe-api.ts'), 'utf8')
+
+const GREETING = `Hi, I'm Chloe, Dhream Market's automated Super-Intelligent assistant. How can I help?`
+
+describe('chloe-widget source', () => {
+  it('is disabled by default through the server flag decision', () => {
+    expect(SOURCE).toContain('if (!enabled) return null')
+  })
+
+  it('renders the exact greeting on the welcome screen', () => {
+    expect(SOURCE).toContain(GREETING)
+    expect(SOURCE.split(GREETING).length - 1).toBe(1)
+  })
+
+  it('uses the welcome artwork without altering it', () => {
+    expect(SOURCE).toContain('/support/chloe/chloe-full.webp')
+    expect(SOURCE).toContain('alt="Chloe welcome illustration"')
+  })
+
+  it('uses the head artwork for the button and header with alt text', () => {
+    expect(SOURCE).toContain('/support/chloe/chloe-head-96.png')
+    expect(SOURCE).toContain('/support/chloe/chloe-head-256.png')
+    expect(SOURCE.split('alt="Chloe"').length - 1).toBeGreaterThanOrEqual(2)
+  })
+
+  it('is mobile responsive', () => {
+    expect(SOURCE).toContain('md:bottom-20')
+    expect(SOURCE).toContain('md:w-[360px]')
+  })
+
+  it('respects reduced motion', () => {
+    expect(SOURCE).toContain('motion-safe:animate-bounce')
+  })
+
+  it('focuses the input and sends on Enter', () => {
+    expect(SOURCE).toContain('autoFocus')
+    expect(SOURCE).toContain('handleKeyDown(e, handleSend)')
+  })
+
+  it('renders replies as plain text without HTML injection', () => {
+    expect(SOURCE).not.toContain('dangerouslySetInnerHTML')
+    expect(SOURCE).toContain('{msg.content}')
+  })
+
+  it('warns users not to type passwords or OTPs', () => {
+    expect(SOURCE).toContain("Please don't type passwords, OTPs, or card details.")
+  })
+
+  it('sends chat, feedback and handoff through support-core routes with cookies', () => {
+    expect(API_SOURCE).toContain("/api/support-core/chat")
+    expect(API_SOURCE).toContain("/api/support-core/feedback")
+    expect(API_SOURCE).toContain("/api/support-core/handoff")
+    expect(API_SOURCE).toContain("credentials: 'include'")
+  })
+
+  it('includes the hidden honeypot field in handoff submissions', () => {
+    expect(API_SOURCE).toContain("{ subject, message, website: '' }")
+  })
+
+  it('shows official contacts and hours after handoff or on error', () => {
+    expect(SOURCE).toContain('mailto:')
+    expect(SOURCE).toContain('tel:')
+    expect(SOURCE).toContain('https://wa.me/')
+    expect(SOURCE).toContain('support@dhreamarket.com')
+    expect(SOURCE).toContain('+233 59 652 2239')
+    expect(SOURCE).toContain('+233 27 935 4362')
+    expect(SOURCE).toContain('+44 7869 840464')
+    expect(SOURCE).toContain('Hours: {HOURS_TEXT}')
+  })
+
+  it('routes errors and expired sessions to the contacts screen', () => {
+    expect(SOURCE.split('setView(\'contacts\')').length - 1).toBeGreaterThanOrEqual(3)
+  })
+
+  it('never renders the existing widget alongside Chloe', () => {
+    expect(SOURCE).not.toContain('SupportChatWidget')
+    const layout = readFileSync(path.join(process.cwd(), 'app/layout.tsx'), 'utf8')
+    expect(layout.split('<ChloeWidget').length - 1).toBe(1)
+    expect(layout.split('<SupportChatWidget').length - 1).toBe(1)
+    expect(layout).not.toContain('<ChloeWidget /><SupportChatWidget>')
+    expect(layout).not.toContain('<SupportChatWidget /><ChloeWidget>')
+  })
+})

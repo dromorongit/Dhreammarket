@@ -9,9 +9,12 @@ import { CookieConsentBanner } from '@/components/CookieConsentBanner'
 import { OrganizationJsonLd } from '@/components/seo/OrganizationJsonLd'
 import GoogleAnalytics from '@/components/GoogleAnalytics'
 import { getServerSession } from '@/lib/auth'
+import { isSupportCoreEnabled } from '@/lib/support-core/proxy'
 import { isReturnsFlowEnabled } from '@/lib/feature-flags'
 import WaitlistPromo from '@/components/WaitlistPromo'
 import { SupportChatWidget } from '@/components/support-ai/support-chat-widget'
+import { ChloeWidget } from '@/components/support-chloe/chloe-widget'
+import { shouldShowChloe } from '@/components/support-chloe/chloe-decisions'
 import { Suspense } from 'react'
 
 export const viewport: Viewport = {
@@ -50,6 +53,7 @@ export default async function RootLayout({
 }) {
   const session = await getServerSession()
   const returnsFlowEnabled = isReturnsFlowEnabled()
+  const showChloe = shouldShowChloe(isSupportCoreEnabled(), session !== null)
 
   return (
     <html lang="en">
@@ -67,7 +71,7 @@ export default async function RootLayout({
             </main>
              <Footer />
                <CookieConsentBanner />
-                <SupportChatWidget userRole={session?.role ?? null} />
+                 {showChloe ? <ChloeWidget enabled={showChloe} /> : <SupportChatWidget userRole={session?.role ?? null} />}
                 <WaitlistPromo />
 
            </QueryProvider>

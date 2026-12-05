@@ -1,0 +1,66 @@
+const SESSION_ROUTE = '/api/support-core/session'
+const CHAT_ROUTE = '/api/support-core/chat'
+const FEEDBACK_ROUTE = '/api/support-core/feedback'
+const HANDOFF_ROUTE = '/api/support-core/handoff'
+
+interface ChloeContacts {
+  email: string
+  phones: string[]
+  whatsapp: string
+}
+
+export type { ChloeContacts }
+
+interface HandoffResult {
+  ok: boolean
+  ticketRef?: string
+  contacts?: ChloeContacts
+}
+
+function postJson(route: string, body: unknown): Promise<Response> {
+  return fetch(route, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    credentials: 'include',
+    cache: 'no-store',
+  })
+}
+
+export async function createChloeSession(): Promise<void> {
+  const res = await postJson(SESSION_ROUTE, {})
+  if (!res.ok) throw new Error(`session ${res.status}`)
+}
+
+export async function sendChloeMessage(message: string): Promise<{ ok: boolean; content: string; sessionExpired: boolean }> {
+  const res = await postJson(CHAT_ROUTE, { message })
+  if (res.status === 401) return { ok: false, content: '', sessionExpired: true }
+  if (!res.ok) return { ok: false, content: '', sessionExpired: false }
+  const data = (await res.json().catch(() => ({}))) as { message?: unknown }
+  const content =
+    typeof data.message === 'string' && data.message.length > 0
+      ? data.message
+      : "I'm sorry, I had trouble with that. Please try again."
+  return { ok: true, content, sessionExpired: false }
+}
+
+export async function sendChloeFeedback(messageId: string, helpful: boolean): Promise<void> {
+  try {
+    await postJson(FEEDBACK_ROUTE, { message_id: messageId, helpful })
+  } catch {
+  }
+}
+
+export async function requestChloeHandoff(subject: string, message: string): Promise<HandoffResult> {
+  const res = await postJson(HANDOFF_ROUTE, { subject, message, website: '' })
+  if (!res.ok) return { ok: false }
+  const data = (await res.json().catch(() => ({}))) as {
+    ticketRef?: unknown
+    contacts?: unknown
+  }
+  return {
+    ok: true,
+    ticketRef: typeof data.ticketRef === 'string' ? data.ticketRef : undefined,
+    contacts: data.contacts as ChloeContacts | undefined,
+  }
+}
