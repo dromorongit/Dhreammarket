@@ -224,6 +224,42 @@ describe('app/api/support-core/session', () => {
     expect(init.headers['X-Forwarded-For']).toBeUndefined()
     expect(init.headers['X-Proxy-Secret']).toBeUndefined()
   })
+
+  it('returns 503 when the backend is not configured, never 500', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    // SUPPORT_CORE_BASE_URL is intentionally not stubbed.
+    const res = await POST(
+      buildRequest({
+        body: {},
+        headers: { origin: 'https://dhreamarket.com' },
+      }),
+    )
+    expect(res.status).toBe(503)
+    const json = await res.json()
+    expect(json.error).toBe('Support backend is not configured. Please try again later.')
+  })
+
+  it('returns 502 when the backend returns an unexpected error response, never 500', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+
+    const backend = new Response('unexpected body', {
+      status: 500,
+      headers: { 'content-type': 'text/plain' },
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => backend))
+
+    const res = await POST(
+      buildRequest({
+        body: {},
+        headers: { origin: 'https://dhreamarket.com' },
+      }),
+    )
+    expect(res.status).toBe(502)
+    vi.unstubAllGlobals()
+  })
 })
 
 describe('preview mode gating', () => {

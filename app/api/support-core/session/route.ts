@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { randomUUID } from 'crypto'
 import {
   isSupportCoreAccessAllowed,
   supportCoreNotFound,
@@ -17,7 +18,21 @@ import {
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
+// Per-request identifier forwarded to the backend and written into failure logs
+// so a failed call can be traced without logging secrets, tokens or full URLs.
+const REQUEST_ID_HEADER = 'x-request-id'
+
+function logSessionError(requestId: string, stage: string, error: unknown): void {
+  const name = error instanceof Error ? error.name : 'Error'
+  const message = error instanceof Error ? error.message : String(error)
+  // Never log secrets, tokens or full URLs: only the error name, message,
+  // stage and request identifier.
+  console.error(`[support-core/session] request ${requestId} ${stage} failed: ${name}: ${message}`)
+}
+
 export async function POST(request: NextRequest) {
+  const requestId = request.headers.get(REQUEST_ID_HEADER) ?? randomUUID()
+
   if (!(await isSupportCoreAccessAllowed(request))) return supportCoreNotFound()
 
   if (!isSameOrigin(request)) {
@@ -43,16 +58,41 @@ export async function POST(request: NextRequest) {
 
   const headers = buildProxyHeaders(ip, {
     'X-S2S-Secret': process.env.SUPPORT_CORE_S2S_SECRET ?? '',
+    [REQUEST_ID_HEADER]: requestId,
   })
 
+  // Forward to the backend. Failures here (missing config, network, timeout)
+  // are reported as 503 (misconfiguration) or 502 (upstream), never 500.
   let res: Response
   try {
     res = await forwardToBackend(SUPPORT_CORE_PATHS.session, forwardBody, headers)
-  } catch {
+  } catch (error) {
+    logSessionError(requestId, 'upstream', error)
+    const configured =
+      process.env.SUPPORT_CORE_BASE_URL !== undefined && process.env.SUPPORT_CORE_BASE_URL !== ''
+    return safeError(
+      configured
+        ? 'Upstream unavailable. Please try again later.'
+        : 'Support backend is not configured. Please try again later.',
+      configured ? 502 : 503,
+    )
+  }
+
+  // Never surface a backend 5xx as a website 500; report upstream failures as 502.
+  if (res.status >= 500) {
+    logSessionError(requestId, 'upstream', new Error(`backend HTTP ${res.status}`))
     return safeError('Upstream unavailable. Please try again later.', 502)
   }
 
-  // The backend session token is stored in an HttpOnly, Secure cookie and is
-  // never returned to the browser in the JSON body.
-  return relayBackendResponse(res, { captureSessionToken: true })
+  // Relay the backend response (including the HttpOnly session cookie). Any
+  // relay failure is reported as 502, never 500.
+  let response: NextResponse
+  try {
+    response = await relayBackendResponse(res, { captureSessionToken: true })
+  } catch (error) {
+    logSessionError(requestId, 'relay', error)
+    return safeError('Upstream unavailable. Please try again later.', 502)
+  }
+
+  return response
 }
