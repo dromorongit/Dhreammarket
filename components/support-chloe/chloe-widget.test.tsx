@@ -4,6 +4,7 @@ import path from 'path'
 
 const SOURCE = readFileSync(path.join(process.cwd(), 'components/support-chloe/chloe-widget.tsx'), 'utf8')
 const API_SOURCE = readFileSync(path.join(process.cwd(), 'components/support-chloe/chloe-api.ts'), 'utf8')
+const CSS_SOURCE = readFileSync(path.join(process.cwd(), 'components/support-chloe/chloe-widget.module.css'), 'utf8')
 
 const GREETING = `Hi, I'm Chloe, Dhream Market's automated Super-Intelligent assistant. How can I help?`
 
@@ -116,5 +117,28 @@ describe('chloe-widget source', () => {
 
   it('renders thread replies as plain text without HTML injection', () => {
     expect(SOURCE).not.toContain('dangerouslySetInnerHTML')
+  })
+})
+
+describe('chloe-widget render', () => {
+  it('renders a fixed panel with an opaque background', () => {
+    expect(SOURCE).toContain('data-testid="chloe-panel"')
+    expect(CSS_SOURCE).toContain('position: fixed')
+    expect(CSS_SOURCE).toContain('background: #ffffff')
+    expect(CSS_SOURCE).toContain('border-radius')
+    expect(CSS_SOURCE).toContain('box-shadow')
+    expect(CSS_SOURCE).toContain('z-index: 2000')
+  })
+
+  it('renders the panel nearly full-screen on phones', () => {
+    expect(CSS_SOURCE).toContain('height: calc(100vh - 24px)')
+    expect(CSS_SOURCE).toContain('width: calc(100vw - 24px)')
+  })
+
+  it('renders the chat header with Chloe image, automated assistant label and close control', () => {
+    expect(SOURCE).toContain('/support/chloe/chloe-head-256.png')
+    expect(SOURCE).toContain('Automated assistant')
+    expect(SOURCE).toContain('data-testid="chloe-close"')
+    expect(SOURCE).toContain('aria-label="Close Chloe support chat"')
   })
 })
