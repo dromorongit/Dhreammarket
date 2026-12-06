@@ -1,50 +1,135 @@
+/* Chloe widget — plain scoped CSS, no dependence on site theme tokens.
+ *
+ * Closed-state launcher positioning is derived from the site's WhatsApp
+ * float button (components/WhatsAppFloatButton.tsx inline styles):
+ *   desktop:  right:16px; bottom:16px; height:52px;   z-index:45
+ *   mobile:   right:16px; bottom:calc(16px + env(safe-area-inset-bottom));
+ *             width:56px; height:56px
+ *
+ * The Chloe launcher sits directly above the WhatsApp button (right-aligned
+ * with it) with a >=12px gap, and on a higher z-index so it never overlaps
+ * the WhatsApp button.
+ */
+:root {
+  /* Values mirror components/WhatsAppFloatButton.tsx (inline styles):
+   *   desktop:  right:16px; bottom:16px; height:52px;   z-index:45
+   *   mobile:   right:16px; bottom:calc(16px + env(safe-area-inset-bottom));
+   *             width:56px; height:56px
+   * These defaults apply when the real values cannot be read from the
+   * WhatsApp button's inline styles; they are documented here so the offset
+   * can be corrected in one place if the WhatsApp button moves or resizes.
+   */
+  --chloe-wa-right: 16px;
+  --chloe-wa-bottom: 16px;
+  --chloe-wa-height: 52px;
+  --chloe-wa-gap: 12px;
+  --chloe-z: 60;
+}
+
+/* --- Closed state: launcher only --- */
+.launcher {
+  position: fixed;
+  right: var(--chloe-wa-right);
+  /* WhatsApp bottom + WhatsApp height + gap => sits above WhatsApp */
+  bottom: calc(var(--chloe-wa-bottom, 16px) + var(--chloe-wa-height, 52px) + var(--chloe-wa-gap));
+  z-index: var(--chloe-z);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 8px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+  cursor: pointer;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.launcher:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 20px -4px rgba(0, 0, 0, 0.12);
+}
+
+.launcher:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.launcherHead {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  /* solid navy circle behind the head; object-fit contain keeps the whole
+     head and shoulders visible with no clipping */
+  background: #0b1f3a;
+  object-fit: contain;
+  object-position: center;
+  /* sharp on high-density screens; contain shows the whole head/shoulders
+     inside the navy circle with no clipping of headphones or face */
+  image-rendering: -webkit-optimize-contrast;
+  border: none;
+  display: block;
+}
+
+.launcherLabel {
+  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #0b1f3a;
+  line-height: 1.25;
+  /* readable, solid background, wraps cleanly on narrow phones */
+  white-space: normal;
+  overflow-wrap: break-word;
+  max-width: 170px;
+  background: #ffffff;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+}
+
+@media (max-width: 767px) {
+  .launcher {
+    right: var(--chloe-wa-right);
+    bottom: calc(16px + env(safe-area-inset-bottom) + 56px + var(--chloe-wa-gap));
+    padding: 6px 8px 6px 6px;
+  }
+  .launcherHead {
+    width: 36px;
+    height: 36px;
+  }
+  .launcherLabel {
+    font-size: 0.8rem;
+    max-width: 140px;
+  }
+}
+
+/* --- Open state: floating panel (launcher hidden) --- */
 .panel {
-  position: fixed !important;
-  bottom: 20px !important;
-  right: 20px !important;
-  z-index: 2000 !important;
-  width: 360px !important;
-  max-width: calc(100vw - 40px) !important;
-  max-height: calc(100vh - 40px) !important;
-  background: #ffffff !important;
-  border: 1px solid #e2e8f0 !important;
-  border-radius: 1.5rem !important;
-  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04) !important;
-  display: flex !important;
-  flex-direction: column !important;
-  overflow: hidden !important;
+  position: fixed;
+  right: var(--chloe-wa-right);
+  /* bottom edge aligned with the closed launcher, extends upward */
+  bottom: calc(var(--chloe-wa-bottom, 16px) + var(--chloe-wa-height, 52px) + var(--chloe-wa-gap));
+  z-index: var(--chloe-z);
+  width: 360px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 1.5rem;
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 @media (max-width: 767px) {
   .panel {
-    bottom: 12px !important;
-    right: 12px !important;
-    width: calc(100vw - 24px) !important;
-    max-width: none !important;
-    height: calc(100vh - 24px) !important;
-    max-height: none !important;
-    border-radius: 1rem !important;
+    right: var(--chloe-wa-right);
+    bottom: calc(16px + env(safe-area-inset-bottom) + 56px + var(--chloe-wa-gap));
+    width: calc(100vw - 24px);
+    max-width: none;
+    height: calc(100vh - 24px);
+    max-height: none;
+    border-radius: 1rem;
   }
-}
-
-.closeButton {
-  position: absolute !important;
-  top: 10px !important;
-  right: 10px !important;
-  width: 32px !important;
-  height: 32px !important;
-  border-radius: 50% !important;
-  border: 1px solid #e2e8f0 !important;
-  background: #ffffff !important;
-  cursor: pointer !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  line-height: 1 !important;
-  padding: 0 !important;
-  color: #0b1f3a !important;
-}
-
-.closeButton:hover {
-  background: #f1f5f9 !important;
 }

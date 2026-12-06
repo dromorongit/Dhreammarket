@@ -8,6 +8,10 @@ const CSS_SOURCE = readFileSync(path.join(process.cwd(), 'components/support-chl
 
 const GREETING = `Hi, I'm Chloe, Dhream Market's automated Super-Intelligent assistant. How can I help?`
 
+const LAUNCHER_LABEL = `Chloe, Dhream Market's SI Assistant`
+
+const CHLOE_FULL = '/support/chloe/chloe-full.webp'
+
 describe('chloe-widget source', () => {
   it('is disabled by default through the server flag decision', () => {
     expect(SOURCE).toContain('if (!enabled) return null')
@@ -127,7 +131,8 @@ describe('chloe-widget render', () => {
     expect(CSS_SOURCE).toContain('background: #ffffff')
     expect(CSS_SOURCE).toContain('border-radius')
     expect(CSS_SOURCE).toContain('box-shadow')
-    expect(CSS_SOURCE).toContain('z-index: 2000')
+    expect(CSS_SOURCE).toContain('z-index')
+    expect(CSS_SOURCE).toContain('--chloe-z: 60')
   })
 
   it('renders the panel nearly full-screen on phones', () => {
@@ -140,5 +145,43 @@ describe('chloe-widget render', () => {
     expect(SOURCE).toContain('Automated assistant')
     expect(SOURCE).toContain('data-testid="chloe-close"')
     expect(SOURCE).toContain('aria-label="Close Chloe support chat"')
+  })
+})
+
+describe('chloe-widget closed/open state', () => {
+  it('closed state renders only the launcher with the exact label and no panel', () => {
+    expect(SOURCE).toContain(LAUNCHER_LABEL)
+    expect(SOURCE).toContain('data-testid="chloe-launcher"')
+    expect(SOURCE).toContain("view === 'closed'")
+    expect(SOURCE).toContain('return <Launcher onOpen={onOpen} />')
+  })
+
+  it('launcher is positioned above the WhatsApp button with a gap', () => {
+    expect(CSS_SOURCE).toContain('right:')
+    expect(CSS_SOURCE).toContain('bottom:')
+    expect(CSS_SOURCE).toContain('calc(')
+    expect(CSS_SOURCE).toContain('--chloe-wa-gap: 12px')
+    expect(CSS_SOURCE).toContain('--chloe-z: 60')
+  })
+
+  it('open state hides the launcher', () => {
+    expect(SOURCE).toContain("view === 'closed'")
+    expect(SOURCE.split('<Launcher').length - 1).toBe(1)
+  })
+
+  it('welcome screen with image and exact greeting persists after session is created', () => {
+    expect(SOURCE).toContain(CHLOE_FULL)
+    expect(SOURCE).toContain(GREETING)
+    expect(SOURCE.split(GREETING).length - 1).toBe(1)
+    expect(SOURCE).toContain('setSessionReady(true)')
+  })
+
+  it('existing handoff thread opens directly', () => {
+    expect(SOURCE).toContain("setView('thread')")
+    expect(SOURCE.split('fetchChloeThread()').length - 1).toBeGreaterThanOrEqual(2)
+  })
+
+  it('failed session keeps the welcome screen', () => {
+    expect(SOURCE).toContain('setSessionFailed(true)')
   })
 })

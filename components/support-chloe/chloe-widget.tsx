@@ -21,6 +21,8 @@ const CHLOE_FULL = '/support/chloe/chloe-full.webp'
 
 const GREETING = `Hi, I'm Chloe, Dhream Market's automated Super-Intelligent assistant. How can I help?`
 
+const LAUNCHER_LABEL = `Chloe, Dhream Market's SI Assistant`
+
 const PRIVACY_NOTICE = `Heads up: Chloe is automated. Please don't type passwords, OTPs, or card details.`
 
 const HOURS_TEXT = 'Mon-Fri 9-6 GMT'
@@ -33,7 +35,7 @@ const DEFAULT_CONTACTS = {
 
 const RETURN_NOTICE = `Replies from our support team appear here when you return on this device and browser.`
 
-type View = 'welcome' | 'chat' | 'thread' | 'contacts'
+type View = 'closed' | 'welcome' | 'chat' | 'thread' | 'contacts'
 
 interface ChloeMessage {
   id: string
@@ -108,30 +110,30 @@ export function ChatView({
   return (
     <div className="flex flex-col h-full">
       <div className="bg-gradient-to-r from-deep-navy to-royal-blue text-white p-3 rounded-t-3xl flex items-center justify-between">
-    <div className="flex items-center gap-2">
-      <img src={CHLOE_HEAD_256} alt="Chloe" className="w-8 h-8 rounded-full object-cover" />
-      <div>
-        <div className="font-semibold text-xs">Chloe</div>
-        <div className="text-xs text-white/80">Automated assistant</div>
-      </div>
-    </div>
-    <button
-      onClick={onClose}
-      data-testid="chloe-close"
-      aria-label="Close Chloe support chat"
-      className="relative z-10 p-1"
-    >
-      <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-      </svg>
-    </button>
-    <button
-      onClick={onHandoff}
-      className="text-xs font-semibold text-white/90 underline underline-offset-4 hover:text-gold transition-colors"
-      aria-label="Talk to human support"
-    >
-      Talk to human support
-    </button>
+        <div className="flex items-center gap-2">
+          <img src={CHLOE_HEAD_256} alt="Chloe" className="w-8 h-8 rounded-full object-cover" />
+          <div>
+            <div className="font-semibold text-xs">Chloe</div>
+            <div className="text-xs text-white/80">Automated assistant</div>
+          </div>
+        </div>
+        <button
+          onClick={onClose}
+          data-testid="chloe-close"
+          aria-label="Close Chloe support chat"
+          className="relative z-10 p-1"
+        >
+          <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+        <button
+          onClick={onHandoff}
+          className="text-xs font-semibold text-white/90 underline underline-offset-4 hover:text-gold transition-colors"
+          aria-label="Talk to human support"
+        >
+          Talk to human support
+        </button>
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-[300px] max-h-[360px]">
@@ -400,8 +402,22 @@ function ThreadView({
   )
 }
 
+function Launcher({ onOpen }: { onOpen: () => void }) {
+  return (
+    <button
+      onClick={onOpen}
+      data-testid="chloe-launcher"
+      aria-label="Open Chloe support chat"
+      className={styles.launcher}
+    >
+      <img src={CHLOE_HEAD_256} alt="Chloe" className={styles.launcherHead} />
+      <span className={styles.launcherLabel}>{LAUNCHER_LABEL}</span>
+    </button>
+  )
+}
+
 export function ChloeWidget({ enabled }: { enabled: boolean }) {
-  const [view, setView] = useState<View>('welcome')
+  const [view, setView] = useState<View>('closed')
   const [sessionReady, setSessionReady] = useState(false)
   const [sessionFailed, setSessionFailed] = useState(false)
   const [messages, setMessages] = useState<ChloeMessage[]>([])
@@ -418,6 +434,8 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
 
   const threadStatusRef = useRef<string | null>(null)
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const viewRef = useRef<View>('closed')
+  viewRef.current = view
 
   const contacts = handoffResult?.contacts ?? DEFAULT_CONTACTS
 
@@ -437,6 +455,9 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
             ? { status: data.conversation.status, items: data.messages.map(threadItem) }
             : null,
         )
+        /* An existing handoff thread opens directly instead of the welcome screen,
+           but only if the widget is currently open (never pops the panel open while closed). */
+        if (data.conversation && !cancelled && viewRef.current !== 'closed') setView('thread')
       } catch {
         if (!cancelled) setThread(null)
       } finally {
@@ -478,21 +499,17 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
     if (!enabled) return
     let cancelled = false
     createChloeSession()
-      .then(async () => {
+      .then(() => {
         if (cancelled) return
+        /* Session is created in the background. It must not change the view:
+           the welcome screen stays visible until the visitor sends a message,
+           and an existing handoff thread opens the thread view directly. */
         setSessionReady(true)
-        const data = await fetchChloeThread()
-        if (cancelled) return
-        if (data.conversation) {
-          threadStatusRef.current = data.conversation.status
-          setThread({ status: data.conversation.status, items: data.messages.map(threadItem) })
-          setView('thread')
-        } else {
-          setView('chat')
-        }
       })
       .catch(() => {
         if (!cancelled) {
+          /* Stay on the welcome screen; contacts are only shown when the
+             visitor tries to send or asks for a human. */
           setSessionFailed(true)
         }
       })
@@ -635,19 +652,22 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
     [handleSendReply]
   )
 
-  const onClose = useCallback(() => setView('welcome'), [])
+  const onOpen = useCallback(() => setView('welcome'), [])
+  const onClose = useCallback(() => setView('closed'), [])
 
   if (!enabled) return null
 
+  /* Closed state: show only the launcher, no panel element visible. */
+  if (view === 'closed') {
+    return <Launcher onOpen={onOpen} />
+  }
+
   return (
     <div data-testid="chloe-panel" className={`${styles.panel} md:bottom-20 md:w-[360px]`}>
-      {!sessionReady && !sessionFailed ? (
-        <WelcomeView connecting={!sessionReady} onStart={() => setView('chat')} />
-      ) : null}
-      {sessionFailed ? (
-        <ContactsView ticketRef={undefined} contacts={contacts} />
-      ) : null}
-      {view === 'chat' && sessionReady ? (
+      {view === 'welcome' && (
+        <WelcomeView connecting={!sessionReady && !sessionFailed} onStart={() => setView('chat')} />
+      )}
+      {view === 'chat' ? (
         <ChatView
           messages={messages}
           input={input}
@@ -679,20 +699,6 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
       {view === 'contacts' ? (
         <ContactsView ticketRef={handoffResult?.ticketRef} contacts={contacts} />
       ) : null}
-
-      <Button
-        onClick={() => setView(view === 'chat' || view === 'thread' ? 'welcome' : 'chat')}
-        className="w-14 h-14 rounded-full shadow-lg bg-gradient-to-r from-royal-blue to-deep-navy hover:shadow-xl relative"
-        aria-label={view === 'chat' || view === 'thread' ? 'Close Chloe support chat' : 'Open Chloe support chat'}
-      >
-        {view === 'chat' || view === 'thread' ? (
-          <svg className="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        ) : (
-          <img src={CHLOE_HEAD_96} alt="Chloe" className="w-7 h-7 rounded-full object-cover" />
-        )}
-      </Button>
     </div>
   )
 }
