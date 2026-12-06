@@ -10,7 +10,7 @@
  * with it) with a >=12px gap, and on a higher z-index so it never overlaps
  * the WhatsApp button.
  */
-:root {
+:global(:root) {
   /* Values mirror components/WhatsAppFloatButton.tsx (inline styles):
    *   desktop:  right:16px; bottom:16px; height:52px;   z-index:45
    *   mobile:   right:16px; bottom:calc(16px + env(safe-area-inset-bottom));

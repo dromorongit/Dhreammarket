@@ -185,3 +185,77 @@ describe('chloe-widget closed/open state', () => {
     expect(SOURCE).toContain('setSessionFailed(true)')
   })
 })
+
+describe('chloe-widget module CSS scoping', () => {
+  const LOCAL_CLASSES = ['.launcher', '.launcherHead', '.launcherLabel', '.panel']
+
+  /* Remove :global(...) blocks (with brace matching) so their content is not scanned. */
+  function stripGlobalBlocks(css: string): string {
+    let out = ''
+    let i = 0
+    while (i < css.length) {
+      const m = css.slice(i).match(/:global\s*\(\s*[^)]*\)\s*\{/)
+      if (!m) {
+        out += css.slice(i)
+        break
+      }
+      out += css.slice(i, i + m.index)
+      let j = i + m.index + m[0].length
+      let depth = 1
+      while (j < css.length && depth > 0) {
+        if (css[j] === '{') depth++
+        else if (css[j] === '}') depth--
+        j++
+      }
+      i = j
+    }
+    return out
+  }
+
+  /* Extract every top-level selector list (text before a { that isn't inside :global). */
+  function selectors(css: string): string[] {
+    const cleaned = stripGlobalBlocks(css)
+    const found: string[] = []
+    let i = 0
+    while (i < cleaned.length) {
+      const open = cleaned.indexOf('{', i)
+      if (open === -1) break
+      let start = open - 1
+      while (start >= 0 && cleaned[start] !== '}') start--
+      let sel = cleaned.slice(start + 1, open).trim()
+      // @media / @supports at-rule headers are not selectors
+      if (sel && !sel.startsWith('@') && !sel.startsWith('/*')) {
+        found.push(sel)
+      }
+      i = open + 1
+    }
+    return found
+  }
+
+  it('contains no bare :root selector (custom properties live in :global(:root))', () => {
+    const cleaned = stripGlobalBlocks(CSS_SOURCE)
+    expect(cleaned).not.toContain(':root')
+  })
+
+  it('every selector is a local class or a pseudo-class of one', () => {
+    for (const sel of selectors(CSS_SOURCE)) {
+      const hasLocal = LOCAL_CLASSES.some((c) => sel.includes(c))
+      expect(hasLocal, `unscoped selector found: ${sel}`).toBe(true)
+    }
+  })
+
+  it('contains no element, tag, or attribute selectors outside :global()', () => {
+    const TAGS = [
+      'div', 'span', 'img', 'button', 'a', 'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+      'ul', 'ol', 'li', 'input', 'form', 'label', 'header', 'footer', 'nav',
+      'section', 'main', 'b', 'strong', 'em', 'i', 'u',
+    ]
+    for (const sel of selectors(CSS_SOURCE)) {
+      const parts = sel.split(/[\s,>+~]+/)
+      for (const part of parts) {
+        const token = part.replace(/[:[].*$/, '').replace(/\./g, '').replace(/#/g, '')
+        expect(TAGS).not.toContain(token.toLowerCase(), `element/tag selector found: ${sel}`)
+      }
+    }
+  })
+})
