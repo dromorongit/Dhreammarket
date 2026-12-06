@@ -10,24 +10,20 @@
  * with it) with a >=12px gap, and on a higher z-index so it never overlaps
  * the WhatsApp button.
  */
-:global(:root) {
-  /* Values mirror components/WhatsAppFloatButton.tsx (inline styles):
-   *   desktop:  right:16px; bottom:16px; height:52px;   z-index:45
-   *   mobile:   right:16px; bottom:calc(16px + env(safe-area-inset-bottom));
-   *             width:56px; height:56px
-   * These defaults apply when the real values cannot be read from the
-   * WhatsApp button's inline styles; they are documented here so the offset
-   * can be corrected in one place if the WhatsApp button moves or resizes.
-   */
+
+/* WhatsApp-derived offsets — documented defaults mirroring WhatsAppFloatButton.tsx.
+ * Defined on the local classes for css-loader purity (a root-level selector
+ * would be rejected as impure).
+ */
+
+/* --- Closed state: launcher only --- */
+.launcher {
+  /* Documented defaults mirroring WhatsAppFloatButton.tsx */
   --chloe-wa-right: 16px;
   --chloe-wa-bottom: 16px;
   --chloe-wa-height: 52px;
   --chloe-wa-gap: 12px;
   --chloe-z: 60;
-}
-
-/* --- Closed state: launcher only --- */
-.launcher {
   position: fixed;
   right: var(--chloe-wa-right);
   /* WhatsApp bottom + WhatsApp height + gap => sits above WhatsApp */
@@ -105,6 +101,12 @@
 
 /* --- Open state: floating panel (launcher hidden) --- */
 .panel {
+  /* Documented defaults mirroring WhatsAppFloatButton.tsx */
+  --chloe-wa-right: 16px;
+  --chloe-wa-bottom: 16px;
+  --chloe-wa-height: 52px;
+  --chloe-wa-gap: 12px;
+  --chloe-z: 60;
   position: fixed;
   right: var(--chloe-wa-right);
   /* bottom edge aligned with the closed launcher, extends upward */
