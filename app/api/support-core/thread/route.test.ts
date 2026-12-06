@@ -48,7 +48,10 @@ function buildRequest(opts: {
   headers?: Record<string, string>
   url?: string
 }): NextRequest {
-  const headers: Record<string, string> = { ...(opts.headers ?? {}) }
+  const headers: Record<string, string> = {
+    origin: 'https://dhreamarket.com',
+    ...(opts.headers ?? {})
+  }
   if (opts.cookies) {
     headers['cookie'] = Object.entries(opts.cookies)
       .map(([k, v]) => `${k}=${v}`)
@@ -87,6 +90,7 @@ describe('app/api/support-core/thread', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.stubEnv('SUPPORT_CORE_MODE', 'on')
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
     mockGetPrisma.mockReturnValue(mockPrisma)
     mockCheckRateLimit.mockReturnValue({ success: true })
 

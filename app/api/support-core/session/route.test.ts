@@ -15,7 +15,10 @@ function buildRequest(opts: {
   headers?: Record<string, string>
   url?: string
 }): NextRequest {
-  const headers: Record<string, string> = { ...(opts.headers ?? {}) }
+  const headers: Record<string, string> = {
+    origin: 'https://dhreamarket.com',
+    ...(opts.headers ?? {})
+  }
   if (opts.cookies) {
     headers['cookie'] = Object.entries(opts.cookies)
       .map(([k, v]) => `${k}=${v}`)
@@ -36,6 +39,7 @@ describe('app/api/support-core/session', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.unstubAllEnvs()
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
   })
 
   afterEach(() => {
@@ -264,7 +268,7 @@ describe('app/api/support-core/session', () => {
 
 describe('preview mode gating', () => {
   function previewRequest(cookie: string | null, body: unknown = {}): NextRequest {
-    const headers: Record<string, string> = {}
+    const headers: Record<string, string> = { origin: 'https://dhreamarket.com' }
     if (cookie !== null) headers['cookie'] = `${SUPPORT_CORE_PREVIEW_COOKIE}=${cookie}`
     return new NextRequest(BASE_URL, {
       method: 'POST',
@@ -276,6 +280,7 @@ describe('preview mode gating', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.unstubAllEnvs()
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
   })
 
   afterEach(() => {
@@ -300,10 +305,12 @@ describe('preview mode gating', () => {
   it('does not return 404 in preview mode with a valid signed cookie', async () => {
     vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
     vi.stubEnv('SUPPORT_CORE_PREVIEW_SECRET', 'secret')
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new Error('backend down')
+    }))
     const token = await signSupportCorePreviewToken()
     const res = await POST(previewRequest(token))
-    // No SUPPORT_CORE_BASE_URL is configured, so the gate passes and the
-    // request fails at the backend call with a safe 502 instead of 404.
     expect(res.status).toBe(502)
   })
 
