@@ -23,6 +23,16 @@ const GUEST_SENDER_TYPE = 'GUEST' as SupportMessageSenderType
 const STAFF_SENDER_TYPES: SupportMessageSenderType[] = ['ADMIN', 'SUPER_ADMIN']
 const REOPEN_STATUSES = ['RESOLVED', 'CLOSED']
 
+// Public display label for a staff reply: the sender's first name only, plus
+// the support brand. Never email, id or role. Falls back to the brand name
+// when no first name is available.
+const SUPPORT_DISPLAY_NAME = 'Dhream Market Support'
+
+function staffDisplayLabel(senderName: string | null): string {
+  const firstName = senderName?.trim().split(/\s+/, 1)[0] ?? ''
+  return firstName ? `${firstName} · ${SUPPORT_DISPLAY_NAME}` : SUPPORT_DISPLAY_NAME
+}
+
 type ThreadSender = 'visitor' | 'support'
 
 function mapSender(senderType: string): ThreadSender {
@@ -70,7 +80,7 @@ export async function GET(request: NextRequest) {
   const messages = await prisma.supportMessage.findMany({
     where: { ticketId: conversation.ticketId },
     orderBy: { createdAt: 'asc' },
-    select: { senderType: true, message: true, createdAt: true },
+    select: { senderType: true, senderName: true, message: true, createdAt: true },
   })
 
   // Mark staff replies as read by the guest when the thread is opened.
@@ -89,11 +99,22 @@ export async function GET(request: NextRequest) {
 
   return NextResponse.json({
     conversation: { status: conversation.status },
-    messages: messages.map((message) => ({
-      text: message.message,
-      sender: mapSender(message.senderType),
-      time: message.createdAt?.toISOString() ?? '',
-    })),
+    messages: messages.map((message) => {
+      const item: {
+        text: string
+        sender: ThreadSender
+        time: string
+        senderLabel?: string
+      } = {
+        text: message.message,
+        sender: mapSender(message.senderType),
+        time: message.createdAt?.toISOString() ?? '',
+      }
+      if (STAFF_SENDER_TYPES.includes(message.senderType)) {
+        item.senderLabel = staffDisplayLabel(message.senderName ?? null)
+      }
+      return item
+    }),
   })
 }
 

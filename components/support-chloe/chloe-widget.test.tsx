@@ -63,6 +63,11 @@ describe('chloe-widget source', () => {
     expect(API_SOURCE).toContain("credentials: 'include'")
   })
 
+  it('fetches the visitor typing status from support-core with cookies', () => {
+    expect(API_SOURCE).toContain("/api/support-core/typing")
+    expect(API_SOURCE).toContain("credentials: 'include'")
+  })
+
   it('includes the hidden honeypot field in handoff submissions', () => {
     expect(API_SOURCE).toContain("{ subject, message, website: '' }")
   })
@@ -102,6 +107,24 @@ describe('chloe-widget source', () => {
     expect(SOURCE).toContain('threadStatusRef.current === \'OPEN\'')
   })
 
+  it('polls typing about every 3 seconds only while the thread is open and visible', () => {
+    expect(SOURCE).toContain('setInterval(pollTyping, 3000)')
+    expect(SOURCE).toContain('viewRef.current === \'thread\'')
+    expect(SOURCE).toContain('visibilityState')
+  })
+
+  it('stops polling typing when the thread is closed or the tab is hidden', () => {
+    expect(SOURCE).toContain('if (viewRef.current === \'thread\' && document.visibilityState === \'visible\')')
+    expect(SOURCE.split('clearInterval(timer)').length - 1).toBeGreaterThanOrEqual(2)
+  })
+
+  it('shows the staff typing indicator as plain text in a polite aria-live region', () => {
+    expect(SOURCE).toContain('data-testid="chloe-typing"')
+    expect(SOURCE).toContain('aria-live="polite"')
+    expect(SOURCE).toContain('is typing…')
+    expect(SOURCE).toContain('{typing.name}')
+  })
+
   it('shows the thread after handoff and after reload', () => {
     expect(SOURCE).toContain("setView('thread')")
     expect(SOURCE.split('fetchChloeThread()').length - 1).toBeGreaterThanOrEqual(2)
@@ -121,6 +144,10 @@ describe('chloe-widget source', () => {
 
   it('renders thread replies as plain text without HTML injection', () => {
     expect(SOURCE).not.toContain('dangerouslySetInnerHTML')
+  })
+
+  it('renders staff replies with the public sender label', () => {
+    expect(SOURCE).toContain('{msg.senderLabel || \'Support\'}')
   })
 })
 

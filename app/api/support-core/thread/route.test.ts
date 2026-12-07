@@ -172,7 +172,7 @@ describe('app/api/support-core/thread', () => {
   it('returns only text, sender and time; no staff ids or internal fields', async () => {
     mockPrisma.supportMessage.findMany.mockResolvedValue([
       { senderType: 'GUEST', message: 'hi there', createdAt: msgTime1 },
-      { senderType: 'ADMIN', message: 'Hello from support', createdAt: msgTime2, senderId: 'admin-1', senderName: 'Ada', isRead: false },
+      { senderType: 'ADMIN', message: 'Hello from support', createdAt: msgTime2, senderId: 'admin-1', senderName: 'Ada Lovelace', isRead: false },
       { senderType: 'SUPER_ADMIN', message: 'Second reply', createdAt: msgTime3 },
     ])
 
@@ -182,14 +182,50 @@ describe('app/api/support-core/thread', () => {
     expect(json.conversation).toEqual({ status: 'OPEN' })
     expect(json.messages).toEqual([
       { text: 'hi there', sender: 'visitor', time: msgTime1.toISOString() },
-      { text: 'Hello from support', sender: 'support', time: msgTime2.toISOString() },
-      { text: 'Second reply', sender: 'support', time: msgTime3.toISOString() },
+      { text: 'Hello from support', sender: 'support', time: msgTime2.toISOString(), senderLabel: 'Ada · Dhream Market Support' },
+      { text: 'Second reply', sender: 'support', time: msgTime3.toISOString(), senderLabel: 'Dhream Market Support' },
     ])
     const raw = JSON.stringify(json.messages)
     expect(raw).not.toContain('senderId')
     expect(raw).not.toContain('admin-1')
     expect(raw).not.toContain('senderName')
     expect(raw).not.toContain('isRead')
+    expect(raw).not.toContain('Lovelace')
+    expect(raw).not.toContain('ADMIN')
+    expect(raw).not.toContain('SUPER_ADMIN')
+    expect(raw).not.toContain('email')
+    expect(raw).not.toContain('role')
+  })
+
+  it('staff label uses the first name only', async () => {
+    mockPrisma.supportMessage.findMany.mockResolvedValue([
+      { senderType: 'ADMIN', message: 'Hello', createdAt: msgTime1, senderName: 'Prudence Doe' },
+    ])
+    const res = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
+    expect((await res.json()).messages).toEqual([
+      { text: 'Hello', sender: 'support', time: msgTime1.toISOString(), senderLabel: 'Prudence · Dhream Market Support' },
+    ])
+  })
+
+  it('staff label falls back to Dhream Market Support when there is no name', async () => {
+    mockPrisma.supportMessage.findMany.mockResolvedValue([
+      { senderType: 'ADMIN', message: 'Hello', createdAt: msgTime1, senderName: null },
+      { senderType: 'SUPER_ADMIN', message: 'Hi', createdAt: msgTime2, senderName: '' },
+      { senderType: 'SUPER_ADMIN', message: 'Hey', createdAt: msgTime3 },
+    ])
+    const res = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
+    const labels = (await res.json()).messages.map((m: any) => m.senderLabel)
+    expect(labels).toEqual(['Dhream Market Support', 'Dhream Market Support', 'Dhream Market Support'])
+  })
+
+  it('visitor messages have no sender label', async () => {
+    mockPrisma.supportMessage.findMany.mockResolvedValue([
+      { senderType: 'GUEST', message: 'hi', createdAt: msgTime1 },
+    ])
+    const res = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
+    expect((await res.json()).messages).toEqual([
+      { text: 'hi', sender: 'visitor', time: msgTime1.toISOString() },
+    ])
   })
 
   it('reports resolved and closed ticket status on GET', async () => {

@@ -1,6 +1,7 @@
 const SESSION_ROUTE = '/api/support-core/session'
 const CHAT_ROUTE = '/api/support-core/chat'
 const THREAD_ROUTE = '/api/support-core/thread'
+const TYPING_ROUTE = '/api/support-core/typing'
 const FEEDBACK_ROUTE = '/api/support-core/feedback'
 const HANDOFF_ROUTE = '/api/support-core/handoff'
 
@@ -49,11 +50,39 @@ export interface ThreadMessage {
   text: string
   sender: 'visitor' | 'support'
   time: string
+  senderLabel?: string
 }
 
 export interface ThreadResult {
   conversation: { status: string } | null
   messages: ThreadMessage[]
+}
+
+export interface TypingStatus {
+  typing: boolean
+  name?: string
+}
+
+export async function fetchChloeTyping(): Promise<TypingStatus> {
+  try {
+    const res = await fetch(TYPING_ROUTE, {
+      method: 'GET',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      cache: 'no-store',
+    })
+    if (!res.ok) return { typing: false }
+    const data = (await res.json().catch(() => ({}))) as {
+      typing?: unknown
+      name?: unknown
+    }
+    return {
+      typing: Boolean(data.typing),
+      name: typeof data.name === 'string' ? data.name : undefined,
+    }
+  } catch {
+    return { typing: false }
+  }
 }
 
 export async function fetchChloeThread(): Promise<ThreadResult> {

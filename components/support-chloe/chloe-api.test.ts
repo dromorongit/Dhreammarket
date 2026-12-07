@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
   createChloeSession,
   fetchChloeThread,
+  fetchChloeTyping,
   sendChloeMessage,
   sendChloeThreadReply,
   sendChloeFeedback,
@@ -138,6 +139,31 @@ describe('support-core api helpers', () => {
 
       ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('down'))
       expect(await sendChloeThreadReply('hi')).toEqual({ ok: false })
+    })
+  })
+
+  describe('typing', () => {
+    it('fetchChloeTyping gets typing status with cookies', async () => {
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(mockResponse({ typing: true, name: 'Prudence' }))
+      const result = await fetchChloeTyping()
+      expect(result).toEqual({ typing: true, name: 'Prudence' })
+      const [url, init] = lastFetch()
+      expect(url).toBe('/api/support-core/typing')
+      expect(init.method).toBe('GET')
+      expect(init.credentials).toBe('include')
+    })
+
+    it('fetchChloeTyping returns not typing when the name is missing', async () => {
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(mockResponse({ typing: true }))
+      expect(await fetchChloeTyping()).toEqual({ typing: true, name: undefined })
+    })
+
+    it('fetchChloeTyping returns not typing on error', async () => {
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(mockResponse({ error: 'down' }, 502))
+      expect(await fetchChloeTyping()).toEqual({ typing: false })
+
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('down'))
+      expect(await fetchChloeTyping()).toEqual({ typing: false })
     })
   })
 })

@@ -9,8 +9,10 @@ import {
   sendChloeFeedback,
   sendChloeMessage,
   sendChloeThreadReply,
+  fetchChloeTyping,
   type ChloeContacts,
   type ThreadMessage,
+  type TypingStatus,
 } from '@/components/support-chloe/chloe-api'
 import { handleKeyDown } from '@/components/support-chloe/chloe-decisions'
 import styles from './chloe-widget.module.css'
@@ -49,6 +51,7 @@ interface ThreadItem {
   sender: 'visitor' | 'support'
   content: string
   timestamp: Date
+  senderLabel?: string
 }
 
 function formatTime(date: Date): string {
@@ -61,6 +64,7 @@ function threadItem(msg: ThreadMessage): ThreadItem {
     sender: msg.sender,
     content: msg.text,
     timestamp: new Date(msg.time),
+    senderLabel: msg.senderLabel,
   }
 }
 
@@ -269,6 +273,7 @@ export function ContactsView({
 
 function ThreadView({
   thread,
+  typing,
   replyInput,
   sendingReply,
   error,
@@ -280,6 +285,7 @@ function ThreadView({
   contacts,
 }: {
   thread: { status: string; items: ThreadItem[] }
+  typing: TypingStatus
   replyInput: string
   sendingReply: boolean
   error: string
@@ -292,6 +298,15 @@ function ThreadView({
 }) {
   const whatsappHref = `https://wa.me/${contacts.whatsapp.replace(/\D/g, '')}`
   const open = thread.status === 'OPEN'
+  const typingIndicator = typing.typing && typing.name ? (
+    <p
+      data-testid="chloe-typing"
+      aria-live="polite"
+      className="text-center text-[10px] text-slate-500 px-2"
+    >
+      {typing.name} is typing…
+    </p>
+  ) : null
   return (
     <div className="flex flex-col h-full">
       <div className="bg-gradient-to-r from-deep-navy to-royal-blue text-white p-3 rounded-t-3xl flex items-center justify-between">
@@ -321,6 +336,8 @@ function ThreadView({
         </button>
       </div>
 
+      {typingIndicator}
+
       <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-[300px] max-h-[360px]">
         {thread.items.length === 0 && (
           <div className="text-center py-8 text-slate-500 text-sm">
@@ -336,7 +353,9 @@ function ThreadView({
             >
               {msg.sender === 'support' && (
                 <div className="flex items-center gap-1.5 mb-1">
-                  <span className="text-[10px] font-semibold text-royal-blue">Support</span>
+                  <span className="text-[10px] font-semibold text-royal-blue">
+                    {msg.senderLabel || 'Support'}
+                  </span>
                 </div>
               )}
               <p className="text-sm whitespace-pre-wrap leading-relaxed">{msg.content}</p>
@@ -431,9 +450,11 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
   const [replyInput, setReplyInput] = useState('')
   const [sendingReply, setSendingReply] = useState(false)
   const [replyError, setReplyError] = useState('')
+  const [typingStatus, setTypingStatus] = useState<TypingStatus>({ typing: false })
 
   const threadStatusRef = useRef<string | null>(null)
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const typingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const viewRef = useRef<View>('closed')
   viewRef.current = view
 
@@ -494,6 +515,45 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [enabled])
+
+  /* Poll the visitor typing status while the thread view is open and the tab
+     is visible. Stops when the thread is closed or the tab is hidden. */
+  useEffect(() => {
+    if (!enabled) return
+    let cancelled = false
+    let timer: ReturnType<typeof setInterval> | null = null
+
+    const pollTyping = async () => {
+      try {
+        const status = await fetchChloeTyping()
+        if (!cancelled) setTypingStatus(status)
+      } catch {
+        if (!cancelled) setTypingStatus({ typing: false })
+      }
+    }
+
+    const armTypingPoll = () => {
+      if (timer) {
+        clearInterval(timer)
+        timer = null
+      }
+      if (viewRef.current === 'thread' && document.visibilityState === 'visible') {
+        pollTyping()
+        timer = setInterval(pollTyping, 3000)
+      }
+    }
+
+    armTypingPoll()
+
+    const onVisibilityChange = () => armTypingPoll()
+    document.addEventListener('visibilitychange', onVisibilityChange)
+
+    return () => {
+      cancelled = true
+      if (timer) clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [enabled, view])
 
   useEffect(() => {
     if (!enabled) return
@@ -685,6 +745,7 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
       {view === 'thread' ? (
         <ThreadView
           thread={thread ?? { status: '', items: [] }}
+          typing={typingStatus}
           replyInput={replyInput}
           sendingReply={sendingReply}
           error={replyError}
