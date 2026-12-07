@@ -115,6 +115,7 @@
   width: 360px;
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 1.5rem;
@@ -131,7 +132,8 @@
     width: calc(100vw - 24px);
     max-width: none;
     height: calc(100vh - 24px);
-    max-height: none;
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
     border-radius: 1rem;
   }
 }

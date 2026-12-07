@@ -111,6 +111,22 @@ export function ChatView({
   feedbackSending: Set<string>
   onClose: () => void
 }) {
+  const messageListRef = useRef<HTMLDivElement>(null)
+  const [atMessageBottom, setAtMessageBottom] = useState(true)
+
+  useEffect(() => {
+    if (atMessageBottom) {
+      const list = messageListRef.current
+      if (list) list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' })
+    }
+  }, [messages, atMessageBottom])
+
+  const handleMessageScroll = useCallback(() => {
+    const list = messageListRef.current
+    if (!list) return
+    setAtMessageBottom(list.scrollHeight - list.scrollTop <= list.clientHeight + 8)
+  }, [])
+
   return (
     <div className="flex flex-col h-full">
       <div className="bg-gradient-to-r from-deep-navy to-royal-blue text-white p-3 rounded-t-3xl flex items-center justify-between">
@@ -140,7 +156,11 @@ export function ChatView({
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-[300px] max-h-[360px]">
+      <div
+        ref={messageListRef}
+        onScroll={handleMessageScroll}
+        className="flex-1 overflow-y-auto p-4 space-y-3 min-h-0"
+      >
         {messages.length === 0 && (
           <div className="text-center py-8 text-slate-500 text-sm">
             Send Chloe a message to get started.
@@ -298,6 +318,10 @@ function ThreadView({
 }) {
   const whatsappHref = `https://wa.me/${contacts.whatsapp.replace(/\D/g, '')}`
   const open = thread.status === 'OPEN'
+  const [contactsExpanded, setContactsExpanded] = useState(false)
+  const threadListRef = useRef<HTMLDivElement>(null)
+  const [atThreadBottom, setAtThreadBottom] = useState(true)
+
   const typingIndicator = typing.typing && typing.name ? (
     <p
       data-testid="chloe-typing"
@@ -307,6 +331,20 @@ function ThreadView({
       {typing.name} is typing…
     </p>
   ) : null
+
+  useEffect(() => {
+    if (atThreadBottom) {
+      const list = threadListRef.current
+      if (list) list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' })
+    }
+  }, [thread.items, atThreadBottom])
+
+  const handleThreadScroll = useCallback(() => {
+    const list = threadListRef.current
+    if (!list) return
+    setAtThreadBottom(list.scrollHeight - list.scrollTop <= list.clientHeight + 8)
+  }, [])
+
   return (
     <div className="flex flex-col h-full">
       <div className="bg-gradient-to-r from-deep-navy to-royal-blue text-white p-3 rounded-t-3xl flex items-center justify-between">
@@ -338,7 +376,11 @@ function ThreadView({
 
       {typingIndicator}
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-[300px] max-h-[360px]">
+      <div
+        ref={threadListRef}
+        onScroll={handleThreadScroll}
+        className="flex-1 overflow-y-auto p-4 space-y-3 min-h-0"
+      >
         {thread.items.length === 0 && (
           <div className="text-center py-8 text-slate-500 text-sm">
             No messages yet. Send a reply below.
@@ -368,34 +410,48 @@ function ThreadView({
         {error && <p className="text-xs text-rose-600">{error}</p>}
       </div>
 
-      <p className="text-[10px] text-slate-500 text-center px-2">{RETURN_NOTICE}</p>
-
-      <div className="border-t border-slate-200 bg-white p-2 text-center">
-        <h3 className="font-semibold text-deep-navy text-xs mb-2">Official contacts</h3>
-        <p className="text-[10px] text-deep-navy mb-1">
-          Email:{' '}
-          <a href={`mailto:${contacts.email}`} className="text-royal-blue underline underline-offset-2">
-            {contacts.email}
-          </a>
-        </p>
-        {contacts.phones.map((phone) => (
-          <p key={phone} className="text-[10px] text-deep-navy mb-1">
-            Phone:{' '}
-            <a href={`tel:${phone.replace(/\s/g, '')}`} className="text-royal-blue underline underline-offset-2">
-              {phone}
+      <p className="text-[10px] text-slate-500 text-center px-2">
+        Hours: {HOURS_TEXT} · {RETURN_NOTICE}
+      </p>
+      <button
+        onClick={() => setContactsExpanded((expanded) => !expanded)}
+        aria-expanded={contactsExpanded}
+        className="w-full text-[10px] font-semibold text-deep-navy underline underline-offset-4 hover:text-gold transition-colors py-1"
+      >
+        {contactsExpanded ? 'Hide contacts' : 'Contact us'}
+      </button>
+      {contactsExpanded && (
+        <div className="border-t border-slate-200 bg-white p-2 text-center mt-2">
+          <h3 className="font-semibold text-deep-navy text-xs mb-2">Official contacts</h3>
+          <p className="text-[10px] text-deep-navy mb-1">
+            Email:{' '}
+            <a href={`mailto:${contacts.email}`} className="text-royal-blue underline underline-offset-2">
+              {contacts.email}
             </a>
           </p>
-        ))}
-        <p className="text-[10px] text-deep-navy mb-2">
-          WhatsApp:{' '}
-          <a href={whatsappHref} className="text-royal-blue underline underline-offset-2">
-            {contacts.whatsapp}
-          </a>
+          {contacts.phones.map((phone) => (
+            <p key={phone} className="text-[10px] text-deep-navy mb-1">
+              Phone:{' '}
+              <a href={`tel:${phone.replace(/\s/g, '')}`} className="text-royal-blue underline underline-offset-2">
+                {phone}
+              </a>
+            </p>
+          ))}
+          <p className="text-[10px] text-deep-navy mb-2">
+            WhatsApp:{' '}
+            <a href={whatsappHref} className="text-royal-blue underline underline-offset-2">
+              {contacts.whatsapp}
+            </a>
+          </p>
+          <p className="text-[10px] text-deep-navy font-medium">Hours: {HOURS_TEXT}</p>
+        </div>
+      )}
+      {!open && (
+        <p className="text-[10px] text-slate-500 text-center px-2 mt-2">
+          This conversation is closed. Replying reopens it so our team can get back to you.
         </p>
-        <p className="text-[10px] text-deep-navy font-medium">Hours: {HOURS_TEXT}</p>
-      </div>
-
-      <div className="p-2 border-t border-slate-200 flex gap-2">
+      )}
+    <div className="p-2 border-t border-slate-200 flex gap-2">
         <form onSubmit={onSendReply} className="flex gap-2 flex-1 min-w-0">
           <input
             autoFocus
@@ -412,11 +468,6 @@ function ThreadView({
           </Button>
         </form>
       </div>
-      {!open && (
-        <p className="text-[10px] text-slate-500 text-center px-2 mb-2">
-          This conversation is closed. Replying reopens it so our team can get back to you.
-        </p>
-      )}
     </div>
   )
 }
