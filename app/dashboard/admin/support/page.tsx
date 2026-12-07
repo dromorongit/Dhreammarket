@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { FiChevronLeft } from 'react-icons/fi'
 import { Card, CardContent, CardHeader } from '@/components/Card'
 import { Badge } from '@/components/Badge'
@@ -79,6 +79,60 @@ export default function AdminSupportPage() {
   const [ticketMessages, setTicketMessages] = useState<SupportMessage[]>([])
   const [showFilters, setShowFilters] = useState(false)
   const queryClient = useQueryClient()
+
+  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastPingTimeRef = useRef<number>(0)
+
+  const sendTypingPing = useCallback(async () => {
+    if (!selectedTicket?.id) return
+    if (!replyText.trim()) return
+    if (document.visibilityState !== 'visible') return
+    try {
+      await fetch(`/api/admin/support/${selectedTicket.id}/typing`, {
+        method: 'POST',
+      })
+    } catch {
+      /* ignore errors silently */
+    }
+  }, [replyText, selectedTicket?.id])
+
+  /* Throttle typing pings to one per 3 seconds; never send draft text,
+     never ping when the box is empty or the page is hidden. */
+  useEffect(() => {
+    if (!selectedTicket?.id || !replyText.trim()) return
+
+    const now = Date.now()
+    const nextAllowed = lastPingTimeRef.current + 3000
+
+    if (typingTimeoutRef.current) {
+      clearTimeout(typingTimeoutRef.current)
+      typingTimeoutRef.current = null
+    }
+
+    if (document.visibilityState !== 'visible') return
+
+    if (now >= nextAllowed) {
+      lastPingTimeRef.current = now
+      void sendTypingPing()
+    } else {
+      typingTimeoutRef.current = setTimeout(() => {
+        lastPingTimeRef.current = Date.now()
+        typingTimeoutRef.current = null
+        void sendTypingPing()
+      }, nextAllowed - now)
+    }
+  }, [replyText, sendTypingPing])
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible' && typingTimeoutRef.current) {
+        clearTimeout(typingTimeoutRef.current)
+        typingTimeoutRef.current = null
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+  }, [])
 
   const fetchTickets = useCallback(async () => {
     try {
