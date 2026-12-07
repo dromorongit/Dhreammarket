@@ -2,8 +2,16 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
 import { POST } from './route'
 import { getPrisma } from '@/lib/prisma'
-import { MAX_HANDOFFS_PER_DAY, MAX_GLOBAL_HANDOFFS_PER_DAY } from './route'
+import { MAX_HANDOFFS_PER_DAY, MAX_GLOBAL_HANDOFFS_PER_DAY, SUPPORT_CONTACTS } from './route'
 import { redactSensitiveText } from '@/lib/support-core/redact'
+
+class PrismaP2002 extends Error {
+  code = 'P2002'
+  constructor() {
+    super('Unique constraint failed on the guestToken field')
+    this.name = 'PrismaClientKnownRequestError'
+  }
+}
 
 const BASE_URL = 'http://localhost/api/support-core/handoff'
 
@@ -19,6 +27,8 @@ const mockPrisma = vi.hoisted(() => ({
   supportTicket: {
     count: vi.fn(),
     create: vi.fn(),
+    update: vi.fn(),
+    findFirst: vi.fn(),
   },
   supportMessage: {
     create: vi.fn(),
@@ -79,6 +89,7 @@ describe('app/api/support-core/handoff', () => {
     mockGetPrisma.mockReturnValue(mockPrisma)
 
     mockPrisma.supportConversation.findFirst.mockResolvedValue(null)
+    mockPrisma.supportTicket.findFirst.mockResolvedValue(null)
     mockPrisma.supportTicket.count.mockResolvedValue(0)
     mockPrisma.supportTicket.create.mockResolvedValue(baseTicket)
     mockPrisma.supportConversation.create.mockResolvedValue({ id: 'conv-1', conversationRef: 'ref-1' })
@@ -127,11 +138,15 @@ describe('app/api/support-core/handoff', () => {
     expect(mockPrisma.notification.create).toHaveBeenCalledTimes(2)
   })
 
-  it('reuses an open conversation for the same guest instead of duplicating', async () => {
-    mockPrisma.supportConversation.findFirst.mockResolvedValue({
-      conversationRef: 'existing-ref',
-      customerType: 'GUEST',
-      ticket: { id: 'ticket-9', subject: 'Existing', status: 'OPEN', type: 'GENERAL', priority: 'MEDIUM', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+  it('reuses an open ticket for the same guest instead of duplicating', async () => {
+    mockPrisma.supportTicket.findFirst.mockResolvedValue({
+      id: 'ticket-9',
+      guestToken: 'guest-abc',
+      status: 'OPEN',
+      conversation: {
+        id: 'conv-9',
+        conversationRef: 'existing-ref',
+      },
     })
 
     const res = await POST(
@@ -139,10 +154,150 @@ describe('app/api/support-core/handoff', () => {
     )
     expect(res.status).toBe(200)
     const json = await res.json()
-    expect(json.message).toBe('Conversation already in progress')
+    expect(json.message).toBe('Support ticket reopened')
+    expect(json.reopened).toBe(true)
     expect(json.conversationRef).toBe('existing-ref')
+    expect(mockPrisma.supportTicket.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'ticket-9' },
+        data: { status: 'OPEN', isReadByAdmin: false, updatedAt: expect.any(Date) },
+      }),
+    )
+    expect(mockPrisma.supportMessage.create).toHaveBeenCalledWith({
+      data: { ticketId: 'ticket-9', senderType: 'GUEST', senderId: null, message: 'again', isRead: false },
+    })
     expect(mockPrisma.supportTicket.create).not.toHaveBeenCalled()
-    expect(mockPrisma.notification.create).not.toHaveBeenCalled()
+    expect(mockPrisma.notification.create).toHaveBeenCalledTimes(2)
+  })
+
+  it('reopens a resolved ticket instead of creating a new one', async () => {
+    mockPrisma.supportTicket.findFirst.mockResolvedValue({
+      id: 'ticket-resolved',
+      guestToken: 'guest-def',
+      status: 'RESOLVED',
+      conversation: { id: 'conv-resolved', conversationRef: 'ref-resolved' },
+    })
+
+    const res = await POST(
+      buildRequest({ body: { message: 'still need help' }, headers: { 'cf-connecting-ip': '8.8.8.8' } }),
+    )
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.message).toBe('Support ticket reopened')
+    expect(json.reopened).toBe(true)
+    expect(json.conversationRef).toBe('ref-resolved')
+    expect(json.contacts).toEqual(SUPPORT_CONTACTS)
+    expect(mockPrisma.supportTicket.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'ticket-resolved' },
+        data: { status: 'OPEN', isReadByAdmin: false, updatedAt: expect.any(Date) },
+      }),
+    )
+    expect(mockPrisma.supportMessage.create).toHaveBeenCalledWith({
+      data: {
+        ticketId: 'ticket-resolved',
+        senderType: 'GUEST',
+        senderId: null,
+        message: 'still need help',
+        isRead: false,
+      },
+    })
+    expect(mockPrisma.supportConversation.update).toHaveBeenCalledWith({
+      where: { id: 'conv-resolved' },
+      data: { status: 'OPEN', lastMessageAt: expect.any(Date), isReadByAdmin: false },
+    })
+    expect(mockPrisma.supportTicket.create).not.toHaveBeenCalled()
+    expect(mockPrisma.notification.create).toHaveBeenCalledTimes(2)
+    expect(mockPrisma.notification.create.mock.calls[0][0].data.type).toBe('SUPPORT_TICKET_CREATED')
+  })
+
+  it('reopens a closed ticket just like a resolved one', async () => {
+    mockPrisma.supportTicket.findFirst.mockResolvedValue({
+      id: 'ticket-closed',
+      guestToken: 'guest-ghi',
+      status: 'CLOSED',
+      conversation: { id: 'conv-closed', conversationRef: 'ref-closed' },
+    })
+
+    const res = await POST(
+      buildRequest({ body: { message: 'reopen please' }, headers: { 'cf-connecting-ip': '9.9.9.9' } }),
+    )
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.message).toBe('Support ticket reopened')
+    expect(json.reopened).toBe(true)
+    expect(mockPrisma.supportTicket.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'ticket-closed' },
+        data: { status: 'OPEN', isReadByAdmin: false, updatedAt: expect.any(Date) },
+      }),
+    )
+    expect(mockPrisma.supportTicket.create).not.toHaveBeenCalled()
+    expect(mockPrisma.notification.create).toHaveBeenCalledTimes(2)
+  })
+
+  it('creates one ticket for a new guest with no existing ticket', async () => {
+    const res = await POST(
+      buildRequest({ body: { message: 'first time', subject: 'New issue' }, headers: { 'cf-connecting-ip': '10.10.10.10' } }),
+    )
+    expect(res.status).toBe(201)
+    const json = await res.json()
+    expect(json.reopened).toBeUndefined()
+    expect(mockPrisma.supportTicket.findFirst).toHaveBeenCalledWith({
+      where: { guestToken: expect.any(String) },
+      include: { conversation: true },
+    })
+    expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(1)
+    expect(mockPrisma.supportMessage.create).toHaveBeenCalledTimes(1)
+    expect(mockPrisma.notification.create).toHaveBeenCalledTimes(2)
+  })
+
+  it('falls back to reuse when a concurrent create hits P2002 on guestToken', async () => {
+    mockPrisma.supportTicket.findFirst.mockResolvedValueOnce(null)
+    mockPrisma.supportTicket.create.mockRejectedValue(new PrismaP2002())
+    mockPrisma.supportTicket.findFirst.mockResolvedValueOnce({
+      id: 'ticket-concurrent',
+      guestToken: 'guest-jkl',
+      status: 'OPEN',
+      conversation: { id: 'conv-concurrent', conversationRef: 'ref-concurrent' },
+    })
+
+    const res = await POST(
+      buildRequest({ body: { message: 'racing' }, headers: { 'cf-connecting-ip': '11.11.11.11' } }),
+    )
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.message).toBe('Support ticket reopened')
+    expect(json.reopened).toBe(true)
+    expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(1)
+    expect(mockPrisma.supportTicket.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'ticket-concurrent' },
+        data: { status: 'OPEN', isReadByAdmin: false, updatedAt: expect.any(Date) },
+      }),
+    )
+    expect(mockPrisma.supportMessage.create).toHaveBeenCalledWith({
+      data: { ticketId: 'ticket-concurrent', senderType: 'GUEST', senderId: null, message: 'racing', isRead: false },
+    })
+  })
+
+  it('maps unexpected errors to a logged 502 with a request id', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mockPrisma.supportTicket.findFirst.mockRejectedValue(new Error('connection lost'))
+
+    const res = await POST(
+      buildRequest({ body: { message: 'hi' }, headers: { 'cf-connecting-ip': '12.12.12.12' } }),
+    )
+    expect(res.status).toBe(502)
+    const json = await res.json()
+    expect(json.error).toBe('Unable to process support request. Please try again later.')
+    expect(typeof json.requestId).toBe('string')
+    expect(json.requestId.length).toBe(16)
+    expect(errorSpy).toHaveBeenCalled()
+    const logged = String(errorSpy.mock.calls[0][0])
+    expect(logged).toContain(json.requestId)
+    expect(logged).toContain('Error')
+    errorSpy.mockRestore()
   })
 
   it('redacts passwords, OTPs and card numbers before saving', async () => {
