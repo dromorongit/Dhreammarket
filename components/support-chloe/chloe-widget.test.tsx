@@ -33,9 +33,11 @@ describe('chloe-widget source', () => {
     expect(SOURCE.split('alt="Chloe"').length - 1).toBeGreaterThanOrEqual(2)
   })
 
-  it('is mobile responsive', () => {
-    expect(SOURCE).toContain('md:bottom-20')
-    expect(SOURCE).toContain('md:w-[360px]')
+  it('is positioned within the viewport on all screens', () => {
+    expect(CSS_SOURCE).toContain('top: 16px')
+    expect(CSS_SOURCE).toContain('bottom: 88px')
+    expect(CSS_SOURCE).toContain('right: 16px')
+    expect(CSS_SOURCE).toContain('overflow: hidden')
   })
 
   it('respects reduced motion', () => {
@@ -172,6 +174,19 @@ describe('chloe-widget render', () => {
     expect(SOURCE).toContain('Automated assistant')
     expect(SOURCE).toContain('data-testid="chloe-close"')
     expect(SOURCE).toContain('aria-label="Close Chloe support chat"')
+  })
+
+  it('contacts view shows the same header with close button and back to chat', () => {
+    expect(SOURCE).toContain('Automated assistant')
+    expect(SOURCE.split('data-testid="chloe-close"').length - 1).toBeGreaterThanOrEqual(3)
+    expect(SOURCE).toContain('Back to chat')
+    expect(SOURCE).toContain('aria-label="Back to chat"')
+  })
+
+  it('back to chat returns to the previous view with chat history intact', () => {
+    expect(SOURCE).toContain('setPreviousView(view)')
+    expect(SOURCE).toContain("previousView ?? 'chat'")
+    expect(SOURCE).not.toContain('setMessages([])')
   })
 })
 

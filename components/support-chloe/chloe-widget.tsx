@@ -255,38 +255,72 @@ export function ChatView({
 export function ContactsView({
   ticketRef,
   contacts,
+  onBack,
+  onClose,
 }: {
   ticketRef?: string
   contacts: { email: string; phones: string[]; whatsapp: string }
+  onBack: () => void
+  onClose: () => void
 }) {
   const whatsappHref = `https://wa.me/${contacts.whatsapp.replace(/\D/g, '')}`
   return (
-    <div className="flex flex-col items-center justify-center p-6 text-center border border-slate-200 rounded-3xl shadow-xl bg-white min-h-[300px]">
-      <h2 className="font-semibold text-deep-navy text-sm md:text-base">Talk to human support</h2>
-      {ticketRef && (
-        <p className="mt-1 text-xs text-slate-500">Your reference: {ticketRef}</p>
-      )}
-      <p className="mt-3 text-xs text-deep-navy">
-        Email:{' '}
-        <a href={`mailto:${contacts.email}`} className="text-royal-blue underline underline-offset-2">
-          {contacts.email}
-        </a>
-      </p>
-      {contacts.phones.map((phone) => (
-        <p key={phone} className="mt-1 text-xs text-deep-navy">
-          Phone:{' '}
-          <a href={`tel:${phone.replace(/\s/g, '')}`} className="text-royal-blue underline underline-offset-2">
-            {phone}
+    <div className="flex flex-col h-full">
+      <div className="bg-gradient-to-r from-deep-navy to-royal-blue text-white p-3 rounded-t-3xl flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <img src={CHLOE_HEAD_256} alt="Chloe" className="w-8 h-8 rounded-full object-cover" />
+          <div>
+            <div className="font-semibold text-xs">Chloe</div>
+            <div className="text-xs text-white/80">Automated assistant</div>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={onBack}
+            aria-label="Back to chat"
+            className="text-xs font-semibold text-white/90 underline underline-offset-4 hover:text-gold transition-colors"
+          >
+            Back to chat
+          </button>
+          <button
+            onClick={onClose}
+            data-testid="chloe-close"
+            aria-label="Close Chloe support chat"
+            className="relative z-10 p-1 ml-2"
+          >
+            <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-0">
+        {ticketRef && (
+          <p className="mt-1 text-xs text-slate-500">Your reference: {ticketRef}</p>
+        )}
+        <p className="mt-3 text-xs text-deep-navy">
+          Email:{' '}
+          <a href={`mailto:${contacts.email}`} className="text-royal-blue underline underline-offset-2">
+            {contacts.email}
           </a>
         </p>
-      ))}
-      <p className="mt-1 text-xs text-deep-navy">
-        WhatsApp:{' '}
-        <a href={whatsappHref} className="text-royal-blue underline underline-offset-2">
-          {contacts.whatsapp}
-        </a>
-      </p>
-      <p className="mt-3 text-xs text-deep-navy font-medium">Hours: {HOURS_TEXT}</p>
+        {contacts.phones.map((phone) => (
+          <p key={phone} className="mt-1 text-xs text-deep-navy">
+            Phone:{' '}
+            <a href={`tel:${phone.replace(/\s/g, '')}`} className="text-royal-blue underline underline-offset-2">
+              {phone}
+            </a>
+          </p>
+        ))}
+        <p className="mt-1 text-xs text-deep-navy">
+          WhatsApp:{' '}
+          <a href={whatsappHref} className="text-royal-blue underline underline-offset-2">
+            {contacts.whatsapp}
+          </a>
+        </p>
+        <p className="mt-3 text-xs text-deep-navy font-medium">Hours: {HOURS_TEXT}</p>
+      </div>
     </div>
   )
 }
@@ -488,6 +522,7 @@ function Launcher({ onOpen }: { onOpen: () => void }) {
 
 export function ChloeWidget({ enabled }: { enabled: boolean }) {
   const [view, setView] = useState<View>('closed')
+  const [previousView, setPreviousView] = useState<View | null>(null)
   const [sessionReady, setSessionReady] = useState(false)
   const [sessionFailed, setSessionFailed] = useState(false)
   const [messages, setMessages] = useState<ChloeMessage[]>([])
@@ -660,21 +695,23 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
             await createChloeSession()
             const retry = await sendChloeMessage(text)
             if (retry.sessionExpired || !retry.ok) {
+              setPreviousView(view)
               setView('contacts')
-              return
             }
             addBotMessage(retry.content)
           } catch {
+            setPreviousView(view)
             setView('contacts')
           }
           return
         }
         if (!result.ok) {
+          setPreviousView(view)
           setView('contacts')
-          return
         }
         addBotMessage(result.content)
       } catch {
+        setPreviousView(view)
         setView('contacts')
       } finally {
         setSending(false)
@@ -765,6 +802,9 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
 
   const onOpen = useCallback(() => setView('welcome'), [])
   const onClose = useCallback(() => setView('closed'), [])
+  const onBack = useCallback(() => {
+    setView(previousView ?? 'chat')
+  }, [previousView])
 
   if (!enabled) return null
 
@@ -774,7 +814,7 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
   }
 
   return (
-    <div data-testid="chloe-panel" className={`${styles.panel} md:bottom-20 md:w-[360px]`}>
+    <div data-testid="chloe-panel" className={styles.panel}>
       {view === 'welcome' && (
         <WelcomeView connecting={!sessionReady && !sessionFailed} onStart={() => setView('chat')} />
       )}
@@ -803,13 +843,21 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
           onSendReply={handleSendReply}
           onChange={setReplyInput}
           onKeyDown={replyKeyDown}
-          onShowContacts={() => setView('contacts')}
+          onShowContacts={() => {
+            setPreviousView(view)
+            setView('contacts')
+          }}
           onClose={onClose}
           contacts={contacts}
         />
       ) : null}
       {view === 'contacts' ? (
-        <ContactsView ticketRef={handoffResult?.ticketRef} contacts={contacts} />
+        <ContactsView
+          ticketRef={handoffResult?.ticketRef}
+          contacts={contacts}
+          onBack={onBack}
+          onClose={onClose}
+        />
       ) : null}
     </div>
   )

@@ -108,14 +108,15 @@
   --chloe-wa-gap: 12px;
   --chloe-z: 60;
   position: fixed;
-  right: var(--chloe-wa-right);
-  /* bottom edge aligned with the closed launcher, extends upward */
-  bottom: calc(var(--chloe-wa-bottom, 16px) + var(--chloe-wa-height, 52px) + var(--chloe-wa-gap));
+  top: 16px;
+  bottom: 88px;
+  right: 16px;
   z-index: var(--chloe-z);
+  height: auto;
   width: 360px;
   max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 32px);
-  max-height: calc(100dvh - 32px);
+  max-height: calc(100vh - 104px);
+  max-height: calc(100dvh - 104px);
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 1.5rem;
@@ -128,7 +129,8 @@
 @media (max-width: 767px) {
   .panel {
     right: var(--chloe-wa-right);
-    bottom: calc(16px + env(safe-area-inset-bottom) + 56px + var(--chloe-wa-gap));
+    top: 16px;
+    bottom: 88px;
     width: calc(100vw - 24px);
     max-width: none;
     height: calc(100vh - 24px);
