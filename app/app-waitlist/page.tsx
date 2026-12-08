@@ -1,14 +1,41 @@
 import type { Metadata } from 'next'
-import { Poppins, Montserrat, Caveat, Inter } from 'next/font/google'
+import localFont from 'next/font/local'
 import Hero from '@/components/waitlist/Hero'
 import FeatureCards from '@/components/waitlist/FeatureCards'
 import WaitlistForm from '@/components/waitlist/WaitlistForm'
 import Faq from '@/components/waitlist/Faq'
 
-const poppins = Poppins({ subsets: ['latin'], weight: ['400', '500', '600', '700', '800'], variable: '--font-poppins' })
-const montserrat = Montserrat({ subsets: ['latin'], weight: ['700', '800'], variable: '--font-montserrat' })
-const caveat = Caveat({ subsets: ['latin'], weight: ['400', '700'], variable: '--font-caveat' })
-const inter = Inter({ subsets: ['latin'], weight: ['400', '500'], variable: '--font-inter' })
+const poppins = localFont({
+  src: [
+    { path: '../fonts/poppins-latin-400-normal.woff2', weight: '400', style: 'normal' },
+    { path: '../fonts/poppins-latin-500-normal.woff2', weight: '500', style: 'normal' },
+    { path: '../fonts/poppins-latin-600-normal.woff2', weight: '600', style: 'normal' },
+    { path: '../fonts/poppins-latin-700-normal.woff2', weight: '700', style: 'normal' },
+    { path: '../fonts/poppins-latin-800-normal.woff2', weight: '800', style: 'normal' },
+  ],
+  variable: '--font-poppins',
+})
+const montserrat = localFont({
+  src: [
+    { path: '../fonts/montserrat-latin-700-normal.woff2', weight: '700', style: 'normal' },
+    { path: '../fonts/montserrat-latin-800-normal.woff2', weight: '800', style: 'normal' },
+  ],
+  variable: '--font-montserrat',
+})
+const caveat = localFont({
+  src: [
+    { path: '../fonts/caveat-latin-400-normal.woff2', weight: '400', style: 'normal' },
+    { path: '../fonts/caveat-latin-700-normal.woff2', weight: '700', style: 'normal' },
+  ],
+  variable: '--font-caveat',
+})
+const inter = localFont({
+  src: [
+    { path: '../fonts/inter-latin-400-normal.woff2', weight: '400', style: 'normal' },
+    { path: '../fonts/inter-latin-500-normal.woff2', weight: '500', style: 'normal' },
+  ],
+  variable: '--font-inter',
+})
 
 export const metadata: Metadata = {
   title: 'Dhream Market Mobile App — Join the Waitlist',
