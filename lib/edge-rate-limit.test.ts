@@ -41,19 +41,45 @@ describe('edge-rate-limit', () => {
     expect(extra.success).toBe(true)
   }, 60000)
 
-  it('extracts client IP from headers', () => {
-    const headers = new Headers()
-    headers.set('x-forwarded-for', '203.0.113.9, 10.0.0.1')
-    expect(getEdgeClientIP(headers)).toBe('203.0.113.9')
-
+  it('extracts client IP from x-real-ip only', () => {
     const realHeaders = new Headers()
     realHeaders.set('x-real-ip', '198.51.100.4')
     expect(getEdgeClientIP(realHeaders)).toBe('198.51.100.4')
 
-    const cfHeaders = new Headers()
-    cfHeaders.set('cf-connecting-ip', '192.0.2.7')
-    expect(getEdgeClientIP(cfHeaders)).toBe('192.0.2.7')
-
     expect(getEdgeClientIP(new Headers())).toBe('unknown')
+
+    const missingHeaders = new Headers()
+    missingHeaders.set('cf-connecting-ip', '192.0.2.7')
+    missingHeaders.set('x-forwarded-for', '203.0.113.9, 10.0.0.1')
+    expect(getEdgeClientIP(missingHeaders)).toBe('unknown')
+
+    const invalidHeaders = new Headers()
+    invalidHeaders.set('x-real-ip', 'not-an-ip')
+    expect(getEdgeClientIP(invalidHeaders)).toBe('unknown')
+  })
+
+  it('ignores rotating cf-connecting-ip and x-forwarded-for when x-real-ip is fixed', () => {
+    const base = new Headers()
+    base.set('x-real-ip', '198.51.100.4')
+    const expected = getEdgeClientIP(base)
+
+    const rotations = [
+      { 'cf-connecting-ip': '1.1.1.1' },
+      { 'x-forwarded-for': '2.2.2.2, 3.3.3.3' },
+      {
+        'cf-connecting-ip': '1.1.1.1',
+        'x-forwarded-for': '2.2.2.2, 3.3.3.3',
+      },
+      {},
+    ]
+
+    for (const extra of rotations) {
+      const headers = new Headers()
+      headers.set('x-real-ip', '198.51.100.4')
+      for (const [key, value] of Object.entries(extra)) {
+        headers.set(key, value)
+      }
+      expect(getEdgeClientIP(headers)).toBe(expected)
+    }
   })
 })

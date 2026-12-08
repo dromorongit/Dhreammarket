@@ -142,7 +142,7 @@ function buildRequest(query = 'from=2026-10-01&to=2026-10-31', withToken = true)
     method: 'GET',
     headers: {
       ...(withToken ? { cookie: 'token=test-token' } : {}),
-      'x-forwarded-for': `10.0.0.${requestCounter}`,
+      'x-real-ip': `10.0.0.${requestCounter}`,
     },
   })
 }

@@ -1,7 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest, NextResponse } from 'next/server'
 
-import { rateLimitByKey, RATE_LIMIT_CONFIGS, checkRateLimit, rateLimit, logRateLimitStoreWarning, rateLimitStoreNeedsWarning } from '@/lib/rate-limit'
+import {
+  rateLimitByKey,
+  RATE_LIMIT_CONFIGS,
+  checkRateLimit,
+  rateLimit,
+  getClientIP,
+  logRateLimitStoreWarning,
+  rateLimitStoreNeedsWarning,
+} from '@/lib/rate-limit'
 
 describe('lib/rate-limit (rateLimitByKey)', () => {
   beforeEach(() => {
@@ -85,7 +93,7 @@ describe('lib/rate-limit (rateLimitByKey)', () => {
 describe('rateLimit key selection', () => {
   function request(ip: string): NextRequest {
     return new NextRequest('http://localhost/api/checkout', {
-      headers: { 'x-forwarded-for': ip },
+      headers: { 'x-real-ip': ip },
     })
   }
 
@@ -101,13 +109,69 @@ describe('rateLimit key selection', () => {
 
   it('keys unauthenticated routes by IP:endpoint', () => {
     const waitlist = (ip: string) => new NextRequest('http://localhost/api/waitlist', {
-      headers: { 'x-forwarded-for': ip },
+      headers: { 'x-real-ip': ip },
     })
     for (let i = 0; i < 5; i++) {
       expect(rateLimit('waitlist')(waitlist('10.0.0.1')).success).toBe(true)
     }
     expect(rateLimit('waitlist')(waitlist('10.0.0.1')).success).toBe(false)
     expect(rateLimit('waitlist')(waitlist('10.0.0.2')).success).toBe(true)
+  })
+
+  describe('getClientIP', () => {
+    function requestWithHeaders(headers: Record<string, string>): NextRequest {
+      return new NextRequest('http://localhost/api/checkout', { headers })
+    }
+
+    it('returns x-real-ip when present and valid', () => {
+      expect(
+        getClientIP(requestWithHeaders({ 'x-real-ip': '198.51.100.4' }))
+      ).toBe('198.51.100.4')
+    })
+
+    it('returns unknown when x-real-ip is missing', () => {
+      expect(
+        getClientIP(
+          requestWithHeaders({
+            'cf-connecting-ip': '192.0.2.7',
+            'x-forwarded-for': '203.0.113.9, 10.0.0.1',
+          })
+        )
+      ).toBe('unknown')
+      expect(getClientIP(requestWithHeaders({}))).toBe('unknown')
+    })
+
+    it('returns unknown when x-real-ip is not a valid IP', () => {
+      expect(getClientIP(requestWithHeaders({ 'x-real-ip': 'not-an-ip' }))).toBe(
+        'unknown'
+      )
+      expect(getClientIP(requestWithHeaders({ 'x-real-ip': '' }))).toBe(
+        'unknown'
+      )
+    })
+
+    it('ignores rotating cf-connecting-ip and x-forwarded-for with fixed x-real-ip', () => {
+      const expected = getClientIP(
+        requestWithHeaders({ 'x-real-ip': '198.51.100.4' })
+      )
+
+      const rotations = [
+        { 'cf-connecting-ip': '1.1.1.1' },
+        { 'x-forwarded-for': '2.2.2.2, 3.3.3.3' },
+        {
+          'cf-connecting-ip': '1.1.1.1',
+          'x-forwarded-for': '2.2.2.2, 3.3.3.3',
+        },
+        {},
+      ]
+
+      for (const extra of rotations) {
+        const result = getClientIP(
+          requestWithHeaders({ 'x-real-ip': '198.51.100.4', ...extra })
+        )
+        expect(result).toBe(expected)
+      }
+    })
   })
 })
 

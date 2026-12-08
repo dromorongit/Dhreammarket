@@ -158,7 +158,7 @@ describe('GET /api/vendor/customers', () => {
 describe('vendor-customers rate limit', () => {
   it('returns 429 on the 61st request in a minute', async () => {
     const { GET } = await import('@/app/api/vendor/customers/route')
-    const headers = { cookie: 'token=test-token', 'x-forwarded-for': '198.51.100.50' }
+    const headers = { cookie: 'token=test-token', 'x-real-ip': '198.51.100.50' }
     for (let i = 0; i < 60; i += 1) {
       const response = await GET(new NextRequest('http://localhost/api/vendor/customers', { headers }))
       expect(response.status).not.toBe(429)

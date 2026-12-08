@@ -65,18 +65,23 @@ export function checkEdgeRateLimit(
   }
 }
 
-export function getEdgeClientIP(headers: Headers): string {
-  const cfIP = headers.get('cf-connecting-ip')
-  if (cfIP) return cfIP
-
-  const realIP = headers.get('x-real-ip')
-  if (realIP) return realIP
-
-  const forwarded = headers.get('x-forwarded-for')
-  if (forwarded) {
-    const firstEntry = forwarded.split(',')[0].trim()
-    if (firstEntry) return firstEntry
+function isValidIP(value: string): boolean {
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return false
+  if (trimmed.includes('.')) {
+    const parts = trimmed.split('.')
+    if (parts.length !== 4) return false
+    return parts.every((part) => {
+      if (part.length === 0 || (part.length > 1 && part.startsWith('0'))) return false
+      const num = Number(part)
+      return Number.isFinite(num) && num >= 0 && num <= 255 && String(num) === part
+    })
   }
+  return /^[0-9a-fA-F:]+$/.test(trimmed) && trimmed.includes(':')
+}
 
+export function getEdgeClientIP(headers: Headers): string {
+  const realIP = headers.get('x-real-ip')
+  if (realIP && isValidIP(realIP)) return realIP.trim()
   return 'unknown'
 }

@@ -127,16 +127,25 @@ function enforceRateLimitCap(): void {
   }
 }
 
+function isValidIP(value: string): boolean {
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return false
+  if (trimmed.includes('.')) {
+    const parts = trimmed.split('.')
+    if (parts.length !== 4) return false
+    return parts.every((part) => {
+      if (part.length === 0 || (part.length > 1 && part.startsWith('0'))) return false
+      const num = Number(part)
+      return Number.isFinite(num) && num >= 0 && num <= 255 && String(num) === part
+    })
+  }
+  return /^[0-9a-fA-F:]+$/.test(trimmed) && trimmed.includes(':')
+}
+
 export function getClientIP(request: NextRequest): string {
-  const forwarded = request.headers.get('x-forwarded-for')
   const realIP = request.headers.get('x-real-ip')
-  const cfIP = request.headers.get('cf-connecting-ip')
-
-  if (cfIP) return cfIP
-  if (realIP) return realIP
-  if (forwarded) return forwarded.split(',')[0].trim()
-
-  return request.headers.get('host') || 'unknown'
+  if (realIP && isValidIP(realIP)) return realIP.trim()
+  return 'unknown'
 }
 
 export function checkRateLimit(
