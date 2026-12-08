@@ -14,6 +14,7 @@ import {
 } from '@/lib/support-core/proxy'
 import { sanitizeUserContent } from '@/lib/sanitize'
 import { createNotification } from '@/lib/notifications'
+import { checkRateLimit } from '@/lib/rate-limit'
 import { redactSensitiveText } from '@/lib/support-core/redact'
 
 export const dynamic = 'force-dynamic'
@@ -23,6 +24,10 @@ export const MAX_HANDOFFS_PER_DAY = 5
 // Global daily handoff backstop: caps all handoffs across every guest/IP so a
 // single exhausted guest or shared NAT cannot be used to keep submitting.
 export const MAX_GLOBAL_HANDOFFS_PER_DAY = 100
+
+// Max new handoff tickets per client IP per 24 hours. A null IP is never
+// capped (no shared 'unknown' bucket), and ticket reuse never counts.
+export const MAX_HANDOFFS_PER_IP_PER_DAY = 10
 
 // Honeypot fields: real visitors never fill these; a non-empty value indicates a bot.
 const HONEYPOT_FIELDS = ['website', 'url', 'hp', 'confirm']
@@ -247,6 +252,19 @@ export async function POST(request: NextRequest) {
     })
     if (todayCount >= MAX_HANDOFFS_PER_DAY) {
       return NextResponse.json({ error: 'Too many requests. Please try again later.' }, { status: 429 })
+    }
+
+    // Cap new tickets per client IP per 24 hours: counts only when a new
+    // ticket is about to be created (reuse skips this), and a null IP is
+    // never capped as a shared 'unknown' bucket.
+    if (ip) {
+      const ipCap = checkRateLimit(`${ip}:handoff:ip-daily`, {
+        windowMs: 24 * 60 * 60 * 1000,
+        maxRequests: MAX_HANDOFFS_PER_IP_PER_DAY,
+      })
+      if (!ipCap.success) {
+        return NextResponse.json({ error: 'Too many requests. Please try again later.' }, { status: 429 })
+      }
     }
 
     let conversationRef: string | null = null

@@ -4,6 +4,7 @@ import { POST } from './route'
 import { getPrisma } from '@/lib/prisma'
 import { MAX_HANDOFFS_PER_DAY, MAX_GLOBAL_HANDOFFS_PER_DAY, SUPPORT_CONTACTS } from './route'
 import { redactSensitiveText } from '@/lib/support-core/redact'
+import { checkRateLimit } from '@/lib/rate-limit'
 
 class PrismaP2002 extends Error {
   code = 'P2002'
@@ -16,7 +17,11 @@ class PrismaP2002 extends Error {
 const BASE_URL = 'http://localhost/api/support-core/handoff'
 
 vi.mock('@/lib/prisma', () => ({ getPrisma: vi.fn() }))
+vi.mock('@/lib/rate-limit', () => ({
+  checkRateLimit: vi.fn(() => ({ success: true })),
+}))
 const mockGetPrisma = getPrisma as any
+const mockCheckRateLimit = checkRateLimit as any
 
 const mockPrisma = vi.hoisted(() => ({
   supportConversation: {
@@ -399,5 +404,79 @@ describe('app/api/support-core/handoff', () => {
     const res = await POST(buildRequest({ body: { message: 'hi' } }))
     expect(res.status).toBe(429)
     expect(mockPrisma.supportTicket.create).not.toHaveBeenCalled()
+  })
+
+  it('refuses the 11th new ticket from one IP even with a new guest cookie', async () => {
+    vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
+    const results = [...Array(10).fill({ success: true }), { success: false }]
+    mockCheckRateLimit.mockImplementation((key: string) => {
+      if (key.includes('support-core')) return { success: true }
+      return results.shift()!
+    })
+
+    for (let i = 0; i < 10; i++) {
+      const res = await POST(
+        buildRequest({ body: { message: `ticket ${i}` }, headers: { 'x-real-ip': '1.1.1.1' } }),
+      )
+      expect(res.status).toBe(201)
+    }
+    expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(10)
+
+    const res = await POST(
+      buildRequest({ body: { message: 'eleventh' }, headers: { 'x-real-ip': '1.1.1.1' } }),
+    )
+    expect(res.status).toBe(429)
+    expect(await res.json()).toEqual({ error: 'Too many requests. Please try again later.' })
+    expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(10)
+  })
+
+  it('leaves another IP unaffected when one IP is capped', async () => {
+    vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
+    mockCheckRateLimit.mockImplementation((key: string) => {
+      if (key.includes('support-core')) return { success: true }
+      return { success: !key.includes('1.1.1.1') }
+    })
+
+    const blocked = await POST(
+      buildRequest({ body: { message: 'hi' }, headers: { 'x-real-ip': '1.1.1.1' } }),
+    )
+    expect(blocked.status).toBe(429)
+
+    const res = await POST(
+      buildRequest({ body: { message: 'hi' }, headers: { 'x-real-ip': '2.2.2.2' } }),
+    )
+    expect(res.status).toBe(201)
+    expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not count a ticket reuse against the IP cap', async () => {
+    vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
+    mockPrisma.supportTicket.findFirst.mockResolvedValue({
+      id: 'ticket-9',
+      guestToken: 'guest-abc',
+      status: 'OPEN',
+      conversation: { id: 'conv-9', conversationRef: 'existing-ref' },
+    })
+    mockCheckRateLimit.mockImplementation((key: string) => ({ success: key.includes('support-core') }))
+
+    const res = await POST(
+      buildRequest({ body: { message: 'again' }, headers: { 'x-real-ip': '3.3.3.3' } }),
+    )
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.message).toBe('Support ticket reopened')
+    expect(json.reopened).toBe(true)
+    expect(mockPrisma.supportTicket.create).not.toHaveBeenCalled()
+    expect(mockCheckRateLimit.mock.calls.map(([key]) => key)).not.toContain('3.3.3.3:handoff:ip-daily')
+  })
+
+  it('does not cap when the IP is null (no trusted x-real-ip)', async () => {
+    mockCheckRateLimit.mockImplementation((key: string) => ({ success: !key.includes('handoff:ip-daily') }))
+
+    const res = await POST(buildRequest({ body: { message: 'hi' }, headers: {} }))
+    expect(res.status).toBe(201)
+    expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(1)
+    expect(mockCheckRateLimit.mock.calls.map(([key]) => key)).not.toContain('undefined:handoff:ip-daily')
+    expect(mockCheckRateLimit.mock.calls.map(([key]) => key)).not.toContain('null:handoff:ip-daily')
   })
 })
