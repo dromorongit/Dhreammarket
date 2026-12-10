@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
+import { PrismaClient } from '@prisma/client'
 import { randomBytes } from 'crypto'
+
+type TxClient = Omit<PrismaClient, '$connect' | '$disconnect' | '$on' | '$use' | '$extends'>
 import {
   isSupportCoreAccessAllowed,
   supportCoreNotFound,
@@ -8,9 +11,6 @@ import {
   isLoggedIn,
   getGuaranteedClientIp,
   supportCoreRateLimit,
-  buildProxyHeaders,
-  forwardToBackend,
-  SUPPORT_CORE_PATHS,
 } from '@/lib/support-core/proxy'
 import { sanitizeUserContent } from '@/lib/sanitize'
 import { createNotification } from '@/lib/notifications'
@@ -83,8 +83,11 @@ function isP2002(error: unknown): boolean {
   )
 }
 
-async function createConversationForTicket(ticketId: string, guestToken?: string) {
-  const prisma = getPrisma()
+async function createConversationForTicket(
+  prisma: TxClient,
+  ticketId: string,
+  guestToken?: string,
+) {
   const conversationRef = randomBytes(16).toString('hex')
   await prisma.supportConversation.create({
     data: {
@@ -172,8 +175,8 @@ async function reuseGuestTicket(
 
 // POST /api/support-core/handoff — anonymous handoff into the existing admin inbox.
 // Creates (or reuses) a guest SupportTicket, SupportConversation and first message,
-// notifies admins in-app, then best-effort calls the backend handoff. A backend
-// failure never loses the site ticket.
+// notifies admins in-app. Ticket creation is wrapped in a transaction so a
+// midway failure leaves no partial ticket.
 export async function POST(request: NextRequest) {
   if (!(await isSupportCoreAccessAllowed(request))) return supportCoreNotFound()
 
@@ -280,47 +283,56 @@ export async function POST(request: NextRequest) {
     }
     let ticket: HandoffTicket | null = null
     try {
-      ticket = await prisma.supportTicket.create({
-        data: {
-          userId: null,
-          subject: subject || 'Support handoff',
-          message,
-          type: type as any,
-          priority: 'MEDIUM',
-          status: 'OPEN',
+      ;({ ticket, conversationRef } = await prisma.$transaction(async (tx) => {
+        const createdTicket = await tx.supportTicket.create({
+          data: {
+            userId: null,
+            subject: subject || 'Support handoff',
+            message,
+            type: type as any,
+            priority: 'MEDIUM',
+            status: 'OPEN',
+            guestToken,
+          },
+          select: {
+            id: true,
+            subject: true,
+            message: true,
+            type: true,
+            status: true,
+            priority: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+        })
+
+        const conversationRef = await createConversationForTicket(
+          tx,
+          createdTicket.id,
           guestToken,
-        },
-        select: {
-          id: true,
-          subject: true,
-          message: true,
-          type: true,
-          status: true,
-          priority: true,
-          createdAt: true,
-          updatedAt: true,
-        },
-      })
+        )
 
-      conversationRef = await createConversationForTicket(ticket.id, guestToken)
+        await tx.supportMessage.create({
+          data: {
+            ticketId: createdTicket.id,
+            senderType: 'GUEST',
+            senderId: null,
+            message,
+            isRead: false,
+          },
+        })
 
-      await prisma.supportMessage.create({
-        data: {
-          ticketId: ticket.id,
-          senderType: 'GUEST',
-          senderId: null,
-          message,
-          isRead: false,
-        },
-      })
+        await tx.supportConversation.update({
+          where: { ticketId: createdTicket.id },
+          data: { lastMessageAt: new Date() },
+        })
 
-      await prisma.supportConversation.update({
-        where: { ticketId: ticket.id },
-        data: { lastMessageAt: new Date() },
-      })
+        return { ticket: createdTicket, conversationRef }
+      }))
 
       // Notify ADMIN and SUPER_ADMIN users in-app, respecting notifySupportTickets
       // (enforced inside createNotification -> shouldSendNotification).
+      // Side effects run after the transaction commits.
       const adminUsers = await prisma.user.findMany({
         where: { role: { in: ['ADMIN', 'SUPER_ADMIN'] } },
         select: { id: true },
@@ -333,22 +345,6 @@ export async function POST(request: NextRequest) {
           'New anonymous support handoff',
           `A new anonymous support handoff was submitted: "${displaySubject}"`,
         )
-      }
-
-      // Call the backend handoff with a fixed reason, never the visitor's text.
-      // A backend failure must not lose the site ticket, so errors are swallowed.
-      try {
-        const ip = getGuaranteedClientIp(request.headers)
-        const headers = buildProxyHeaders(ip, {
-          'X-S2S-Secret': process.env.SUPPORT_CORE_S2S_SECRET ?? '',
-        })
-        await forwardToBackend(SUPPORT_CORE_PATHS.handoff, {
-          reason: 'anonymous_handoff',
-          summary: `Anonymous support handoff ticket ${ticket.id}`,
-          session_id: null,
-        }, headers)
-      } catch {
-        // Backend unavailable: site ticket already created, do not lose it.
       }
     } catch (error) {
       // A concurrent create can hit the unique guestToken constraint (P2002).

@@ -51,6 +51,7 @@ const mockPrisma = vi.hoisted(() => ({
   notification: {
     create: vi.fn(),
   },
+  $transaction: vi.fn(),
 }))
 
 function buildRequest(opts: {
@@ -92,6 +93,7 @@ describe('app/api/support-core/handoff', () => {
     vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
     mockGetPrisma.mockReturnValue(mockPrisma)
+    mockPrisma.$transaction = vi.fn(async (callback: any) => callback(mockPrisma))
 
     mockPrisma.supportConversation.findFirst.mockResolvedValue(null)
     mockPrisma.supportTicket.findFirst.mockResolvedValue(null)
@@ -286,6 +288,22 @@ describe('app/api/support-core/handoff', () => {
     })
   })
 
+  it('leaves no ticket when a write fails midway through the transaction', async () => {
+    mockPrisma.supportMessage.create.mockRejectedValueOnce(new Error('write failed'))
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const res = await POST(
+      buildRequest({ body: { message: 'hi' }, headers: { 'cf-connecting-ip': '7.7.7.7' } }),
+    )
+    expect(res.status).toBe(502)
+    // Transaction aborted: post-commit side effects must not run.
+    expect(mockPrisma.notification.create).not.toHaveBeenCalled()
+    expect(mockPrisma.supportConversation.update).not.toHaveBeenCalled()
+    // The create attempt was made and rolled back by the aborted transaction.
+    expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(1)
+    errorSpy.mockRestore()
+  })
+
   it('maps unexpected errors to a logged 502 with a request id', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     mockPrisma.supportTicket.findFirst.mockRejectedValue(new Error('connection lost'))
@@ -347,33 +365,28 @@ describe('app/api/support-core/handoff', () => {
     expect(mockPrisma.supportTicket.create).not.toHaveBeenCalled()
   })
 
-  it('creates the site ticket even when the backend handoff fails', async () => {
-    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
-    vi.stubGlobal('fetch', vi.fn(async () => {
-      throw new Error('backend down')
-    }))
-
-    mockPrisma.supportTicket.create.mockResolvedValue({
-      id: 'ticket-2',
-      subject: 'x',
-      message: 'y',
-      type: 'GENERAL',
-      status: 'OPEN',
-      priority: 'MEDIUM',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    })
+  it('makes no backend call when creating the site ticket', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => {
+        throw new Error('backend must not be called')
+      })
 
     const res = await POST(
       buildRequest({ body: { message: 'hi' }, headers: { 'cf-connecting-ip': '7.7.7.7' } }),
     )
     expect(res.status).toBe(201)
     expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(1)
+    expect(fetchSpy).not.toHaveBeenCalled()
+    fetchSpy.mockRestore()
   })
 
-  it('ignores spoofed cf-connecting-ip and x-forwarded-for', async () => {
-    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })))
+  it('ignores spoofed cf-connecting-ip and x-forwarded-for and makes no backend call', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => {
+        throw new Error('backend must not be called')
+      })
 
     const res = await POST(
       buildRequest({
@@ -383,12 +396,8 @@ describe('app/api/support-core/handoff', () => {
     )
     expect(res.status).toBe(201)
     expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(1)
-
-    const calls = (globalThis.fetch as ReturnType<typeof vi.fn> & { mock: { calls: unknown[] } }).mock.calls
-    const [, init] = calls[0] as [string, RequestInit]
-    expect(init.headers['X-Forwarded-For']).toBeUndefined()
-
-    vi.unstubAllGlobals()
+    expect(fetchSpy).not.toHaveBeenCalled()
+    fetchSpy.mockRestore()
   })
 
   it('reports the daily handoff count for both caps and creates one ticket', async () => {
