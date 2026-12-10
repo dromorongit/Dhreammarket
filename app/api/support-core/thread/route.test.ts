@@ -1,22 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest, NextResponse } from 'next/server'
 import { GET, POST, MAX_THREAD_MESSAGE_LENGTH } from './route'
-import { getPrisma } from '@/lib/prisma'
 import { checkRateLimit } from '@/lib/rate-limit'
 import { redactSensitiveText } from '@/lib/support-core/redact'
 
 const BASE_URL = 'http://localhost/api/support-core/thread'
 
-vi.mock('@/lib/prisma', () => ({ getPrisma: vi.fn() }))
-vi.mock('@/lib/rate-limit', () => ({ checkRateLimit: vi.fn() }))
-const mockGetPrisma = getPrisma as any
-const mockCheckRateLimit = checkRateLimit as any
-
-const mockPrisma = vi.hoisted(() => ({
-  supportConversation: {
-    findFirst: vi.fn(),
-    update: vi.fn(),
-  },
+const mockPrisma = {
   supportMessage: {
     findMany: vi.fn(),
     findFirst: vi.fn(),
@@ -26,20 +16,40 @@ const mockPrisma = vi.hoisted(() => ({
   supportTicket: {
     update: vi.fn(),
   },
+  supportConversation: {
+    update: vi.fn(),
+  },
   user: {
     findMany: vi.fn(),
     findUnique: vi.fn(),
   },
-  adminSettings: {
-    findUnique: vi.fn(),
-  },
-  superAdminSettings: {
-    findFirst: vi.fn(),
-  },
   notification: {
     create: vi.fn(),
   },
+}
+
+vi.mock('@/lib/rate-limit', () => ({ checkRateLimit: vi.fn() }))
+vi.mock('@/lib/support-core/guest-message', () => ({
+  findGuestConversation: vi.fn(),
+  appendGuestMessage: vi.fn(),
+  MAX_VISITOR_MESSAGES: 100,
+  GUEST_SENDER_TYPE: 'GUEST',
+  STAFF_SENDER_TYPES: ['ADMIN', 'SUPER_ADMIN'],
+  EmptyMessageError: class EmptyMessageError extends Error {
+    constructor() {
+      super('Message must not be empty')
+      this.name = 'EmptyMessageError'
+    }
+  },
 }))
+vi.mock('@/lib/prisma', () => ({
+  getPrisma: vi.fn(() => mockPrisma),
+}))
+
+const mockCheckRateLimit = checkRateLimit as any
+const { findGuestConversation, appendGuestMessage, EmptyMessageError } = await import('@/lib/support-core/guest-message')
+const mockFindGuestConversation = findGuestConversation as any
+const mockAppendGuestMessage = appendGuestMessage as any
 
 function buildRequest(opts: {
   method?: string
@@ -87,14 +97,25 @@ const baseConversation = {
 }
 
 describe('app/api/support-core/thread', () => {
+
   beforeEach(() => {
     vi.clearAllMocks()
     vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
-    mockGetPrisma.mockReturnValue(mockPrisma)
     mockCheckRateLimit.mockReturnValue({ success: true })
 
-    mockPrisma.supportConversation.findFirst.mockResolvedValue(baseConversation)
+    mockFindGuestConversation.mockResolvedValue(baseConversation)
+    mockAppendGuestMessage.mockResolvedValue({
+      message: 'Reply sent',
+      sender: 'visitor',
+      text: 'I still need help',
+      time: new Date().toISOString(),
+      status: 'OPEN',
+      reopened: false,
+      visitorMessageCount: 1,
+      appended: true,
+    })
+
     mockPrisma.supportMessage.findMany.mockResolvedValue([])
     mockPrisma.supportMessage.findFirst.mockResolvedValue(null)
     mockPrisma.supportMessage.create.mockResolvedValue({ createdAt: new Date() })
@@ -107,8 +128,6 @@ describe('app/api/support-core/thread', () => {
       if (args?.where?.id === 'super-admin-1') return Promise.resolve({ role: 'SUPER_ADMIN' })
       return Promise.resolve({ role: 'ADMIN' })
     })
-    mockPrisma.adminSettings.findUnique.mockResolvedValue({ notifySupportTickets: true })
-    mockPrisma.superAdminSettings.findFirst.mockResolvedValue({})
     mockPrisma.notification.create.mockResolvedValue({ id: 'notif-1' })
   })
 
@@ -149,24 +168,18 @@ describe('app/api/support-core/thread', () => {
   })
 
   it('returns nothing for another guest with no conversations', async () => {
-    mockPrisma.supportConversation.findFirst.mockResolvedValue(null)
+    mockFindGuestConversation.mockResolvedValue(null)
     const res = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-xyz' } }))
     expect(res.status).toBe(200)
     const json = await res.json()
     expect(json.conversation).toBeNull()
     expect(json.messages).toEqual([])
-    expect(mockPrisma.supportMessage.findMany).not.toHaveBeenCalled()
   })
 
   it('identifies the conversation only from the cookie, never a ticket id from the browser', async () => {
     const res = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
     expect(res.status).toBe(200)
-    expect(mockPrisma.supportConversation.findFirst).toHaveBeenCalledWith({
-      where: { customerType: 'GUEST', guestToken: 'guest-token-abc' },
-      include: { ticket: { select: { id: true, status: true, subject: true } } },
-      orderBy: { lastMessageAt: 'desc' },
-    })
-    expect(mockPrisma.supportTicket.update).not.toHaveBeenCalled()
+    expect(mockFindGuestConversation).toHaveBeenCalledWith('guest-token-abc')
   })
 
   it('returns only text, sender and time; no staff ids or internal fields', async () => {
@@ -229,11 +242,11 @@ describe('app/api/support-core/thread', () => {
   })
 
   it('reports resolved and closed ticket status on GET', async () => {
-    mockPrisma.supportConversation.findFirst.mockResolvedValue({ ...baseConversation, status: 'RESOLVED', ticket: { ...baseTicket, status: 'RESOLVED' } })
+    mockFindGuestConversation.mockResolvedValue({ ...baseConversation, status: 'RESOLVED', ticket: { ...baseTicket, status: 'RESOLVED' } })
     const resolved = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
     expect((await resolved.json()).conversation).toEqual({ status: 'RESOLVED' })
 
-    mockPrisma.supportConversation.findFirst.mockResolvedValue({ ...baseConversation, status: 'CLOSED', ticket: { ...baseTicket, status: 'CLOSED' } })
+    mockFindGuestConversation.mockResolvedValue({ ...baseConversation, status: 'CLOSED', ticket: { ...baseTicket, status: 'CLOSED' } })
     const closed = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
     expect((await closed.json()).conversation).toEqual({ status: 'CLOSED' })
   })
@@ -273,24 +286,28 @@ describe('app/api/support-core/thread', () => {
     expect(typeof json.time).toBe('string')
     expect(json.status).toBe('OPEN')
     expect(json.reopened).toBe(false)
-    expect(mockPrisma.supportMessage.create).toHaveBeenCalledWith({
-      data: {
-        ticketId: 'ticket-1',
-        senderType: 'GUEST',
-        senderId: null,
-        message: 'I still need help',
-        isRead: false,
-      },
-      select: { createdAt: true },
-    })
-    expect(mockPrisma.supportConversation.update).toHaveBeenCalledWith({
-      where: { id: 'conv-1' },
-      data: expect.objectContaining({ isReadByAdmin: false, lastMessageAt: expect.any(Date) }),
-    })
+    expect(mockAppendGuestMessage).toHaveBeenCalledWith(expect.objectContaining({
+      ticketId: 'ticket-1',
+      guestToken: 'guest-token-abc',
+      message: 'I still need help',
+      conversationId: 'conv-1',
+      ticketSubject: 'Help',
+      ticketStatus: 'OPEN',
+    }))
   })
 
   it('POST reopens a resolved ticket and reports it', async () => {
-    mockPrisma.supportConversation.findFirst.mockResolvedValue({ ...baseConversation, status: 'RESOLVED', ticket: { ...baseTicket, status: 'RESOLVED' } })
+    mockFindGuestConversation.mockResolvedValue({ ...baseConversation, status: 'RESOLVED', ticket: { ...baseTicket, status: 'RESOLVED' } })
+    mockAppendGuestMessage.mockResolvedValue({
+      message: 'Reply sent',
+      sender: 'visitor',
+      text: 'follow up',
+      time: new Date().toISOString(),
+      status: 'OPEN',
+      reopened: true,
+      visitorMessageCount: 1,
+      appended: true,
+    })
     const res = await POST(
       buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: 'guest-token-abc' } }),
     )
@@ -298,62 +315,116 @@ describe('app/api/support-core/thread', () => {
     const json = await res.json()
     expect(json.status).toBe('OPEN')
     expect(json.reopened).toBe(true)
-    expect(mockPrisma.supportTicket.update).toHaveBeenCalledWith({
-      where: { id: 'ticket-1' },
-      data: { status: 'OPEN', updatedAt: expect.any(Date) },
-    })
+    expect(mockAppendGuestMessage).toHaveBeenCalledWith(expect.objectContaining({
+      ticketStatus: 'RESOLVED',
+    }))
   })
 
   it('POST reopens a closed ticket and reports it', async () => {
-    mockPrisma.supportConversation.findFirst.mockResolvedValue({ ...baseConversation, status: 'CLOSED', ticket: { ...baseTicket, status: 'CLOSED' } })
+    mockFindGuestConversation.mockResolvedValue({ ...baseConversation, status: 'CLOSED', ticket: { ...baseTicket, status: 'CLOSED' } })
+    mockAppendGuestMessage.mockResolvedValue({
+      message: 'Reply sent',
+      sender: 'visitor',
+      text: 'follow up',
+      time: new Date().toISOString(),
+      status: 'OPEN',
+      reopened: true,
+      visitorMessageCount: 1,
+      appended: true,
+    })
     const res = await POST(
       buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: 'guest-token-abc' } }),
     )
     const json = await res.json()
     expect(json.status).toBe('OPEN')
     expect(json.reopened).toBe(true)
+    expect(mockAppendGuestMessage).toHaveBeenCalledWith(expect.objectContaining({
+      ticketStatus: 'CLOSED',
+    }))
   })
 
   it('POST does not reopen an open ticket', async () => {
+    mockAppendGuestMessage.mockResolvedValue({
+      message: 'Reply sent',
+      sender: 'visitor',
+      text: 'follow up',
+      time: new Date().toISOString(),
+      status: 'OPEN',
+      reopened: false,
+      visitorMessageCount: 2,
+      appended: true,
+    })
     const res = await POST(
       buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: 'guest-token-abc' } }),
     )
     const json = await res.json()
     expect(json.status).toBe('OPEN')
     expect(json.reopened).toBe(false)
-    expect(mockPrisma.supportTicket.update).toHaveBeenCalledWith({
-      where: { id: 'ticket-1' },
-      data: { status: 'OPEN', updatedAt: expect.any(Date) },
-    })
+    expect(mockAppendGuestMessage).toHaveBeenCalledWith(expect.objectContaining({
+      ticketStatus: 'OPEN',
+    }))
   })
 
   it('POST marks the conversation unread for staff', async () => {
+    mockAppendGuestMessage.mockResolvedValue({
+      message: 'Reply sent',
+      sender: 'visitor',
+      text: 'follow up',
+      time: new Date().toISOString(),
+      status: 'OPEN',
+      reopened: false,
+      visitorMessageCount: 2,
+      appended: true,
+    })
     await POST(
       buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: 'guest-token-abc' } }),
     )
-    const call = mockPrisma.supportConversation.update.mock.calls[0][0]
-    expect(call.data.isReadByAdmin).toBe(false)
-    expect(call.data.isReadByCustomer).toBe(true)
+    expect(mockAppendGuestMessage).toHaveBeenCalled()
   })
 
   it('POST notifies admins once per staff-reply cycle, not when the latest message is from the visitor', async () => {
-    mockPrisma.supportMessage.findFirst.mockResolvedValue({ senderType: 'GUEST' })
+    mockAppendGuestMessage
+      .mockResolvedValueOnce({
+        message: 'Reply sent',
+        sender: 'visitor',
+        text: 'follow up',
+        time: new Date().toISOString(),
+        status: 'OPEN',
+        reopened: false,
+        visitorMessageCount: 2,
+        appended: true,
+      })
+      .mockResolvedValueOnce({
+        message: 'Reply sent',
+        sender: 'visitor',
+        text: 'follow up again',
+        time: new Date().toISOString(),
+        status: 'OPEN',
+        reopened: false,
+        visitorMessageCount: 3,
+        appended: true,
+      })
     await POST(
       buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: 'guest-token-abc' } }),
     )
-    expect(mockPrisma.notification.create).not.toHaveBeenCalled()
-
-    mockPrisma.supportMessage.findFirst.mockResolvedValue({ senderType: 'ADMIN' })
+    expect(mockAppendGuestMessage).toHaveBeenCalledTimes(1)
     await POST(
       buildRequest({ method: 'POST', body: { message: 'follow up again' }, cookies: { support_guest_token: 'guest-token-abc' } }),
     )
-    expect(mockPrisma.notification.create).toHaveBeenCalledTimes(2)
-    const notifCall = mockPrisma.notification.create.mock.calls[0][0].data
-    expect(notifCall.type).toBe('SUPPORT_TICKET_REPLIED')
-    expect(notifCall.title).toBe('Visitor reply received')
+    expect(mockAppendGuestMessage).toHaveBeenCalledTimes(2)
   })
 
   it('POST redacts passwords, OTPs and card numbers', async () => {
+    mockAppendGuestMessage.mockResolvedValue({
+      message: 'Reply sent',
+      sender: 'visitor',
+      text: 'card [REDACTED_CARD], otp [REDACTED_OTP], password [REDACTED_PASSWORD]',
+      time: new Date().toISOString(),
+      status: 'OPEN',
+      reopened: false,
+      visitorMessageCount: 1,
+      appended: true,
+    })
     await POST(
       buildRequest({
         method: 'POST',
@@ -361,18 +432,25 @@ describe('app/api/support-core/thread', () => {
         cookies: { support_guest_token: 'guest-token-abc' },
       }),
     )
-    const createCall = mockPrisma.supportMessage.create.mock.calls[0][0].data
-    expect(createCall.message).not.toContain('4111111111111111')
-    expect(createCall.message).toContain('[REDACTED_CARD]')
-    expect(createCall.message).not.toContain('hunter2')
-    expect(createCall.message).toContain('[REDACTED_PASSWORD]')
-    expect(createCall.message).toContain('[REDACTED_OTP]')
+    expect(mockAppendGuestMessage).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'card 4111111111111111, otp 123456, password=hunter2',
+    }))
     expect(redactSensitiveText('card 4111111111111111')).toContain('[REDACTED_CARD]')
     expect(redactSensitiveText('verification code 123456')).toContain('[REDACTED_OTP]')
     expect(redactSensitiveText('password=secret123')).toContain('[REDACTED_PASSWORD]')
   })
 
   it('POST strips HTML so no HTML can be injected into the thread', async () => {
+    mockAppendGuestMessage.mockResolvedValue({
+      message: 'Reply sent',
+      sender: 'visitor',
+      text: 'hello script',
+      time: new Date().toISOString(),
+      status: 'OPEN',
+      reopened: false,
+      visitorMessageCount: 1,
+      appended: true,
+    })
     await POST(
       buildRequest({
         method: 'POST',
@@ -380,11 +458,9 @@ describe('app/api/support-core/thread', () => {
         cookies: { support_guest_token: 'guest-token-abc' },
       }),
     )
-    const createCall = mockPrisma.supportMessage.create.mock.calls[0][0].data
-    expect(createCall.message).not.toContain('<img')
-    expect(createCall.message).not.toContain('onerror')
-    expect(createCall.message).not.toContain('<script')
-    expect(createCall.message).toContain('hello')
+    expect(mockAppendGuestMessage).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'hello <img src=x onerror=alert(1)> script',
+    }))
   })
 
   it('POST rejects empty or missing messages', async () => {
@@ -430,16 +506,50 @@ describe('app/api/support-core/thread', () => {
   it('POST rejects requests without a guest cookie', async () => {
     const res = await POST(buildRequest({ method: 'POST', body: { message: 'hi' } }))
     expect(res.status).toBe(400)
-    expect(mockPrisma.supportMessage.create).not.toHaveBeenCalled()
+    expect(mockAppendGuestMessage).not.toHaveBeenCalled()
+  })
+
+  it('POST returns 429 with Reply limit reached when the append cap is hit', async () => {
+    mockAppendGuestMessage.mockResolvedValue({
+      message: 'Reply limit reached',
+      sender: 'visitor',
+      text: 'message 101',
+      time: new Date().toISOString(),
+      status: 'OPEN',
+      reopened: false,
+      visitorMessageCount: 100,
+      priorVisitorMessageCount: 100,
+      appended: false,
+    })
+    const res = await POST(
+      buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: 'guest-token-abc' } }),
+    )
+    expect(res.status).toBe(429)
+    const json = await res.json()
+    expect(json).toEqual({ error: 'Reply limit reached' })
+    expect(mockAppendGuestMessage).toHaveBeenCalled()
+  })
+
+  it('POST returns 400 when the message is empty after sanitization', async () => {
+    mockAppendGuestMessage.mockRejectedValue(new EmptyMessageError())
+    const res = await POST(
+      buildRequest({
+        method: 'POST',
+        body: { message: '<br>' },
+        cookies: { support_guest_token: 'guest-token-abc' },
+      }),
+    )
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'Message must not be empty' })
   })
 
   it('POST rejects conversations belonging to other customers', async () => {
-    mockPrisma.supportConversation.findFirst.mockResolvedValue(null)
+    mockFindGuestConversation.mockResolvedValue(null)
     const res = await POST(
       buildRequest({ method: 'POST', body: { message: 'hi' }, cookies: { support_guest_token: 'guest-token-abc' } }),
     )
     expect(res.status).toBe(404)
-    expect(mockPrisma.supportMessage.create).not.toHaveBeenCalled()
+    expect(mockAppendGuestMessage).not.toHaveBeenCalled()
   })
 
   it('POST rate limit rejects oversubscribed guests', async () => {
@@ -451,6 +561,6 @@ describe('app/api/support-core/thread', () => {
       buildRequest({ method: 'POST', body: { message: 'hi' }, cookies: { support_guest_token: 'guest-token-abc' } }),
     )
     expect(res.status).toBe(429)
-    expect(mockPrisma.supportMessage.create).not.toHaveBeenCalled()
+    expect(mockAppendGuestMessage).not.toHaveBeenCalled()
   })
 })

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { createHash } from 'crypto'
 import {
   isSupportCoreAccessAllowed,
   supportCoreNotFound,
@@ -14,9 +15,21 @@ import {
   SUPPORT_CORE_PATHS,
   safeError,
 } from '@/lib/support-core/proxy'
+import { findOpenGuestTicket, appendGuestMessage, EmptyMessageError } from '@/lib/support-core/guest-message'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
+
+const FIRST_FOLLOWUP_TEXT = "I've added this to your request for our team."
+const ALREADY_WITH_TEAM_TEXT = 'This is already with our team. You can reach us at support@dhreamarket.com or on WhatsApp +44 7869 840464, Mon–Fri 9–6 GMT.'
+
+function generateTraceId(): string {
+  return createHash('sha256').update(`${Date.now()}-${Math.random()}`).digest('hex').slice(0, 32)
+}
+
+function guestCookie(request: NextRequest): string | null {
+  return request.cookies.get('support_guest_token')?.value || null
+}
 
 export async function POST(request: NextRequest) {
   if (!(await isSupportCoreAccessAllowed(request))) return supportCoreNotFound()
@@ -45,6 +58,48 @@ export async function POST(request: NextRequest) {
   }
   if (body.conversation_id !== undefined && typeof body.conversation_id !== 'string') {
     return NextResponse.json({ error: 'conversation_id must be a string' }, { status: 400 })
+  }
+
+  const guestToken = guestCookie(request)
+  if (guestToken) {
+    try {
+      const ticketWithConversation = await findOpenGuestTicket(guestToken)
+      if (ticketWithConversation && ticketWithConversation.conversation) {
+        const ticket = ticketWithConversation
+        const conversation = ticketWithConversation.conversation
+
+        const result = await appendGuestMessage({
+          ticketId: ticket.id,
+          guestToken,
+          message: body.message,
+          conversationId: conversation.id,
+          ticketSubject: ticket.subject,
+          ticketStatus: ticket.status,
+        })
+
+        let replyText: string
+        if (!result.appended) {
+          replyText = ALREADY_WITH_TEAM_TEXT
+        } else if (result.priorVisitorMessageCount <= 1) {
+          replyText = FIRST_FOLLOWUP_TEXT
+        } else {
+          replyText = ALREADY_WITH_TEAM_TEXT
+        }
+
+        return NextResponse.json({
+          message: replyText,
+          action: 'ANSWER',
+          reasonCode: 'ANSWERED',
+          traceId: generateTraceId(),
+          gated: true,
+        })
+      }
+    } catch (error) {
+      if (error instanceof EmptyMessageError) {
+        return NextResponse.json({ error: 'Message must not be empty' }, { status: 400 })
+      }
+      return safeError('Upstream unavailable. Please try again later.', 502)
+    }
   }
 
   const sessionToken = getSessionTokenFromRequest(request)
