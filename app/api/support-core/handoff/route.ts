@@ -41,9 +41,6 @@ export const SUPPORT_CONTACTS = {
   whatsapp: '+44 7869 840464',
 }
 
-// Ticket statuses a guest reply reopens, mirroring the thread route.
-const REOPEN_STATUSES = ['RESOLVED', 'CLOSED']
-
 async function getGuestToken(request: NextRequest): Promise<{ token: string | null; isNew: boolean }> {
   const guestToken = request.cookies.get('support_guest_token')?.value || null
   if (guestToken) return { token: guestToken, isNew: false }
@@ -104,43 +101,40 @@ async function createConversationForTicket(
   return conversationRef
 }
 
-// Reuse the guest's existing ticket regardless of status: reopen it
-// (OPEN, isReadByAdmin false), append the visitor message, and notify admins
-// in-app, mirroring how the thread route reopens resolved/closed tickets.
-// Never creates a ticket, so the unique guestToken constraint can't conflict.
-async function reuseGuestTicket(
+// Reuse an existing ticket only when it is OPEN or IN_PROGRESS. Never change
+// its status (no IN_PROGRESS -> OPEN downgrade) and never reopen RESOLVED or
+// CLOSED tickets here: those get a brand new ticket instead.
+// `existing` must be pre-fetched. Returns null when there is no reusable ticket.
+async function reuseOpenTicket(
   prisma: ReturnType<typeof getPrisma>,
-  guestToken: string,
-  subject: string,
+  existing: {
+    id: string
+    status: string
+    subject: string
+    message: string
+    type: string
+    priority: string
+    createdAt: Date
+    updatedAt: Date
+    conversation: { id: string; conversationRef: string } | null
+  },
   message: string,
 ): Promise<{ ticket: unknown; conversationRef: string | null; reopened: boolean } | null> {
-  const existing = await prisma.supportTicket.findFirst({
-    where: { guestToken },
-    include: { conversation: true },
-  })
-  if (!existing) return null
-
-  const ticket = await prisma.supportTicket.update({
-    where: { id: existing.id },
-    data: { status: 'OPEN', isReadByAdmin: false, updatedAt: new Date() },
-    select: {
-      id: true,
-      subject: true,
-      message: true,
-      type: true,
-      status: true,
-      priority: true,
-      createdAt: true,
-      updatedAt: true,
-    },
-  })
+  if (existing.status !== 'OPEN' && existing.status !== 'IN_PROGRESS') return null
 
   if (existing.conversation) {
     await prisma.supportConversation.update({
       where: { id: existing.conversation.id },
-      data: { status: 'OPEN', lastMessageAt: new Date(), isReadByAdmin: false },
+      data: { lastMessageAt: new Date(), isReadByAdmin: false },
     })
   }
+
+  // Mark the ticket unread for admins without changing its status (no reopen
+  // here: reuse only touches OPEN/IN_PROGRESS tickets and never flips status).
+  await prisma.supportTicket.update({
+    where: { id: existing.id },
+    data: { isReadByAdmin: false, updatedAt: new Date() },
+  })
 
   await prisma.supportMessage.create({
     data: {
@@ -156,20 +150,33 @@ async function reuseGuestTicket(
     where: { role: { in: ['ADMIN', 'SUPER_ADMIN'] } },
     select: { id: true },
   })
-  const displaySubject = subject || 'Support handoff'
+  const displaySubject = existing.subject || 'Support handoff'
   for (const admin of adminUsers) {
-    await createNotification(
-      admin.id,
-      'SUPPORT_TICKET_CREATED',
-      'Support ticket reopened',
-      `A support ticket was reopened: "${displaySubject}"`,
-    )
+    try {
+      await createNotification(
+        admin.id,
+        'SUPPORT_TICKET_CREATED',
+        'Support ticket reused',
+        `A support ticket was reused: "${displaySubject}"`,
+      )
+    } catch (error) {
+      console.error(`Failed to send support notification for ticket ${existing.id}`, error)
+    }
   }
 
   return {
-    ticket,
-    conversationRef: existing.conversation?.conversationRef ?? existing.conversationRef ?? null,
-    reopened: true,
+    ticket: {
+      id: existing.id,
+      subject: existing.subject,
+      message: existing.message,
+      type: existing.type,
+      status: existing.status,
+      priority: existing.priority,
+      createdAt: existing.createdAt,
+      updatedAt: existing.updatedAt,
+    },
+    conversationRef: existing.conversation?.conversationRef ?? null,
+    reopened: false,
   }
 }
 
@@ -219,24 +226,37 @@ export async function POST(request: NextRequest) {
 
     const prisma = getPrisma()
 
-    // Reuse any existing ticket for this guest (OPEN, IN_PROGRESS, RESOLVED or
-    // CLOSED): reopen it instead of creating a duplicate that would hit the
-    // unique guestToken constraint with P2002.
-    const reused = await reuseGuestTicket(prisma, guestToken, subject, message)
+    // Fetch the existing ticket once. Reuse only an OPEN or IN_PROGRESS ticket,
+    // never changing its status. RESOLVED or CLOSED tickets fall through to a
+    // brand new ticket below.
+    const existing = await prisma.supportTicket.findFirst({
+      where: { guestToken },
+      include: { conversation: true },
+    })
+    const reused = existing ? await reuseOpenTicket(prisma, existing, message) : null
     if (reused) {
       const response = NextResponse.json(
         {
-          message: 'Support ticket reopened',
+          message: 'Support ticket reused',
           ticket: reused.ticket,
           conversationRef: reused.conversationRef,
           customerType: 'GUEST',
           contacts: SUPPORT_CONTACTS,
-          reopened: true,
+          reopened: false,
         },
         { status: 200 },
       )
       if (isNew) setGuestTokenCookie(response, guestToken)
       return response
+    }
+
+    // Determine the token for the new ticket. An existing RESOLVED/CLOSED
+    // ticket is never reused: issue a fresh guest token and a fresh cookie.
+    let newToken = guestToken
+    let setCookie = isNew
+    if (existing) {
+      newToken = randomBytes(32).toString('hex')
+      setCookie = true
     }
 
     // Global daily handoff cap as a backstop across all guests and IPs.
@@ -249,9 +269,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Too many requests. Please try again later.' }, { status: 429 })
     }
 
-    // Cap handoffs per day per guest.
+    // Cap handoffs per day per guest (on the token being used for the new ticket).
     const todayCount = await prisma.supportTicket.count({
-      where: { guestToken, createdAt: { gte: todayStart } },
+      where: { guestToken: newToken, createdAt: { gte: todayStart } },
     })
     if (todayCount >= MAX_HANDOFFS_PER_DAY) {
       return NextResponse.json({ error: 'Too many requests. Please try again later.' }, { status: 429 })
@@ -292,7 +312,7 @@ export async function POST(request: NextRequest) {
             type: type as any,
             priority: 'MEDIUM',
             status: 'OPEN',
-            guestToken,
+            guestToken: newToken,
           },
           select: {
             id: true,
@@ -309,7 +329,7 @@ export async function POST(request: NextRequest) {
         const conversationRef = await createConversationForTicket(
           tx,
           createdTicket.id,
-          guestToken,
+          newToken,
         )
 
         await tx.supportMessage.create({
@@ -332,38 +352,50 @@ export async function POST(request: NextRequest) {
 
       // Notify ADMIN and SUPER_ADMIN users in-app, respecting notifySupportTickets
       // (enforced inside createNotification -> shouldSendNotification).
-      // Side effects run after the transaction commits.
+      // Side effects run after the transaction commits. Best-effort: a
+      // notification failure never changes the response.
       const adminUsers = await prisma.user.findMany({
         where: { role: { in: ['ADMIN', 'SUPER_ADMIN'] } },
         select: { id: true },
       })
       const displaySubject = subject || 'Support handoff'
       for (const admin of adminUsers) {
-        await createNotification(
-          admin.id,
-          'SUPPORT_TICKET_CREATED',
-          'New anonymous support handoff',
-          `A new anonymous support handoff was submitted: "${displaySubject}"`,
-        )
+        try {
+          await createNotification(
+            admin.id,
+            'SUPPORT_TICKET_CREATED',
+            'New anonymous support handoff',
+            `A new anonymous support handoff was submitted: "${displaySubject}"`,
+          )
+        } catch (error) {
+          console.error(`Failed to send support notification for ticket ${ticket?.id}`, error)
+        }
       }
     } catch (error) {
       // A concurrent create can hit the unique guestToken constraint (P2002).
-      // Re-read and reuse the ticket another request just created.
+      // Re-read and reuse the ticket another request just created, but only if
+      // that ticket is open (OPEN or IN_PROGRESS). Reuse appends the message
+      // and never changes the ticket status.
       if (isP2002(error)) {
-        const reused = await reuseGuestTicket(prisma, guestToken, subject, message)
-        if (reused) {
+        const reFound = await prisma.supportTicket.findFirst({
+          where: { guestToken: newToken },
+          include: { conversation: true },
+        })
+        if (reFound && (reFound.status === 'OPEN' || reFound.status === 'IN_PROGRESS')) {
+          const reused = await reuseOpenTicket(prisma, reFound, message)
+          if (!reused) throw error
           const response = NextResponse.json(
             {
-              message: 'Support ticket reopened',
+              message: 'Support ticket reused',
               ticket: reused.ticket,
               conversationRef: reused.conversationRef,
               customerType: 'GUEST',
               contacts: SUPPORT_CONTACTS,
-              reopened: true,
+              reopened: false,
             },
             { status: 200 },
           )
-          if (isNew) setGuestTokenCookie(response, guestToken)
+          if (isNew) setGuestTokenCookie(response, newToken)
           return response
         }
       }
@@ -380,7 +412,7 @@ export async function POST(request: NextRequest) {
       },
       { status: 201 },
     )
-    setGuestTokenCookie(response, guestToken)
+    if (setCookie) setGuestTokenCookie(response, newToken)
     return response
   } catch (error) {
     const err = error as Error

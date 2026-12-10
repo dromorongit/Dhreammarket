@@ -41,6 +41,12 @@ vi.mock('@/lib/support-core/guest-message', () => ({
       this.name = 'EmptyMessageError'
     }
   },
+  TicketClosedError: class TicketClosedError extends Error {
+    constructor() {
+      super('Ticket is closed')
+      this.name = 'TicketClosedError'
+    }
+  },
 }))
 vi.mock('@/lib/prisma', () => ({
   getPrisma: vi.fn(() => mockPrisma),
@@ -293,7 +299,18 @@ describe('app/api/support-core/thread', () => {
       conversationId: 'conv-1',
       ticketSubject: 'Help',
       ticketStatus: 'OPEN',
+      allowReopen: true,
     }))
+  })
+
+  it('POST returns 409 { error: "closed" } when the ticket is closed', async () => {
+    mockAppendGuestMessage.mockRejectedValue(new (await import('@/lib/support-core/guest-message')).TicketClosedError())
+    const res = await POST(
+      buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: 'guest-token-abc' } }),
+    )
+    expect(res.status).toBe(409)
+    const json = await res.json()
+    expect(json).toEqual({ error: 'closed' })
   })
 
   it('POST reopens a resolved ticket and reports it', async () => {
@@ -317,6 +334,7 @@ describe('app/api/support-core/thread', () => {
     expect(json.reopened).toBe(true)
     expect(mockAppendGuestMessage).toHaveBeenCalledWith(expect.objectContaining({
       ticketStatus: 'RESOLVED',
+      allowReopen: true,
     }))
   })
 
@@ -340,6 +358,7 @@ describe('app/api/support-core/thread', () => {
     expect(json.reopened).toBe(true)
     expect(mockAppendGuestMessage).toHaveBeenCalledWith(expect.objectContaining({
       ticketStatus: 'CLOSED',
+      allowReopen: true,
     }))
   })
 
@@ -362,6 +381,7 @@ describe('app/api/support-core/thread', () => {
     expect(json.reopened).toBe(false)
     expect(mockAppendGuestMessage).toHaveBeenCalledWith(expect.objectContaining({
       ticketStatus: 'OPEN',
+      allowReopen: true,
     }))
   })
 

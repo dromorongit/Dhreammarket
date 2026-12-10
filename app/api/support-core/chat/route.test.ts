@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
 import { POST } from './route'
+import { TicketClosedError } from '@/lib/support-core/guest-message'
 
 const BASE_URL = 'http://localhost/api/support-core/chat'
 
@@ -34,6 +35,7 @@ const mockPrisma = {
   $transaction: vi.fn(),
   supportTicket: {
     findFirst: vi.fn(),
+    findUnique: vi.fn(),
     update: vi.fn(),
   },
   supportMessage: {
@@ -73,6 +75,7 @@ describe('app/api/support-core/chat', () => {
 
     mockPrisma.$transaction.mockImplementation(async (callback: any) => callback(mockPrisma))
     mockPrisma.supportTicket.findFirst.mockResolvedValue(null)
+    mockPrisma.supportTicket.findUnique.mockResolvedValue({ status: 'OPEN' })
     mockPrisma.supportMessage.count.mockResolvedValue(0)
     mockPrisma.supportMessage.findFirst.mockResolvedValue(null)
     mockPrisma.supportMessage.create.mockResolvedValue({ createdAt: new Date('2026-12-05T00:00:00Z') })
@@ -229,6 +232,7 @@ describe('app/api/support-core/chat', () => {
       conversationId: 'conv-1',
       ticketSubject: 'Help',
       ticketStatus: 'OPEN',
+      allowReopen: false,
     }))
 
     expect(fetchMock).not.toHaveBeenCalled()
@@ -353,6 +357,91 @@ describe('app/api/support-core/chat', () => {
     const json = await res.json()
     expect(json.gated).toBeUndefined()
     expect(mockAppendGuestMessage).not.toHaveBeenCalled()
+  })
+
+  it('skipped not-open ticket falls through to the backend forward', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+    mockPrisma.supportTicket.findFirst.mockResolvedValue({
+      id: 'ticket-1',
+      subject: 'Help',
+      status: 'RESOLVED',
+      conversation: { id: 'conv-1', guestToken: 'guest-token-abc', status: 'RESOLVED' },
+    })
+    mockAppendGuestMessage.mockResolvedValueOnce({
+      message: 'Ticket not open',
+      sender: 'visitor',
+      text: 'follow up',
+      time: new Date().toISOString(),
+      status: 'RESOLVED',
+      reopened: false,
+      visitorMessageCount: 0,
+      priorVisitorMessageCount: 0,
+      appended: false,
+      skipped: 'not_open',
+    })
+
+    const backend = new Response(
+      JSON.stringify({ action: 'ANSWER', message: 'Hello', reasonCode: 'OK', traceId: 't1' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'follow up' },
+        cookies: { support_guest_token: 'guest-token-abc', support_core_session: 'sess-token' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.gated).toBeUndefined()
+    expect(json.action).toBe('ANSWER')
+    expect(mockAppendGuestMessage).toHaveBeenCalledWith(expect.objectContaining({
+      ticketId: 'ticket-1',
+      guestToken: 'guest-token-abc',
+      message: 'follow up',
+      conversationId: 'conv-1',
+      ticketSubject: 'Help',
+      ticketStatus: 'RESOLVED',
+      allowReopen: false,
+    }))
+
+    const calls = (globalThis.fetch as ReturnType<typeof vi.fn> & { mock: { calls: unknown[] } }).mock.calls
+    expect(calls.length).toBe(1)
+  })
+
+  it('TicketClosedError falls through to the backend forward', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+    mockPrisma.supportTicket.findFirst.mockResolvedValue({
+      id: 'ticket-1',
+      subject: 'Help',
+      status: 'OPEN',
+      conversation: { id: 'conv-1', guestToken: 'guest-token-abc', status: 'OPEN' },
+    })
+    mockAppendGuestMessage.mockRejectedValueOnce(new TicketClosedError())
+
+    const backend = new Response(
+      JSON.stringify({ action: 'ANSWER', message: 'Hello', reasonCode: 'OK', traceId: 't1' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'follow up' },
+        cookies: { support_guest_token: 'guest-token-abc', support_core_session: 'sess-token' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.gated).toBeUndefined()
+    expect(json.action).toBe('ANSWER')
+    expect(mockAppendGuestMessage).toHaveBeenCalled()
+
+    const calls = (globalThis.fetch as ReturnType<typeof vi.fn> & { mock: { calls: unknown[] } }).mock.calls
+    expect(calls.length).toBe(1)
   })
 
   it('no guest cookie forwards as before', async () => {

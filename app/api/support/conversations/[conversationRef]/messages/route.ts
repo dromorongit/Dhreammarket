@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
 import { sanitizeUserContent } from '@/lib/sanitize'
+import { MAX_VISITOR_MESSAGES } from '@/lib/support-core/guest-message'
 import { verifyToken } from '@/lib/auth-middleware'
 import { rateLimit } from '@/lib/rate-limit'
 
@@ -108,6 +109,22 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
 
     const prisma = getPrisma()
+    const ticket = resolved.conversation.ticket
+
+    // GUEST identity only: a closed ticket is terminal and the visitor message
+    // cap is enforced on this ticket. CUSTOMER behaviour is unchanged.
+    if (resolved.identity.type === 'GUEST') {
+      if (ticket.status === 'CLOSED') {
+        return NextResponse.json({ error: 'closed' }, { status: 409 })
+      }
+      const visitorMessageCount = await prisma.supportMessage.count({
+        where: { ticketId: ticket.id, senderType: 'GUEST' },
+      })
+      if (visitorMessageCount >= MAX_VISITOR_MESSAGES) {
+        return NextResponse.json({ error: 'Reply limit reached' }, { status: 429 })
+      }
+    }
+
     const supportMessage = await prisma.supportMessage.create({
       data: {
         ticketId: resolved.conversation.ticketId,

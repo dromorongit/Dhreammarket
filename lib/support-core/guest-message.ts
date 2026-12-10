@@ -1,7 +1,7 @@
 import { getPrisma } from '@/lib/prisma'
+import { createNotification } from '@/lib/notifications'
 import { sanitizeUserContent } from '@/lib/sanitize'
 import { redactSensitiveText } from '@/lib/support-core/redact'
-import { createNotification } from '@/lib/notifications'
 import { SupportMessageSenderType, SupportTicketStatus } from '@prisma/client'
 
 const GUEST_SENDER_TYPE = 'GUEST' as SupportMessageSenderType
@@ -13,6 +13,13 @@ export class EmptyMessageError extends Error {
   constructor() {
     super('Message must not be empty')
     this.name = 'EmptyMessageError'
+  }
+}
+
+export class TicketClosedError extends Error {
+  constructor() {
+    super('Ticket is closed')
+    this.name = 'TicketClosedError'
   }
 }
 
@@ -28,6 +35,7 @@ export interface GuestMessageInput {
   conversationId: string
   ticketSubject: string
   ticketStatus: SupportTicketStatus
+  allowReopen: boolean
 }
 
 export interface GuestMessageResult {
@@ -40,10 +48,11 @@ export interface GuestMessageResult {
   visitorMessageCount: number
   priorVisitorMessageCount: number
   appended: boolean
+  skipped?: string
 }
 
 export async function appendGuestMessage(input: GuestMessageInput): Promise<GuestMessageResult> {
-  const { ticketId, message, conversationId, ticketSubject, ticketStatus } = input
+  const { ticketId, message, conversationId, ticketSubject, ticketStatus, allowReopen } = input
 
   const sanitized = sanitizeUserContent(message, { maxLength: 4000 })
   const redacted = redactSensitiveText(sanitized)
@@ -55,6 +64,19 @@ export async function appendGuestMessage(input: GuestMessageInput): Promise<Gues
   const prisma = getPrisma()
 
   const result = await prisma.$transaction(async (tx) => {
+    // Re-read the ticket status inside the transaction: never trust the caller's
+    // (possibly stale) value. This fixes the status race.
+    const ticket = await tx.supportTicket.findUnique({
+      where: { id: ticketId },
+      select: { status: true },
+    })
+    const actualStatus = ticket?.status
+
+    // CLOSED is terminal: a guest reply must never reopen it.
+    if (actualStatus === 'CLOSED') {
+      throw new TicketClosedError()
+    }
+
     const priorVisitorMessageCount = await tx.supportMessage.count({
       where: { ticketId, senderType: GUEST_SENDER_TYPE },
     })
@@ -64,9 +86,31 @@ export async function appendGuestMessage(input: GuestMessageInput): Promise<Gues
         appended: false,
         priorVisitorMessageCount,
         visitorMessageCount: priorVisitorMessageCount,
-        status: ticketStatus,
+        status: actualStatus ?? ticketStatus,
         reopened: false,
       } as const
+    }
+
+    let nextStatus: SupportTicketStatus
+    let reopened = false
+    let skipped: string | undefined
+
+    if (actualStatus === 'RESOLVED') {
+      if (allowReopen) {
+        nextStatus = 'OPEN'
+        reopened = true
+      } else {
+        return {
+          appended: false,
+          skipped: 'not_open',
+          priorVisitorMessageCount,
+          visitorMessageCount: priorVisitorMessageCount,
+          status: actualStatus,
+          reopened: false,
+        } as const
+      }
+    } else {
+      nextStatus = actualStatus ?? ticketStatus
     }
 
     const latestMessage = await tx.supportMessage.findFirst({
@@ -74,10 +118,6 @@ export async function appendGuestMessage(input: GuestMessageInput): Promise<Gues
       orderBy: { createdAt: 'desc' },
       select: { senderType: true },
     })
-
-    const REOPEN_STATUSES = ['RESOLVED', 'CLOSED']
-    const wasReopenable = REOPEN_STATUSES.includes(ticketStatus)
-    const nextStatus = wasReopenable ? 'OPEN' : ticketStatus
 
     const created = await tx.supportMessage.create({
       data: {
@@ -110,7 +150,8 @@ export async function appendGuestMessage(input: GuestMessageInput): Promise<Gues
       priorVisitorMessageCount,
       visitorMessageCount: priorVisitorMessageCount + 1,
       status: nextStatus,
-      reopened: wasReopenable,
+      reopened,
+      skipped,
       created,
       latestMessage,
     } as const
@@ -118,7 +159,7 @@ export async function appendGuestMessage(input: GuestMessageInput): Promise<Gues
 
   if (!result.appended) {
     return {
-      message: 'Reply limit reached',
+      message: result.skipped ? 'Ticket not open' : 'Reply limit reached',
       sender: 'visitor',
       text: redacted,
       time: new Date().toISOString(),
@@ -127,6 +168,7 @@ export async function appendGuestMessage(input: GuestMessageInput): Promise<Gues
       visitorMessageCount: result.visitorMessageCount,
       priorVisitorMessageCount: result.priorVisitorMessageCount,
       appended: false,
+      skipped: result.skipped,
     }
   }
 
@@ -139,12 +181,16 @@ export async function appendGuestMessage(input: GuestMessageInput): Promise<Gues
     })
     const displaySubject = ticketSubject || 'Support ticket'
     for (const admin of adminUsers) {
-      await createNotification(
-        admin.id,
-        'SUPPORT_TICKET_REPLIED',
-        'Visitor reply received',
-        `A visitor replied to support ticket "${displaySubject}".`,
-      )
+      try {
+        await createNotification(
+          admin.id,
+          'SUPPORT_TICKET_REPLIED',
+          'Visitor reply received',
+          `A visitor replied to support ticket "${displaySubject}".`,
+        )
+      } catch (error) {
+        console.error(`Failed to send support notification for ticket ${ticketId}`)
+      }
     }
   }
 

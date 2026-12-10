@@ -15,7 +15,7 @@ import {
   SUPPORT_CORE_PATHS,
   safeError,
 } from '@/lib/support-core/proxy'
-import { findOpenGuestTicket, appendGuestMessage, EmptyMessageError } from '@/lib/support-core/guest-message'
+import { findOpenGuestTicket, appendGuestMessage, EmptyMessageError, TicketClosedError } from '@/lib/support-core/guest-message'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -61,6 +61,7 @@ export async function POST(request: NextRequest) {
   }
 
   const guestToken = guestCookie(request)
+  let gateResponse: NextResponse | null = null
   if (guestToken) {
     try {
       const ticketWithConversation = await findOpenGuestTicket(guestToken)
@@ -75,32 +76,51 @@ export async function POST(request: NextRequest) {
           conversationId: conversation.id,
           ticketSubject: ticket.subject,
           ticketStatus: ticket.status,
+          allowReopen: false,
         })
 
-        let replyText: string
-        if (!result.appended) {
-          replyText = ALREADY_WITH_TEAM_TEXT
-        } else if (result.priorVisitorMessageCount <= 1) {
-          replyText = FIRST_FOLLOWUP_TEXT
+        // A skipped (not open) ticket falls through to the normal backend forward.
+        if (result.skipped === 'not_open') {
+          gateResponse = null
+        } else if (!result.appended) {
+          gateResponse = NextResponse.json({
+            message: ALREADY_WITH_TEAM_TEXT,
+            action: 'ANSWER',
+            reasonCode: 'ANSWERED',
+            traceId: generateTraceId(),
+            gated: true,
+          })
         } else {
-          replyText = ALREADY_WITH_TEAM_TEXT
+          let replyText: string
+          if (result.priorVisitorMessageCount <= 1) {
+            replyText = FIRST_FOLLOWUP_TEXT
+          } else {
+            replyText = ALREADY_WITH_TEAM_TEXT
+          }
+          gateResponse = NextResponse.json({
+            message: replyText,
+            action: 'ANSWER',
+            reasonCode: 'ANSWERED',
+            traceId: generateTraceId(),
+            gated: true,
+          })
         }
-
-        return NextResponse.json({
-          message: replyText,
-          action: 'ANSWER',
-          reasonCode: 'ANSWERED',
-          traceId: generateTraceId(),
-          gated: true,
-        })
       }
     } catch (error) {
       if (error instanceof EmptyMessageError) {
         return NextResponse.json({ error: 'Message must not be empty' }, { status: 400 })
       }
-      return safeError('Upstream unavailable. Please try again later.', 502)
+      // A closed ticket is terminal: fall through to the backend forward,
+      // same as a skipped (not open) ticket.
+      if (error instanceof TicketClosedError) {
+        gateResponse = null
+      } else {
+        return safeError('Upstream unavailable. Please try again later.', 502)
+      }
     }
   }
+
+  if (gateResponse) return gateResponse
 
   const sessionToken = getSessionTokenFromRequest(request)
   if (!sessionToken) {

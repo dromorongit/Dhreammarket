@@ -335,6 +335,7 @@ function ThreadView({
   onChange,
   onKeyDown,
   onShowContacts,
+  onStartNew,
   onClose,
   contacts,
 }: {
@@ -347,6 +348,7 @@ function ThreadView({
   onChange: (value: string) => void
   onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => void
   onShowContacts: () => void
+  onStartNew: () => void
   onClose: () => void
   contacts: ChloeContacts
 }) {
@@ -480,28 +482,39 @@ function ThreadView({
           <p className="text-[10px] text-deep-navy font-medium">Hours: {HOURS_TEXT}</p>
         </div>
       )}
-      {!open && (
+      {!open && thread.status === 'RESOLVED' && (
         <p className="text-[10px] text-slate-500 text-center px-2 mt-2">
-          This conversation is closed. Replying reopens it so our team can get back to you.
+          Replying reopens it so our team can get back to you.
         </p>
       )}
-    <div className="p-2 border-t border-slate-200 flex gap-2">
-        <form onSubmit={onSendReply} className="flex gap-2 flex-1 min-w-0">
-          <input
-            autoFocus
-            type="text"
-            value={replyInput}
-            onChange={(e) => onChange(e.target.value)}
-            onKeyDown={onKeyDown}
-            disabled={sendingReply}
-            placeholder="Type a reply..."
-            className="flex-1 min-w-0 rounded-2xl border border-slate-200 bg-white/80 px-4 py-3 text-base md:text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-royal-blue/50 disabled:bg-slate-50 disabled:cursor-not-allowed"
-          />
-          <Button type="submit" size="sm" disabled={!replyInput.trim() || sendingReply} className="px-4">
-            Send
+      {thread.status === 'CLOSED' ? (
+        <div className="p-2 border-t border-slate-200 flex flex-col gap-2">
+          <p className="text-[10px] text-slate-500 text-center px-2">
+            This request has been closed. To get help again, start a new request.
+          </p>
+          <Button onClick={onStartNew} size="sm">
+            Start a new request
           </Button>
-        </form>
-      </div>
+        </div>
+      ) : (
+        <div className="p-2 border-t border-slate-200 flex gap-2">
+          <form onSubmit={onSendReply} className="flex gap-2 flex-1 min-w-0">
+            <input
+              autoFocus
+              type="text"
+              value={replyInput}
+              onChange={(e) => onChange(e.target.value)}
+              onKeyDown={onKeyDown}
+              disabled={sendingReply}
+              placeholder="Type a reply..."
+              className="flex-1 min-w-0 rounded-2xl border border-slate-200 bg-white/80 px-4 py-3 text-base md:text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-royal-blue/50 disabled:bg-slate-50 disabled:cursor-not-allowed"
+            />
+            <Button type="submit" size="sm" disabled={!replyInput.trim() || sendingReply} className="px-4">
+              Send
+            </Button>
+          </form>
+        </div>
+      )}
     </div>
   )
 }
@@ -563,8 +576,16 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
             : null,
         )
         /* An existing handoff thread opens directly instead of the welcome screen,
-           but only if the widget is currently open (never pops the panel open while closed). */
-        if (data.conversation && !cancelled && viewRef.current !== 'closed') setView('thread')
+           but only if the widget is currently open (never pops the panel open while closed),
+           and never for a CLOSED thread. */
+        if (
+          data.conversation &&
+          !cancelled &&
+          viewRef.current !== 'closed' &&
+          data.conversation.status !== 'CLOSED'
+        ) {
+          setView('thread')
+        }
       } catch {
         if (!cancelled) setThread(null)
       } finally {
@@ -577,7 +598,10 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
         clearInterval(timer)
         timer = null
       }
-      if (document.visibilityState === 'visible' && threadStatusRef.current === 'OPEN') {
+      if (
+        document.visibilityState === 'visible' &&
+        (threadStatusRef.current === 'OPEN' || threadStatusRef.current === 'IN_PROGRESS')
+      ) {
         timer = setInterval(loadThread, 10000)
       }
     }
@@ -726,16 +750,25 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
       const text = replyInput.trim()
       if (!text || sendingReply) return
 
-      setReplyInput('')
       setSendingReply(true)
       setReplyError('')
 
       try {
         const result = await sendChloeThreadReply(text)
         if (!result.ok) {
-          setReplyError("Couldn't send your reply. Please try again.")
+          if (result.code === 'closed') {
+            setReplyError('This request has been closed. To get help again, start a new request.')
+          } else if (result.code === 'limit') {
+            setReplyError(
+              'This request has reached its message limit. Please contact us at support@dhreamarket.com or on WhatsApp +44 7869 840464, Mon–Fri 9–6 GMT.',
+            )
+          } else {
+            setReplyError("Couldn't send your reply. Please try again.")
+          }
           return
         }
+        // Only clear the reply input once the send succeeds.
+        setReplyInput('')
         if (thread) {
           setThread({
             status: result.status ?? thread.status,
@@ -847,6 +880,7 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
             setPreviousView(view)
             setView('contacts')
           }}
+          onStartNew={() => setView('welcome')}
           onClose={onClose}
           contacts={contacts}
         />

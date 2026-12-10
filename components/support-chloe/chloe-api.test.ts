@@ -135,10 +135,20 @@ describe('support-core api helpers', () => {
 
     it('sendChloeThreadReply returns ok false on error', async () => {
       ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(mockResponse({ error: 'down' }, 500))
-      expect(await sendChloeThreadReply('hi')).toEqual({ ok: false })
+      expect(await sendChloeThreadReply('hi')).toEqual({ ok: false, code: 'error' })
 
       ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('down'))
-      expect(await sendChloeThreadReply('hi')).toEqual({ ok: false })
+      expect(await sendChloeThreadReply('hi')).toEqual({ ok: false, code: 'error' })
+    })
+
+    it('sendChloeThreadReply treats 429 as limit', async () => {
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(mockResponse({ error: 'down' }, 429))
+      expect(await sendChloeThreadReply('hi')).toEqual({ ok: false, code: 'limit' })
+    })
+
+    it('sendChloeThreadReply treats 409 as closed', async () => {
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(mockResponse({ error: 'down' }, 409))
+      expect(await sendChloeThreadReply('hi')).toEqual({ ok: false, code: 'closed' })
     })
   })
 

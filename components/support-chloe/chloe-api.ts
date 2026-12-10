@@ -58,6 +58,17 @@ export interface ThreadResult {
   messages: ThreadMessage[]
 }
 
+export type ReplyCode = 'limit' | 'closed' | 'error'
+
+export interface SendThreadReplyResult {
+  ok: boolean
+  code?: ReplyCode
+  text?: string
+  time?: string
+  status?: string
+  reopened?: boolean
+}
+
 export interface TypingStatus {
   typing: boolean
   name?: string
@@ -110,13 +121,7 @@ export async function fetchChloeThread(): Promise<ThreadResult> {
   }
 }
 
-export async function sendChloeThreadReply(message: string): Promise<{
-  ok: boolean
-  text?: string
-  time?: string
-  status?: string
-  reopened?: boolean
-}> {
+export async function sendChloeThreadReply(message: string): Promise<SendThreadReplyResult> {
   try {
     const res = await fetch(THREAD_ROUTE, {
       method: 'POST',
@@ -125,7 +130,9 @@ export async function sendChloeThreadReply(message: string): Promise<{
       credentials: 'include',
       cache: 'no-store',
     })
-    if (!res.ok) return { ok: false }
+    if (res.status === 429) return { ok: false, code: 'limit' }
+    if (res.status === 409) return { ok: false, code: 'closed' }
+    if (!res.ok) return { ok: false, code: 'error' }
     const data = (await res.json().catch(() => ({}))) as {
       text?: unknown
       time?: unknown
@@ -140,7 +147,7 @@ export async function sendChloeThreadReply(message: string): Promise<{
       reopened: Boolean(data.reopened),
     }
   } catch {
-    return { ok: false }
+    return { ok: false, code: 'error' }
   }
 }
 

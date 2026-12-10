@@ -10,7 +10,7 @@ import {
   readJsonBody,
   safeError,
 } from '@/lib/support-core/proxy'
-import { appendGuestMessage, findGuestConversation, GuestMessageInput, MAX_VISITOR_MESSAGES, GUEST_SENDER_TYPE, STAFF_SENDER_TYPES, EmptyMessageError } from '@/lib/support-core/guest-message'
+import { appendGuestMessage, findGuestConversation, GuestMessageInput, MAX_VISITOR_MESSAGES, GUEST_SENDER_TYPE, STAFF_SENDER_TYPES, EmptyMessageError, TicketClosedError } from '@/lib/support-core/guest-message'
 
 export const dynamic = 'force-dynamic'
 
@@ -150,6 +150,7 @@ export async function POST(request: NextRequest) {
     conversationId: conversation.id,
     ticketSubject: ticket.subject || 'Support ticket',
     ticketStatus: ticket.status,
+    allowReopen: true,
   }
 
   try {
@@ -159,6 +160,9 @@ export async function POST(request: NextRequest) {
     }
     return NextResponse.json(result, { status: 201 })
   } catch (error) {
+    if (error instanceof TicketClosedError) {
+      return NextResponse.json({ error: 'closed' }, { status: 409 })
+    }
     if (error instanceof EmptyMessageError) {
       return NextResponse.json({ error: 'Message must not be empty' }, { status: 400 })
     }
