@@ -3,6 +3,7 @@ import { getPrisma } from '@/lib/prisma'
 import { requireAdmin } from '@/lib/adminAuth'
 import { sanitizeUserContent } from '@/lib/sanitize'
 import { rateLimit } from '@/lib/rate-limit'
+import { isGuestTicket } from '@/lib/support-core/guest-ticket'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -73,9 +74,30 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
 
     const prisma = getPrisma()
-    const ticket = await prisma.supportTicket.findUnique({ where: { id } })
+    const ticket = await prisma.supportTicket.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        subject: true,
+        status: true,
+        userId: true,
+        guestToken: true,
+      },
+    })
     if (!ticket) {
       return NextResponse.json({ error: 'Ticket not found' }, { status: 404 })
+    }
+
+    // Block replies to CLOSED guest tickets
+    const guestTicket = isGuestTicket({ userId: ticket.userId, guestToken: ticket.guestToken })
+    if (guestTicket && ticket.status === 'CLOSED') {
+      return NextResponse.json(
+        {
+          error: 'This guest request is closed and cannot be replied to. The customer needs to start a new request.',
+          code: 'guest_ticket_closed',
+        },
+        { status: 409 }
+      )
     }
 
     const senderType = adminUser.role === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'ADMIN'

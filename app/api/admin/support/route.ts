@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
 import { requireAdmin } from '@/lib/adminAuth'
+import { isGuestTicket } from '@/lib/support-core/guest-ticket'
 
 export const dynamic = 'force-dynamic'
 
@@ -50,6 +51,8 @@ export async function GET(request: NextRequest) {
         updatedAt: true,
         conversationRef: true,
         escalationReason: true,
+        userId: true,
+        guestToken: true,
         user: {
           select: {
             id: true,
@@ -65,11 +68,16 @@ export async function GET(request: NextRequest) {
       },
     })
 
-    // Transform to handle nullable user
-    const transformedTickets = tickets.map(ticket => ({
-      ...ticket,
-      user: ticket.user || undefined
-    }))
+    // Transform to handle nullable user and add isGuest boolean
+    const transformedTickets = tickets.map(ticket => {
+      const isGuest = isGuestTicket({ userId: ticket.userId, guestToken: ticket.guestToken })
+      const { guestToken: _guestToken, ...ticketWithoutGuestToken } = ticket
+      return {
+        ...ticketWithoutGuestToken,
+        user: ticket.user || undefined,
+        isGuest,
+      }
+    })
 
     // Get counts by status
     const counts = await getPrisma().supportTicket.groupBy({

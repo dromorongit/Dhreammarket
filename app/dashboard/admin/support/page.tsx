@@ -21,6 +21,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
     updatedAt: string
     conversationRef?: string | null
     escalationReason?: string | null
+    isGuest?: boolean
     user?: {
       id: string
       email: string
@@ -69,6 +70,7 @@ export default function AdminSupportPage() {
   const [tickets, setTickets] = useState<SupportTicket[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
   const [statusCounts, setStatusCounts] = useState<Record<string, number>>({})
   const [searchQuery, setSearchQuery] = useState('')
   const [filters, setFilters] = useState({ status: '', type: '', priority: '' })
@@ -255,8 +257,12 @@ export default function AdminSupportPage() {
     },
     onSuccess: () => {
       setReplyText('')
+      setActionError(null)
       refetchTicketMessages()
       queryClient.invalidateQueries({ queryKey: ['support-conversations'] })
+    },
+    onError: (error: Error) => {
+      setActionError(error.message)
     },
   })
 
@@ -276,13 +282,14 @@ export default function AdminSupportPage() {
     },
     onSuccess: (data) => {
       fetchTickets()
+      setActionError(null)
       if (data?.ticket) {
         setSelectedTicket(data.ticket as SupportTicket)
         setNewStatus((data.ticket as SupportTicket).status)
       }
     },
     onError: (error: Error) => {
-      setError(error.message)
+      setActionError(error.message)
     },
   })
 
@@ -299,6 +306,7 @@ export default function AdminSupportPage() {
     setSelectedTicket(ticket)
     setNewStatus(ticket.status)
     setReplyText('')
+    setActionError(null)
   }
 
   const formatDate = (dateString: string) => {
@@ -319,6 +327,10 @@ export default function AdminSupportPage() {
       return `${ticket.user.profile.firstName} ${ticket.user.profile.lastName || ''}`.trim()
     }
     return ticket.user.email.split('@')[0]
+  }
+
+  const isClosedGuestTicket = (ticket: SupportTicket) => {
+    return ticket.isGuest === true && ticket.status === 'CLOSED'
   }
 
   if (error) {
@@ -573,7 +585,7 @@ export default function AdminSupportPage() {
                       </div>
                     </div>
                     <button
-                      onClick={() => { setSelectedTicket(null); setTicketMessages([]) }}
+                      onClick={() => { setSelectedTicket(null); setTicketMessages([]); setActionError(null) }}
                       className="p-2 hover:bg-gray-100 rounded-full transition-colors"
                     >
                       <svg className="w-5 h-5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -639,53 +651,68 @@ export default function AdminSupportPage() {
                     </div>
 
                     <div className="space-y-4">
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
-                          Update Status
-                        </label>
-                        <select
-                          value={newStatus}
-                          onChange={(e) => setNewStatus(e.target.value)}
-                          className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
-                        >
-                          {Object.entries(statusConfig).map(([key, config]) => (
-                            <option key={key} value={key}>{config.label}</option>
-                          ))}
-                        </select>
-                        <Button variant="outline" size="sm" onClick={handleStatusChange} className="mt-2" disabled={updateStatusMutation.isPending}>
-                          Update Status
-                        </Button>
-                      </div>
+                      {actionError && (
+                        <div className="bg-red-50 border border-red-200 rounded-lg p-3">
+                          <p className="text-red-800 text-sm">{actionError}</p>
+                        </div>
+                      )}
+                      {isClosedGuestTicket(selectedTicket) ? (
+                        <div className="bg-amber-50 border border-amber-200 rounded-lg p-4">
+                          <p className="text-amber-800">
+                            This guest request is closed and can&apos;t be reopened. The customer needs to start a new request.
+                          </p>
+                        </div>
+                      ) : (
+                        <>
+                          <div>
+                            <label className="block text-sm font-medium text-gray-700 mb-2">
+                              Update Status
+                            </label>
+                            <select
+                              value={newStatus}
+                              onChange={(e) => setNewStatus(e.target.value)}
+                              className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                            >
+                              {Object.entries(statusConfig).map(([key, config]) => (
+                                <option key={key} value={key}>{config.label}</option>
+                              ))}
+                            </select>
+                            <Button variant="outline" size="sm" onClick={handleStatusChange} className="mt-2" disabled={updateStatusMutation.isPending}>
+                              Update Status
+                            </Button>
+                          </div>
 
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
-                          Reply to Customer
-                        </label>
-                        <textarea
-                          value={replyText}
-                          onChange={(e) => setReplyText(e.target.value)}
-                          rows={4}
-                          placeholder="Type your response here..."
-                          className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 resize-none"
-                        />
-                      </div>
+                          <div>
+                            <label className="block text-sm font-medium text-gray-700 mb-2">
+                              Reply to Customer
+                            </label>
+                            <textarea
+                              value={replyText}
+                              onChange={(e) => setReplyText(e.target.value)}
+                              rows={4}
+                              placeholder="Type your response here..."
+                              className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 resize-none"
+                            />
+                          </div>
 
-                      <div className="flex gap-3">
-                        <Button
-                          variant="primary"
-                          onClick={handleReply}
-                          disabled={!replyText.trim() || sendReplyMutation.isPending}
-                          className="flex-1"
-                        >
-                          {sendReplyMutation.isPending ? 'Sending...' : 'Send Reply'}
-                        </Button>
-                        <Button
-                          variant="outline"
-                          onClick={() => { setSelectedTicket(null); setTicketMessages([]) }}
-                        >
-                          Close
-                        </Button>
-                      </div>
+                          <div className="flex gap-3">
+                            <Button
+                              variant="primary"
+                              onClick={handleReply}
+                              disabled={!replyText.trim() || sendReplyMutation.isPending}
+                              className="flex-1"
+                            >
+                              {sendReplyMutation.isPending ? 'Sending...' : 'Send Reply'}
+                            </Button>
+                            <Button
+                              variant="outline"
+                              onClick={() => { setSelectedTicket(null); setTicketMessages([]); setActionError(null) }}
+                            >
+                              Close
+                            </Button>
+                          </div>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -696,7 +723,7 @@ export default function AdminSupportPage() {
             <div className="md:hidden fixed inset-0 bg-white z-50 flex flex-col">
               <div className="flex items-center gap-3 p-4 border-b shrink-0">
                 <button
-                  onClick={() => { setSelectedTicket(null); setTicketMessages([]) }}
+                  onClick={() => { setSelectedTicket(null); setTicketMessages([]); setActionError(null) }}
                   className="p-2 hover:bg-gray-100 rounded-full transition-colors min-w-[44px] min-h-[44px] flex items-center justify-center"
                   aria-label="Back to list"
                 >
@@ -704,7 +731,7 @@ export default function AdminSupportPage() {
                 </button>
                 <h2 className="text-lg font-semibold text-gray-900 truncate flex-1">{selectedTicket.subject}</h2>
                 <button
-                  onClick={() => { setSelectedTicket(null); setTicketMessages([]) }}
+                  onClick={() => { setSelectedTicket(null); setTicketMessages([]); setActionError(null) }}
                   className="p-2 hover:bg-gray-100 rounded-full transition-colors min-w-[44px] min-h-[44px] flex items-center justify-center"
                   aria-label="Close"
                 >
@@ -772,53 +799,68 @@ export default function AdminSupportPage() {
                 </div>
               </div>
               <div className="shrink-0 border-t p-4 space-y-4" style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))' }}>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Update Status
-                  </label>
-                  <select
-                    value={newStatus}
-                    onChange={(e) => setNewStatus(e.target.value)}
-                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
-                  >
-                    {Object.entries(statusConfig).map(([key, config]) => (
-                      <option key={key} value={key}>{config.label}</option>
-                    ))}
-                  </select>
-                  <Button variant="outline" size="sm" onClick={handleStatusChange} className="mt-2" disabled={updateStatusMutation.isPending}>
-                    Update Status
-                  </Button>
-                </div>
+                {actionError && (
+                  <div className="bg-red-50 border border-red-200 rounded-lg p-3">
+                    <p className="text-red-800 text-sm">{actionError}</p>
+                  </div>
+                )}
+                {isClosedGuestTicket(selectedTicket) ? (
+                  <div className="bg-amber-50 border border-amber-200 rounded-lg p-4">
+                    <p className="text-amber-800">
+                      This guest request is closed and can&apos;t be reopened. The customer needs to start a new request.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-2">
+                        Update Status
+                      </label>
+                      <select
+                        value={newStatus}
+                        onChange={(e) => setNewStatus(e.target.value)}
+                        className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                      >
+                        {Object.entries(statusConfig).map(([key, config]) => (
+                          <option key={key} value={key}>{config.label}</option>
+                        ))}
+                      </select>
+                      <Button variant="outline" size="sm" onClick={handleStatusChange} className="mt-2" disabled={updateStatusMutation.isPending}>
+                        Update Status
+                      </Button>
+                    </div>
 
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Reply to Customer
-                  </label>
-                  <textarea
-                    value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
-                    rows={4}
-                    placeholder="Type your response here..."
-                    className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 resize-none"
-                  />
-                </div>
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-2">
+                        Reply to Customer
+                      </label>
+                      <textarea
+                        value={replyText}
+                        onChange={(e) => setReplyText(e.target.value)}
+                        rows={4}
+                        placeholder="Type your response here..."
+                        className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 resize-none"
+                      />
+                    </div>
 
-                <div className="flex gap-3">
-                  <Button
-                    variant="primary"
-                    onClick={handleReply}
-                    disabled={!replyText.trim() || sendReplyMutation.isPending}
-                    className="flex-1"
-                  >
-                    {sendReplyMutation.isPending ? 'Sending...' : 'Send Reply'}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    onClick={() => { setSelectedTicket(null); setTicketMessages([]) }}
-                  >
-                    Close
-                  </Button>
-                </div>
+                    <div className="flex gap-3">
+                      <Button
+                        variant="primary"
+                        onClick={handleReply}
+                        disabled={!replyText.trim() || sendReplyMutation.isPending}
+                        className="flex-1"
+                      >
+                        {sendReplyMutation.isPending ? 'Sending...' : 'Send Reply'}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        onClick={() => { setSelectedTicket(null); setTicketMessages([]); setActionError(null) }}
+                      >
+                        Close
+                      </Button>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           </>
