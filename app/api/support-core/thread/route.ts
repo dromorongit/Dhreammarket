@@ -11,6 +11,7 @@ import {
   safeError,
 } from '@/lib/support-core/proxy'
 import { appendGuestMessage, findGuestConversation, GuestMessageInput, MAX_VISITOR_MESSAGES, GUEST_SENDER_TYPE, STAFF_SENDER_TYPES, EmptyMessageError, TicketClosedError } from '@/lib/support-core/guest-message'
+import { guestRateLimit, isValidGuestTokenFormat } from '@/lib/support-core/guest-rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -55,6 +56,17 @@ export async function GET(request: NextRequest) {
   if (!guestToken) {
     return NextResponse.json({ conversation: null, messages: [] })
   }
+
+  if (!isValidGuestTokenFormat(guestToken)) {
+    return NextResponse.json({ conversation: null, messages: [] })
+  }
+
+   const ip = getGuaranteedClientIp(request.headers)
+   const rateLimit = guestRateLimit(ip, guestToken, 'thread-get', {
+     guest: { windowMs: 60 * 1000, maxRequests: 60 },
+     ip: { windowMs: 60 * 1000, maxRequests: 300 },
+   })
+  if (rateLimit.success !== true) return rateLimit.response
 
   const conversation = await findGuestConversation(guestToken)
   if (!conversation) {
@@ -117,9 +129,23 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const ip = getGuaranteedClientIp(request.headers)
-  const rateLimit = supportCoreRateLimit(ip, 'thread')
-  if (rateLimit.success !== true) return rateLimit.response
+  const guestToken = guestCookie(request)
+  if (!guestToken) {
+    return NextResponse.json({ error: 'Unable to identify session' }, { status: 400 })
+  }
+
+  if (!isValidGuestTokenFormat(guestToken)) {
+    return NextResponse.json({ error: 'Unable to identify session' }, { status: 400 })
+  }
+
+   const ip = getGuaranteedClientIp(request.headers)
+   const rateLimit = supportCoreRateLimit(ip, 'thread')
+   if (rateLimit.success !== true) return rateLimit.response
+
+   const guestRateLimitResult = guestRateLimit(ip, guestToken, 'thread-post', {
+     guest: { windowMs: 60 * 1000, maxRequests: 10 },
+   })
+  if (guestRateLimitResult.success !== true) return guestRateLimitResult.response
 
   const bodyResult = await readJsonBody(request)
   if (!bodyResult.ok) return bodyResult.response
@@ -130,11 +156,6 @@ export async function POST(request: NextRequest) {
       { error: `message must be a string between 1 and ${MAX_THREAD_MESSAGE_LENGTH} characters` },
       { status: 400 },
     )
-  }
-
-  const guestToken = guestCookie(request)
-  if (!guestToken) {
-    return NextResponse.json({ error: 'Unable to identify session' }, { status: 400 })
   }
 
   const conversation = await findGuestConversation(guestToken)

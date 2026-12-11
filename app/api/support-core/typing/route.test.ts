@@ -1,10 +1,21 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
-import { GET } from './route'
 import { getPrisma } from '@/lib/prisma'
 import { recordTyping, getTyping, clearTyping } from '@/lib/support-core/typing'
 
 const BASE_URL = 'http://localhost/api/support-core/typing'
+
+const { mockCheckRateLimit, rateLimitConfig } = vi.hoisted(() => ({
+  mockCheckRateLimit: vi.fn(),
+  rateLimitConfig: { useReal: false },
+}))
+
+vi.mock('@/lib/rate-limit', async () => {
+  if (rateLimitConfig.useReal) {
+    return await vi.importActual('@/lib/rate-limit')
+  }
+  return { checkRateLimit: mockCheckRateLimit }
+})
 
 vi.mock('@/lib/prisma', () => ({ getPrisma: vi.fn() }))
 const mockGetPrisma = getPrisma as any
@@ -14,6 +25,8 @@ const mockPrisma = vi.hoisted(() => ({
     findFirst: vi.fn(),
   },
 }))
+
+const VALID_GUEST_TOKEN = 'a'.repeat(64)
 
 function buildRequest(opts: {
   cookies?: Record<string, string>
@@ -38,18 +51,31 @@ const baseConversation = {
   id: 'conv-1',
   ticketId: 'ticket-1',
   customerType: 'GUEST',
-  guestToken: 'guest-token-abc',
+  guestToken: VALID_GUEST_TOKEN,
   status: 'OPEN',
   ticket: { id: 'ticket-1', status: 'OPEN' },
 }
 
+async function getRouteHandlers() {
+  const { GET } = await import('./route')
+  return { GET }
+}
+
 describe('app/api/support-core/typing', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
+  let GET: typeof import('./route').GET
+
+  beforeEach(async () => {
+    rateLimitConfig.useReal = false
+    vi.resetAllMocks()
     vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
+    mockCheckRateLimit.mockReturnValue({ success: true })
     mockGetPrisma.mockReturnValue(mockPrisma)
     mockPrisma.supportConversation.findFirst.mockResolvedValue(baseConversation)
+
+    const handlers = await getRouteHandlers()
+    GET = handlers.GET
   })
 
   afterEach(() => {
@@ -90,28 +116,28 @@ describe('app/api/support-core/typing', () => {
 
   it('returns not typing when the guest has no conversation', async () => {
     mockPrisma.supportConversation.findFirst.mockResolvedValue(null)
-    const res = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-xyz' } }))
+    const res = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ typing: false })
   })
 
   it('returns typing true with the admin first name when a staff member is typing', async () => {
     recordTyping('ticket-1', 'Prudence')
-    const res = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
+    const res = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ typing: true, name: 'Prudence' })
   })
 
   it('returns only typing and name fields', async () => {
     recordTyping('ticket-1', 'Prudence')
-    const res = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
+    const res = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
     const body = await res.json()
     expect(Object.keys(body).sort()).toEqual(['name', 'typing'])
   })
 
   it('visitor cannot read another guest typing status', async () => {
     recordTyping('ticket-2', 'Prudence')
-    const res = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
+    const res = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
     expect(await res.json()).toEqual({ typing: false })
   })
 
@@ -130,11 +156,128 @@ describe('app/api/support-core/typing', () => {
 
   it('resolves the conversation server-side from the cookie only', async () => {
     recordTyping('ticket-1', 'Prudence')
-    await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
+    await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
     expect(mockPrisma.supportConversation.findFirst).toHaveBeenCalledWith({
-      where: { customerType: 'GUEST', guestToken: 'guest-token-abc' },
+      where: { customerType: 'GUEST', guestToken: VALID_GUEST_TOKEN },
       include: { ticket: { select: { id: true, status: true } } },
       orderBy: { lastMessageAt: 'desc' },
     })
+  })
+
+  // --- Rate limit tests ---
+
+  it('returns 429 with Retry-After when guest limit (120/min) exceeded', async () => {
+    const resetTime = Date.now() + 30_000
+    mockCheckRateLimit
+      .mockReturnValueOnce({ success: false, resetTime, limit: 120 })
+      .mockReturnValueOnce({ success: true })
+
+    const res = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
+    expect(res.status).toBe(429)
+    const json = await res.json()
+    expect(json).toEqual({ error: 'Too many requests' })
+    expect(res.headers.get('Retry-After')).toBe('30')
+    expect(mockPrisma.supportConversation.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('returns 429 with Retry-After when IP limit (600/min) exceeded', async () => {
+    const resetTime = Date.now() + 45_000
+    mockCheckRateLimit
+      .mockReturnValueOnce({ success: true })
+      .mockReturnValueOnce({ success: false, resetTime, limit: 600 })
+
+    const res = await GET(buildRequest({
+      cookies: { support_guest_token: VALID_GUEST_TOKEN },
+      headers: { 'x-real-ip': '1.2.3.4' },
+    }))
+    expect(res.status).toBe(429)
+    expect(res.headers.get('Retry-After')).toBe('45')
+    expect(mockPrisma.supportConversation.findFirst).not.toHaveBeenCalled()
+  })
+
+   it('skips IP check when no trusted IP available', async () => {
+     mockCheckRateLimit.mockReturnValue({ success: true })
+ 
+     const res = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
+     expect(res.status).toBe(200)
+     const calls = mockCheckRateLimit.mock.calls
+     expect(calls.length).toBe(1)
+     expect(calls[0][0]).toMatch(/^guest:typing-get:/)
+   })
+
+  it('treats invalid cookie format as no cookie (no DB call, no limit consumed)', async () => {
+    const res = await GET(buildRequest({ cookies: { support_guest_token: 'invalid-token' } }))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ typing: false })
+    expect(mockCheckRateLimit).not.toHaveBeenCalled()
+    expect(mockPrisma.supportConversation.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('normal polling volume (20 per minute) is never limited', async () => {
+    mockCheckRateLimit.mockReturnValue({ success: true })
+    recordTyping('ticket-1', 'Prudence')
+
+    for (let i = 0; i < 20; i++) {
+      const res = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
+      expect(res.status).toBe(200)
+      expect((await res.json()).typing).toBe(true)
+    }
+    expect(mockCheckRateLimit).toHaveBeenCalledTimes(20)
+    expect(mockPrisma.supportConversation.findFirst).toHaveBeenCalledTimes(20)
+  })
+ })
+
+// --- REAL rate limit integration tests (no mocks) ---
+describe('app/api/support-core/typing - real rate limit integration', () => {
+  let GET: typeof import('./route').GET
+
+  beforeEach(async () => {
+    vi.resetModules()
+    vi.doMock('@/lib/rate-limit', async () => await vi.importActual('@/lib/rate-limit'))
+    vi.doMock('@/lib/support-core/typing', async () => await vi.importActual('@/lib/support-core/typing'))
+    vi.doMock('@/lib/prisma', () => ({ getPrisma: vi.fn(() => mockPrisma) }))
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
+    // rateLimitStore is not exported; tests use unique tokens/IPs to avoid collisions
+    const { clearTyping } = await vi.importActual('@/lib/support-core/typing')
+    clearTyping('ticket-real-typing-1')
+    clearTyping('ticket-real-typing-2')
+
+    const handlers = await getRouteHandlers()
+    GET = handlers.GET
+  })
+
+  afterEach(async () => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+    const { clearTyping } = await vi.importActual('@/lib/support-core/typing')
+    clearTyping('ticket-real-typing-1')
+    clearTyping('ticket-real-typing-2')
+  })
+
+  it('typing GET at 20 per minute is never limited', async () => {
+    const guestToken = 'f'.repeat(64)
+    const ip = '10.0.0.4'
+
+    mockGetPrisma.mockReturnValue(mockPrisma)
+    mockPrisma.supportConversation.findFirst.mockResolvedValue({
+      ...baseConversation,
+      guestToken,
+      ticket: { id: 'ticket-real-typing-1', status: 'OPEN' },
+    })
+
+    const { recordTyping } = await vi.importActual('@/lib/support-core/typing')
+    recordTyping('ticket-real-typing-1', 'Prudence')
+
+    // 20 GET requests (guest limit: 120/min, IP limit: 600/min)
+    for (let i = 0; i < 20; i++) {
+      const res = await GET(buildRequest({
+        cookies: { support_guest_token: guestToken },
+        headers: { 'x-real-ip': ip },
+      }))
+      expect(res.status).toBe(200)
+      expect((await res.json()).typing).toBe(true)
+    }
   })
 })

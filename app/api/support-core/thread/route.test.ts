@@ -1,7 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest, NextResponse } from 'next/server'
-import { GET, POST, MAX_THREAD_MESSAGE_LENGTH } from './route'
-import { checkRateLimit } from '@/lib/rate-limit'
 import { redactSensitiveText } from '@/lib/support-core/redact'
 
 const BASE_URL = 'http://localhost/api/support-core/thread'
@@ -28,7 +26,18 @@ const mockPrisma = {
   },
 }
 
-vi.mock('@/lib/rate-limit', () => ({ checkRateLimit: vi.fn() }))
+const { mockCheckRateLimit, rateLimitConfig } = vi.hoisted(() => ({
+  mockCheckRateLimit: vi.fn(),
+  rateLimitConfig: { useReal: false },
+}))
+
+vi.mock('@/lib/rate-limit', async () => {
+  if (rateLimitConfig.useReal) {
+    return await vi.importActual('@/lib/rate-limit')
+  }
+  return { checkRateLimit: mockCheckRateLimit }
+})
+
 vi.mock('@/lib/support-core/guest-message', () => ({
   findGuestConversation: vi.fn(),
   appendGuestMessage: vi.fn(),
@@ -52,10 +61,11 @@ vi.mock('@/lib/prisma', () => ({
   getPrisma: vi.fn(() => mockPrisma),
 }))
 
-const mockCheckRateLimit = checkRateLimit as any
 const { findGuestConversation, appendGuestMessage, EmptyMessageError } = await import('@/lib/support-core/guest-message')
 const mockFindGuestConversation = findGuestConversation as any
 const mockAppendGuestMessage = appendGuestMessage as any
+
+const VALID_GUEST_TOKEN = 'a'.repeat(64)
 
 function buildRequest(opts: {
   method?: string
@@ -95,19 +105,29 @@ const baseConversation = {
   id: 'conv-1',
   ticketId: 'ticket-1',
   conversationRef: 'ref-1',
-  guestToken: 'guest-token-abc',
+  guestToken: VALID_GUEST_TOKEN,
   customerType: 'GUEST',
   status: 'OPEN',
   lastMessageAt: new Date().toISOString(),
   ticket: baseTicket,
 }
 
-describe('app/api/support-core/thread', () => {
+async function getRouteHandlers() {
+  const { GET, POST, MAX_THREAD_MESSAGE_LENGTH } = await import('./route')
+  return { GET, POST, MAX_THREAD_MESSAGE_LENGTH }
+}
 
-  beforeEach(() => {
-    vi.clearAllMocks()
+describe('app/api/support-core/thread', () => {
+  let GET: typeof import('./route').GET
+  let POST: typeof import('./route').POST
+  let MAX_THREAD_MESSAGE_LENGTH: typeof import('./route').MAX_THREAD_MESSAGE_LENGTH
+
+  beforeEach(async () => {
+    rateLimitConfig.useReal = false
+    vi.resetAllMocks()
     vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
     mockCheckRateLimit.mockReturnValue({ success: true })
 
     mockFindGuestConversation.mockResolvedValue(baseConversation)
@@ -135,6 +155,11 @@ describe('app/api/support-core/thread', () => {
       return Promise.resolve({ role: 'ADMIN' })
     })
     mockPrisma.notification.create.mockResolvedValue({ id: 'notif-1' })
+
+    const handlers = await getRouteHandlers()
+    GET = handlers.GET
+    POST = handlers.POST
+    MAX_THREAD_MESSAGE_LENGTH = handlers.MAX_THREAD_MESSAGE_LENGTH
   })
 
   afterEach(() => {
@@ -175,7 +200,7 @@ describe('app/api/support-core/thread', () => {
 
   it('returns nothing for another guest with no conversations', async () => {
     mockFindGuestConversation.mockResolvedValue(null)
-    const res = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-xyz' } }))
+    const res = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
     expect(res.status).toBe(200)
     const json = await res.json()
     expect(json.conversation).toBeNull()
@@ -183,9 +208,9 @@ describe('app/api/support-core/thread', () => {
   })
 
   it('identifies the conversation only from the cookie, never a ticket id from the browser', async () => {
-    const res = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
+    const res = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
     expect(res.status).toBe(200)
-    expect(mockFindGuestConversation).toHaveBeenCalledWith('guest-token-abc')
+    expect(mockFindGuestConversation).toHaveBeenCalledWith(VALID_GUEST_TOKEN)
   })
 
   it('returns only text, sender and time; no staff ids or internal fields', async () => {
@@ -195,7 +220,7 @@ describe('app/api/support-core/thread', () => {
       { senderType: 'SUPER_ADMIN', message: 'Second reply', createdAt: msgTime3 },
     ])
 
-    const res = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
+    const res = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
     expect(res.status).toBe(200)
     const json = await res.json()
     expect(json.conversation).toEqual({ status: 'OPEN' })
@@ -220,7 +245,7 @@ describe('app/api/support-core/thread', () => {
     mockPrisma.supportMessage.findMany.mockResolvedValue([
       { senderType: 'ADMIN', message: 'Hello', createdAt: msgTime1, senderName: 'Prudence Doe' },
     ])
-    const res = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
+    const res = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
     expect((await res.json()).messages).toEqual([
       { text: 'Hello', sender: 'support', time: msgTime1.toISOString(), senderLabel: 'Prudence · Dhream Market Support' },
     ])
@@ -232,7 +257,7 @@ describe('app/api/support-core/thread', () => {
       { senderType: 'SUPER_ADMIN', message: 'Hi', createdAt: msgTime2, senderName: '' },
       { senderType: 'SUPER_ADMIN', message: 'Hey', createdAt: msgTime3 },
     ])
-    const res = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
+    const res = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
     const labels = (await res.json()).messages.map((m: any) => m.senderLabel)
     expect(labels).toEqual(['Dhream Market Support', 'Dhream Market Support', 'Dhream Market Support'])
   })
@@ -241,7 +266,7 @@ describe('app/api/support-core/thread', () => {
     mockPrisma.supportMessage.findMany.mockResolvedValue([
       { senderType: 'GUEST', message: 'hi', createdAt: msgTime1 },
     ])
-    const res = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
+    const res = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
     expect((await res.json()).messages).toEqual([
       { text: 'hi', sender: 'visitor', time: msgTime1.toISOString() },
     ])
@@ -249,11 +274,11 @@ describe('app/api/support-core/thread', () => {
 
   it('reports resolved and closed ticket status on GET', async () => {
     mockFindGuestConversation.mockResolvedValue({ ...baseConversation, status: 'RESOLVED', ticket: { ...baseTicket, status: 'RESOLVED' } })
-    const resolved = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
+    const resolved = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
     expect((await resolved.json()).conversation).toEqual({ status: 'RESOLVED' })
 
     mockFindGuestConversation.mockResolvedValue({ ...baseConversation, status: 'CLOSED', ticket: { ...baseTicket, status: 'CLOSED' } })
-    const closed = await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
+    const closed = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
     expect((await closed.json()).conversation).toEqual({ status: 'CLOSED' })
   })
 
@@ -261,7 +286,7 @@ describe('app/api/support-core/thread', () => {
     mockPrisma.supportMessage.findMany.mockResolvedValue([
       { senderType: 'ADMIN', message: 'Hello', createdAt: new Date() },
     ])
-    await GET(buildRequest({ cookies: { support_guest_token: 'guest-token-abc' } }))
+    await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
     expect(mockPrisma.supportMessage.updateMany).toHaveBeenCalledWith({
       where: {
         ticketId: 'ticket-1',
@@ -276,12 +301,76 @@ describe('app/api/support-core/thread', () => {
     })
   })
 
+  // --- GET rate limit tests ---
+
+  it('GET returns 429 with Retry-After when guest limit exceeded', async () => {
+    const resetTime = Date.now() + 30_000
+    mockCheckRateLimit
+      .mockReturnValueOnce({ success: false, resetTime, limit: 60 })
+      .mockReturnValueOnce({ success: true })
+
+    const res = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
+    expect(res.status).toBe(429)
+    const json = await res.json()
+    expect(json).toEqual({ error: 'Too many requests' })
+    expect(res.headers.get('Retry-After')).toBe('30')
+    expect(mockFindGuestConversation).not.toHaveBeenCalled()
+  })
+
+  it('GET returns 429 with Retry-After when IP limit exceeded', async () => {
+    const resetTime = Date.now() + 45_000
+    mockCheckRateLimit
+      .mockReturnValueOnce({ success: true })
+      .mockReturnValueOnce({ success: false, resetTime, limit: 300 })
+
+    const res = await GET(buildRequest({
+      cookies: { support_guest_token: VALID_GUEST_TOKEN },
+      headers: { 'x-real-ip': '1.2.3.4' },
+    }))
+    expect(res.status).toBe(429)
+    expect(res.headers.get('Retry-After')).toBe('45')
+    expect(mockFindGuestConversation).not.toHaveBeenCalled()
+  })
+
+   it('GET skips IP check when no trusted IP available', async () => {
+     mockCheckRateLimit.mockReturnValue({ success: true })
+ 
+     const res = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
+     expect(res.status).toBe(200)
+     const calls = mockCheckRateLimit.mock.calls
+     expect(calls.length).toBe(1)
+     expect(calls[0][0]).toMatch(/^guest:thread-get:/)
+   })
+
+  it('GET treats invalid cookie format as no cookie (no DB call, no limit consumed)', async () => {
+    const res = await GET(buildRequest({ cookies: { support_guest_token: 'invalid-token' } }))
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.conversation).toBeNull()
+    expect(json.messages).toEqual([])
+    expect(mockCheckRateLimit).not.toHaveBeenCalled()
+    expect(mockFindGuestConversation).not.toHaveBeenCalled()
+  })
+
+  it('GET normal polling volume (6 per minute) is never limited', async () => {
+    mockCheckRateLimit.mockReturnValue({ success: true })
+
+    for (let i = 0; i < 6; i++) {
+      const res = await GET(buildRequest({ cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
+      expect(res.status).toBe(200)
+    }
+    expect(mockCheckRateLimit).toHaveBeenCalledTimes(6)
+    expect(mockFindGuestConversation).toHaveBeenCalledTimes(6)
+  })
+
+  // --- POST tests ---
+
   it('POST adds a follow-up and returns visitor text, time and status', async () => {
     const res = await POST(
       buildRequest({
         method: 'POST',
         body: { message: 'I still need help' },
-        cookies: { support_guest_token: 'guest-token-abc' },
+        cookies: { support_guest_token: VALID_GUEST_TOKEN },
       }),
     )
     expect(res.status).toBe(201)
@@ -294,7 +383,7 @@ describe('app/api/support-core/thread', () => {
     expect(json.reopened).toBe(false)
     expect(mockAppendGuestMessage).toHaveBeenCalledWith(expect.objectContaining({
       ticketId: 'ticket-1',
-      guestToken: 'guest-token-abc',
+      guestToken: VALID_GUEST_TOKEN,
       message: 'I still need help',
       conversationId: 'conv-1',
       ticketSubject: 'Help',
@@ -306,7 +395,7 @@ describe('app/api/support-core/thread', () => {
   it('POST returns 409 { error: "closed" } when the ticket is closed', async () => {
     mockAppendGuestMessage.mockRejectedValue(new (await import('@/lib/support-core/guest-message')).TicketClosedError())
     const res = await POST(
-      buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: 'guest-token-abc' } }),
+      buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: VALID_GUEST_TOKEN } }),
     )
     expect(res.status).toBe(409)
     const json = await res.json()
@@ -326,7 +415,7 @@ describe('app/api/support-core/thread', () => {
       appended: true,
     })
     const res = await POST(
-      buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: 'guest-token-abc' } }),
+      buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: VALID_GUEST_TOKEN } }),
     )
     expect(res.status).toBe(201)
     const json = await res.json()
@@ -351,7 +440,7 @@ describe('app/api/support-core/thread', () => {
       appended: true,
     })
     const res = await POST(
-      buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: 'guest-token-abc' } }),
+      buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: VALID_GUEST_TOKEN } }),
     )
     const json = await res.json()
     expect(json.status).toBe('OPEN')
@@ -374,7 +463,7 @@ describe('app/api/support-core/thread', () => {
       appended: true,
     })
     const res = await POST(
-      buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: 'guest-token-abc' } }),
+      buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: VALID_GUEST_TOKEN } }),
     )
     const json = await res.json()
     expect(json.status).toBe('OPEN')
@@ -397,7 +486,7 @@ describe('app/api/support-core/thread', () => {
       appended: true,
     })
     await POST(
-      buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: 'guest-token-abc' } }),
+      buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: VALID_GUEST_TOKEN } }),
     )
     expect(mockAppendGuestMessage).toHaveBeenCalled()
   })
@@ -425,11 +514,11 @@ describe('app/api/support-core/thread', () => {
         appended: true,
       })
     await POST(
-      buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: 'guest-token-abc' } }),
+      buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: VALID_GUEST_TOKEN } }),
     )
     expect(mockAppendGuestMessage).toHaveBeenCalledTimes(1)
     await POST(
-      buildRequest({ method: 'POST', body: { message: 'follow up again' }, cookies: { support_guest_token: 'guest-token-abc' } }),
+      buildRequest({ method: 'POST', body: { message: 'follow up again' }, cookies: { support_guest_token: VALID_GUEST_TOKEN } }),
     )
     expect(mockAppendGuestMessage).toHaveBeenCalledTimes(2)
   })
@@ -449,7 +538,7 @@ describe('app/api/support-core/thread', () => {
       buildRequest({
         method: 'POST',
         body: { message: 'card 4111111111111111, otp 123456, password=hunter2' },
-        cookies: { support_guest_token: 'guest-token-abc' },
+        cookies: { support_guest_token: VALID_GUEST_TOKEN },
       }),
     )
     expect(mockAppendGuestMessage).toHaveBeenCalledWith(expect.objectContaining({
@@ -475,7 +564,7 @@ describe('app/api/support-core/thread', () => {
       buildRequest({
         method: 'POST',
         body: { message: 'hello <img src=x onerror=alert(1)> script' },
-        cookies: { support_guest_token: 'guest-token-abc' },
+        cookies: { support_guest_token: VALID_GUEST_TOKEN },
       }),
     )
     expect(mockAppendGuestMessage).toHaveBeenCalledWith(expect.objectContaining({
@@ -484,10 +573,10 @@ describe('app/api/support-core/thread', () => {
   })
 
   it('POST rejects empty or missing messages', async () => {
-    const empty = await POST(buildRequest({ method: 'POST', body: { message: '' }, cookies: { support_guest_token: 'guest-token-abc' } }))
+    const empty = await POST(buildRequest({ method: 'POST', body: { message: '' }, cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
     expect(empty.status).toBe(400)
 
-    const missing = await POST(buildRequest({ method: 'POST', body: {}, cookies: { support_guest_token: 'guest-token-abc' } }))
+    const missing = await POST(buildRequest({ method: 'POST', body: {}, cookies: { support_guest_token: VALID_GUEST_TOKEN } }))
     expect(missing.status).toBe(400)
   })
 
@@ -497,7 +586,7 @@ describe('app/api/support-core/thread', () => {
         method: 'POST',
         body: { message: 'x'.repeat(5000) },
         headers: { 'content-length': String(5000) },
-        cookies: { support_guest_token: 'guest-token-abc' },
+        cookies: { support_guest_token: VALID_GUEST_TOKEN },
       }),
     )
     expect(res.status).toBe(413)
@@ -508,7 +597,7 @@ describe('app/api/support-core/thread', () => {
       buildRequest({
         method: 'POST',
         body: { message: 'x'.repeat(MAX_THREAD_MESSAGE_LENGTH + 1) },
-        cookies: { support_guest_token: 'guest-token-abc' },
+        cookies: { support_guest_token: VALID_GUEST_TOKEN },
       }),
     )
     expect(over.status).toBe(400)
@@ -517,7 +606,7 @@ describe('app/api/support-core/thread', () => {
       buildRequest({
         method: 'POST',
         body: { message: 'x'.repeat(MAX_THREAD_MESSAGE_LENGTH) },
-        cookies: { support_guest_token: 'guest-token-abc' },
+        cookies: { support_guest_token: VALID_GUEST_TOKEN },
       }),
     )
     expect(atLimit.status).toBe(201)
@@ -542,7 +631,7 @@ describe('app/api/support-core/thread', () => {
       appended: false,
     })
     const res = await POST(
-      buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: 'guest-token-abc' } }),
+      buildRequest({ method: 'POST', body: { message: 'follow up' }, cookies: { support_guest_token: VALID_GUEST_TOKEN } }),
     )
     expect(res.status).toBe(429)
     const json = await res.json()
@@ -556,7 +645,7 @@ describe('app/api/support-core/thread', () => {
       buildRequest({
         method: 'POST',
         body: { message: '<br>' },
-        cookies: { support_guest_token: 'guest-token-abc' },
+        cookies: { support_guest_token: VALID_GUEST_TOKEN },
       }),
     )
     expect(res.status).toBe(400)
@@ -566,21 +655,277 @@ describe('app/api/support-core/thread', () => {
   it('POST rejects conversations belonging to other customers', async () => {
     mockFindGuestConversation.mockResolvedValue(null)
     const res = await POST(
-      buildRequest({ method: 'POST', body: { message: 'hi' }, cookies: { support_guest_token: 'guest-token-abc' } }),
+      buildRequest({ method: 'POST', body: { message: 'hi' }, cookies: { support_guest_token: VALID_GUEST_TOKEN } }),
     )
     expect(res.status).toBe(404)
     expect(mockAppendGuestMessage).not.toHaveBeenCalled()
   })
 
-  it('POST rate limit rejects oversubscribed guests', async () => {
+  it('POST rate limit rejects oversubscribed guests (IP limit)', async () => {
     mockCheckRateLimit.mockReturnValue({
       success: false,
       response: NextResponse.json({ error: 'Too many requests. Please try again later.' }, { status: 429 }),
     })
     const res = await POST(
-      buildRequest({ method: 'POST', body: { message: 'hi' }, cookies: { support_guest_token: 'guest-token-abc' } }),
+      buildRequest({ method: 'POST', body: { message: 'hi' }, cookies: { support_guest_token: VALID_GUEST_TOKEN } }),
     )
     expect(res.status).toBe(429)
     expect(mockAppendGuestMessage).not.toHaveBeenCalled()
+  })
+
+  // --- POST guest rate limit tests ---
+
+  it('POST returns 429 with Retry-After when guest limit (10/min) exceeded, before body read', async () => {
+    const resetTime = Date.now() + 20_000
+    mockCheckRateLimit
+      .mockReturnValueOnce({ success: true }) // IP limit check
+      .mockReturnValueOnce({ success: false, resetTime, limit: 10 }) // guest limit check
+
+    const res = await POST(
+      buildRequest({ method: 'POST', body: { message: 'hi' }, cookies: { support_guest_token: VALID_GUEST_TOKEN } }),
+    )
+    expect(res.status).toBe(429)
+    expect(res.headers.get('Retry-After')).toBe('20')
+    expect(mockAppendGuestMessage).not.toHaveBeenCalled()
+  })
+
+  it('POST guest rate limit is checked before body is read', async () => {
+    const resetTime = Date.now() + 20_000
+    mockCheckRateLimit
+      .mockReturnValueOnce({ success: true })
+      .mockReturnValueOnce({ success: false, resetTime, limit: 10 })
+
+    const res = await POST(
+      buildRequest({
+        method: 'POST',
+        body: { message: 'x'.repeat(5000) },
+        headers: { 'content-length': String(5000) },
+        cookies: { support_guest_token: VALID_GUEST_TOKEN },
+      }),
+    )
+    expect(res.status).toBe(429)
+    // Body should not have been read (no 413)
+    expect(res.status).not.toBe(413)
+  })
+
+  it('POST treats invalid cookie format as no cookie (400, no DB call, no limit consumed)', async () => {
+    const res = await POST(
+      buildRequest({ method: 'POST', body: { message: 'hi' }, cookies: { support_guest_token: 'invalid-token' } }),
+    )
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'Unable to identify session' })
+    expect(mockCheckRateLimit).not.toHaveBeenCalled()
+    expect(mockAppendGuestMessage).not.toHaveBeenCalled()
+    expect(mockFindGuestConversation).not.toHaveBeenCalled()
+  })
+
+   it('POST normal volume (10 per minute guest limit) allows legitimate traffic', async () => {
+     mockCheckRateLimit.mockReturnValue({ success: true })
+ 
+     for (let i = 0; i < 10; i++) {
+       const res = await POST(
+         buildRequest({ method: 'POST', body: { message: `msg ${i}` }, cookies: { support_guest_token: VALID_GUEST_TOKEN } }),
+       )
+       expect(res.status).toBe(201)
+     }
+     // 2 calls per request (IP + guest), 10 requests = 20 calls
+     expect(mockCheckRateLimit).toHaveBeenCalledTimes(20)
+   })
+ })
+
+// --- REAL rate limit integration tests (no mocks) ---
+describe('app/api/support-core/thread - real rate limit integration', () => {
+  let GET: typeof import('./route').GET
+  let POST: typeof import('./route').POST
+
+  beforeEach(async () => {
+    vi.resetModules()
+    vi.doMock('@/lib/rate-limit', async () => await vi.importActual('@/lib/rate-limit'))
+    vi.doMock('@/lib/support-core/guest-message', () => ({
+      findGuestConversation: mockFindGuestConversation,
+      appendGuestMessage: mockAppendGuestMessage,
+      MAX_VISITOR_MESSAGES: 100,
+      GUEST_SENDER_TYPE: 'GUEST',
+      STAFF_SENDER_TYPES: ['ADMIN', 'SUPER_ADMIN'],
+      EmptyMessageError: class EmptyMessageError extends Error {
+        constructor() {
+          super('Message must not be empty')
+          this.name = 'EmptyMessageError'
+        }
+      },
+      TicketClosedError: class TicketClosedError extends Error {
+        constructor() {
+          super('Ticket is closed')
+          this.name = 'TicketClosedError'
+        }
+      },
+    }))
+    vi.doMock('@/lib/prisma', () => ({
+      getPrisma: vi.fn(() => mockPrisma),
+    }))
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
+    vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
+    // rateLimitStore is not exported; tests use unique tokens/IPs to avoid collisions
+
+    const handlers = await getRouteHandlers()
+    GET = handlers.GET
+    POST = handlers.POST
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  it('15 thread GETs followed by a thread POST for the same guest is NOT limited', async () => {
+    const guestToken = 'b'.repeat(64)
+    const ip = '10.0.0.1'
+
+    mockFindGuestConversation.mockResolvedValue({
+      ...baseConversation,
+      guestToken,
+      ticket: { ...baseTicket, id: 'ticket-real-1' },
+    })
+    mockAppendGuestMessage.mockResolvedValue({
+      message: 'Reply sent',
+      sender: 'visitor',
+      text: 'follow up',
+      time: new Date().toISOString(),
+      status: 'OPEN',
+      reopened: false,
+      visitorMessageCount: 1,
+      appended: true,
+    })
+    mockPrisma.supportMessage.findMany.mockResolvedValue([])
+    mockPrisma.supportMessage.updateMany.mockResolvedValue({ count: 1 })
+    mockPrisma.supportConversation.update.mockResolvedValue({})
+    mockPrisma.user.findMany.mockResolvedValue([{ id: 'admin-1' }])
+
+    // 15 GET requests (guest limit: 60/min, IP limit: 300/min)
+    for (let i = 0; i < 15; i++) {
+      const res = await GET(buildRequest({
+        cookies: { support_guest_token: guestToken },
+        headers: { 'x-real-ip': ip },
+      }))
+      expect(res.status).toBe(200)
+    }
+
+    // 1 POST request (guest limit: 10/min, IP checked by supportCoreRateLimit)
+    const postRes = await POST(
+      buildRequest({
+        method: 'POST',
+        body: { message: 'follow up' },
+        cookies: { support_guest_token: guestToken },
+        headers: { 'x-real-ip': ip },
+      }),
+    )
+    expect(postRes.status).toBe(201)
+  })
+
+  it('thread POST burst over 10 per minute for one guest is limited', async () => {
+    const guestToken = 'c'.repeat(64)
+    const ip = '10.0.0.2'
+
+    mockFindGuestConversation.mockResolvedValue({
+      ...baseConversation,
+      guestToken,
+      ticket: { ...baseTicket, id: 'ticket-real-2' },
+    })
+    mockAppendGuestMessage.mockResolvedValue({
+      message: 'Reply sent',
+      sender: 'visitor',
+      text: 'follow up',
+      time: new Date().toISOString(),
+      status: 'OPEN',
+      reopened: false,
+      visitorMessageCount: 1,
+      appended: true,
+    })
+    mockPrisma.user.findMany.mockResolvedValue([{ id: 'admin-1' }])
+
+    // 10 POST requests should succeed (guest limit: 10/min)
+    for (let i = 0; i < 10; i++) {
+      const res = await POST(
+        buildRequest({
+          method: 'POST',
+          body: { message: `msg ${i}` },
+          cookies: { support_guest_token: guestToken },
+          headers: { 'x-real-ip': ip },
+        }),
+      )
+      expect(res.status).toBe(201)
+    }
+
+    // 11th POST should be rate limited (429)
+    const limitedRes = await POST(
+      buildRequest({
+        method: 'POST',
+        body: { message: 'burst' },
+        cookies: { support_guest_token: guestToken },
+        headers: { 'x-real-ip': ip },
+      }),
+    )
+    expect(limitedRes.status).toBe(429)
+    const json = await limitedRes.json()
+    expect(json).toEqual({ error: 'Too many requests' })
+  })
+
+  it('two different guests behind the same IP can both send a POST', async () => {
+    const guestToken1 = 'd'.repeat(64)
+    const guestToken2 = 'e'.repeat(64)
+    const sharedIp = '10.0.0.3'
+
+    // Guest 1 conversation
+    mockFindGuestConversation.mockImplementation((token: string) => {
+      if (token === guestToken1) {
+        return Promise.resolve({
+          ...baseConversation,
+          guestToken: guestToken1,
+          ticket: { ...baseTicket, id: 'ticket-real-3' },
+        })
+      }
+      if (token === guestToken2) {
+        return Promise.resolve({
+          ...baseConversation,
+          guestToken: guestToken2,
+          ticket: { ...baseTicket, id: 'ticket-real-4' },
+        })
+      }
+      return Promise.resolve(null)
+    })
+    mockAppendGuestMessage.mockResolvedValue({
+      message: 'Reply sent',
+      sender: 'visitor',
+      text: 'follow up',
+      time: new Date().toISOString(),
+      status: 'OPEN',
+      reopened: false,
+      visitorMessageCount: 1,
+      appended: true,
+    })
+    mockPrisma.user.findMany.mockResolvedValue([{ id: 'admin-1' }])
+
+    // Guest 1 sends POST
+    const res1 = await POST(
+      buildRequest({
+        method: 'POST',
+        body: { message: 'from guest 1' },
+        cookies: { support_guest_token: guestToken1 },
+        headers: { 'x-real-ip': sharedIp },
+      }),
+    )
+    expect(res1.status).toBe(201)
+
+    // Guest 2 sends POST (same IP, different guest token)
+    const res2 = await POST(
+      buildRequest({
+        method: 'POST',
+        body: { message: 'from guest 2' },
+        cookies: { support_guest_token: guestToken2 },
+        headers: { 'x-real-ip': sharedIp },
+      }),
+    )
+    expect(res2.status).toBe(201)
   })
 })

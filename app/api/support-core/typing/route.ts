@@ -5,8 +5,10 @@ import {
   supportCoreNotFound,
   isSameOrigin,
   isLoggedIn,
+  getGuaranteedClientIp,
 } from '@/lib/support-core/proxy'
 import { getTyping } from '@/lib/support-core/typing'
+import { guestRateLimit, isValidGuestTokenFormat } from '@/lib/support-core/guest-rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -41,6 +43,17 @@ export async function GET(request: NextRequest) {
   if (!guestToken) {
     return NextResponse.json({ typing: false })
   }
+
+  if (!isValidGuestTokenFormat(guestToken)) {
+    return NextResponse.json({ typing: false })
+  }
+
+   const ip = getGuaranteedClientIp(request.headers)
+   const rateLimit = guestRateLimit(ip, guestToken, 'typing-get', {
+     guest: { windowMs: 60 * 1000, maxRequests: 120 },
+     ip: { windowMs: 60 * 1000, maxRequests: 600 },
+   })
+  if (rateLimit.success !== true) return rateLimit.response
 
   const prisma = getPrisma()
   const conversation = await findGuestConversation(prisma, guestToken)
