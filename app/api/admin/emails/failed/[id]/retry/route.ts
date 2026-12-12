@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
 import { requireAdmin } from '@/lib/adminAuth'
-import { retryFailedEmail } from '@/lib/email'
+import { retryFailedEmail, NOT_RETRYABLE_ERROR } from '@/lib/email'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -23,6 +23,16 @@ export async function POST(
 
     if (!failedEmail) {
       return NextResponse.json({ error: 'Failed email not found' }, { status: 404 })
+    }
+
+    if (failedEmail.status === 'NOT_RETRYABLE') {
+      return NextResponse.json({
+        id: failedEmail.id,
+        recipientEmail: failedEmail.recipient_email,
+        emailType: failedEmail.email_type,
+        success: false,
+        error: NOT_RETRYABLE_ERROR,
+      }, { status: 409 })
     }
 
     const result = await retryFailedEmail(failedEmail)

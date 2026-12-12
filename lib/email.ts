@@ -19,7 +19,11 @@ interface EmailParams {
   retryPayload?: any
 }
 
-type FailedEmailStatus = 'PENDING' | 'RETRYING' | 'FAILED_PERMANENTLY' | 'RESOLVED'
+type FailedEmailStatus = 'PENDING' | 'RETRYING' | 'FAILED_PERMANENTLY' | 'RESOLVED' | 'NOT_RETRYABLE'
+
+const SECRET_EMAIL_TYPES = new Set(['EMAIL_VERIFICATION', 'PASSWORD_RESET'])
+
+export const NOT_RETRYABLE_ERROR = 'This email contains a one-time code or link and cannot be resent. Ask the customer to request a new one.'
 
 const MAX_RETRY_ATTEMPTS = 5
 
@@ -28,28 +32,41 @@ async function persistFailedEmail(
   params: EmailParams,
   error: unknown
 ): Promise<void> {
-  try {
-    const prisma = getPrisma()
-    const errorMessage = error instanceof Error ? error.message : String(error)
+    try {
+      const prisma = getPrisma()
+      let errorMessage = error instanceof Error ? error.message : String(error)
+      // Never let the email body or reset link leak into the stored error message.
+      const bodyFragments = [params.htmlContent, params.textContent].filter(
+        (fragment): fragment is string => Boolean(fragment)
+      )
+      for (const fragment of bodyFragments) {
+        errorMessage = errorMessage.split(fragment).join('[redacted]')
+      }
+      errorMessage = errorMessage.slice(0, 500)
 
-    await prisma.failedEmail.create({
-      data: {
+      const isSecret = SECRET_EMAIL_TYPES.has(emailType)
+      const data: any = {
         recipient_email: params.to,
         email_type: emailType,
-        payload: params.retryPayload ?? {
-          to: params.to,
-          subject: params.subject,
-          htmlContent: params.htmlContent,
-          textContent: params.textContent,
-          replyTo: params.replyTo,
-        },
+        payload: isSecret
+          ? { redacted: true }
+          : params.retryPayload ?? {
+            to: params.to,
+            subject: params.subject,
+            htmlContent: params.htmlContent,
+            textContent: params.textContent,
+            replyTo: params.replyTo,
+          },
         error_message: errorMessage,
-        status: 'PENDING',
-        attempt_count: 1,
-        last_attempt_at: new Date(),
+        status: isSecret ? 'NOT_RETRYABLE' : 'PENDING',
+        attempt_count: isSecret ? 0 : 1,
       }
-    })
-  } catch (persistError) {
+      if (!isSecret) {
+        data.last_attempt_at = new Date()
+      }
+
+      await prisma.failedEmail.create({ data })
+    } catch (persistError) {
     console.error('[Email] Failed to persist failed email record:', persistError)
   }
 }
@@ -116,6 +133,10 @@ export async function retryFailedEmail(failedEmail: {
   attempt_count: number
   status: string
 }): Promise<RetryResult> {
+  if (failedEmail.status === 'NOT_RETRYABLE') {
+    return { success: false, error: NOT_RETRYABLE_ERROR }
+  }
+
   const payload = failedEmail.payload
   if (!payload || !payload.to || !payload.subject || !payload.htmlContent) {
     return { success: false, error: 'Invalid payload for retry' }
@@ -436,7 +457,7 @@ export async function sendEmailVerificationEmail(
     htmlContent,
     textContent: `Your Dhream Market verification code is: ${otp}. This code expires in ${expiryMinutes} minute(s).`,
     emailType: 'EMAIL_VERIFICATION',
-    retryPayload: { userEmail, userName, otp, expiresAt },
+    retryPayload: { userEmail, userName, expiresAt },
   })
 }
 
@@ -486,7 +507,7 @@ export async function sendPasswordResetEmail(
     htmlContent,
     textContent: `Reset your Dhream Market password by visiting: ${resetUrl}. This link expires in ${expiryHours} hour(s).`,
     emailType: 'PASSWORD_RESET',
-    retryPayload: { customerEmail, customerName, selector, secretToken, expiresAt },
+    retryPayload: { customerEmail, customerName, expiresAt },
   })
 }
 
@@ -536,7 +557,7 @@ export async function sendAdminInitiatedPasswordResetEmail(
     htmlContent,
     textContent: `An administrator has initiated a password reset for your Dhream Market account. Create a new password by visiting: ${resetUrl}. This link expires in ${expiryHours} hour(s).`,
     emailType: 'PASSWORD_RESET',
-    retryPayload: { customerEmail, customerName, selector, secretToken, expiresAt },
+    retryPayload: { customerEmail, customerName, expiresAt },
   })
 }
 
