@@ -153,6 +153,40 @@ describe('chloe-widget source', () => {
   })
 })
 
+describe('chloe-widget escalation view request', () => {
+  it('marks bot messages with an optional escalated flag', () => {
+    expect(SOURCE).toContain('escalated?: boolean')
+  })
+
+  it('fetches the thread after an escalated reply', () => {
+    expect(SOURCE.split('fetchChloeThread()').length - 1).toBeGreaterThanOrEqual(2)
+  })
+
+  it('stores the thread in the same shape as loadThread on escalation', () => {
+    expect(SOURCE).toContain('data.messages.map(threadItem)')
+  })
+
+  it('renders a View your request button on the escalated message', () => {
+    expect(SOURCE).toContain('View your request')
+  })
+
+  it('opens the thread view when View your request is clicked', () => {
+    expect(SOURCE).toContain("setView('thread')")
+  })
+
+  it('tracks the escalated message id without auto-switching the view', () => {
+    expect(SOURCE).toContain('setViewRequestMessageId')
+    expect(SOURCE).toContain('viewRequestMessageId')
+  })
+
+  it('sets threadStatusRef.current before setThread on the escalation path', () => {
+    expect(SOURCE).toContain("threadStatusRef.current = data.status")
+    const idx = SOURCE.indexOf('threadStatusRef.current = data.status')
+    const setThreadIdx = SOURCE.indexOf('setThread({ status: data.status', idx)
+    expect(setThreadIdx).toBeGreaterThan(idx)
+  })
+})
+
 describe('chloe-widget render', () => {
   it('renders a fixed panel with an opaque background', () => {
     expect(SOURCE).toContain('data-testid="chloe-panel"')

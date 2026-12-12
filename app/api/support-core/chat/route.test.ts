@@ -569,7 +569,7 @@ describe('app/api/support-core/chat', () => {
     expect(createCall.subject).toBe('Chloe escalation: billing')
     expect(createCall.type).toBe('GENERAL')
     expect(createCall.escalationReason).toBe('chloe:billing')
-    expect(createCall.message).toBe('Chloe escalated this chat for human help (reason: billing). Trace: trace-123.')
+    expect(createCall.message).toBe('[Automated] Chloe escalated this chat for human help (reason: billing). Trace: trace-123.')
     expect(createCall.guestToken).toBeDefined()
     expect(typeof createCall.guestToken).toBe('string')
     expect(createCall.guestToken.length).toBe(64) // 32 bytes hex
@@ -770,7 +770,7 @@ describe('app/api/support-core/chat', () => {
     expect(res.status).toBe(200)
     const createCall = mockPrisma.supportTicket.create.mock.calls[0][0].data
     expect(createCall.message).not.toContain('visitor secret info')
-    expect(createCall.message).toBe('Chloe escalated this chat for human help (reason: billing). Trace: trace-123.')
+    expect(createCall.message).toBe('[Automated] Chloe escalated this chat for human help (reason: billing). Trace: trace-123.')
   })
 
   it('notifier receives the real ticket id (not an empty string)', async () => {
@@ -895,7 +895,7 @@ describe('app/api/support-core/chat', () => {
     const createCall = mockPrisma.supportTicket.create.mock.calls[0][0].data
     expect(createCall.subject).toBe('Chloe escalation: billingspecial')
     expect(createCall.escalationReason).toBe('chloe:billingspecial')
-    expect(createCall.message).toBe('Chloe escalated this chat for human help (reason: billingspecial). Trace: trace-123.')
+    expect(createCall.message).toBe('[Automated] Chloe escalated this chat for human help (reason: billingspecial). Trace: trace-123.')
   })
 
   it('uses unknown for empty or invalid tag/traceId', async () => {
@@ -918,7 +918,7 @@ describe('app/api/support-core/chat', () => {
     const createCall = mockPrisma.supportTicket.create.mock.calls[0][0].data
     expect(createCall.subject).toBe('Chloe escalation: unknown')
     expect(createCall.escalationReason).toBe('chloe:unknown')
-    expect(createCall.message).toBe('Chloe escalated this chat for human help (reason: unknown). Trace: unknown.')
+    expect(createCall.message).toBe('[Automated] Chloe escalated this chat for human help (reason: unknown). Trace: unknown.')
   })
 
   it('ticket subject, escalationReason and first message contain the escalationTag', async () => {
@@ -941,6 +941,30 @@ describe('app/api/support-core/chat', () => {
     const createCall = mockPrisma.supportTicket.create.mock.calls[0][0].data
     expect(createCall.subject).toBe('Chloe escalation: payment_failure')
     expect(createCall.escalationReason).toBe('chloe:payment_failure')
-    expect(createCall.message).toBe('Chloe escalated this chat for human help (reason: payment_failure). Trace: trace-123.')
+    expect(createCall.message).toBe('[Automated] Chloe escalated this chat for human help (reason: payment_failure). Trace: trace-123.')
+  })
+
+  it('escalation first message is prefixed with [Automated] and contains tag and trace but no visitor text', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+
+    const backend = new Response(
+      JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'billing', traceId: 'trace-123' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'visitor secret info', session_id: 's1' },
+        cookies: { support_core_session: 'sess-token' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    const createCall = mockPrisma.supportTicket.create.mock.calls[0][0].data
+    expect(createCall.message.startsWith('[Automated] ')).toBe(true)
+    expect(createCall.message).toContain('reason: billing')
+    expect(createCall.message).toContain('Trace: trace-123')
+    expect(createCall.message).not.toContain('visitor secret info')
   })
 })

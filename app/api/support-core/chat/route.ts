@@ -184,7 +184,7 @@ export async function POST(request: NextRequest) {
 
     const escalationSubject = `Chloe escalation: ${sanitizedTag}`
     const escalationReason = `chloe:${sanitizedTag}`
-    const escalationMessage = `Chloe escalated this chat for human help (reason: ${sanitizedTag}). Trace: ${sanitizedTraceId}.`
+    const escalationMessage = `[Automated] Chloe escalated this chat for human help (reason: ${sanitizedTag}). Trace: ${sanitizedTraceId}.`
 
     // Determine the guest token for the new ticket.
     // Reuse the cookie token only if it has no existing ticket; otherwise mint a fresh one.

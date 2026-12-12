@@ -3,6 +3,7 @@ import {
   createChloeSession,
   fetchChloeThread,
   fetchChloeTyping,
+  loadEscalationThread,
   sendChloeMessage,
   sendChloeThreadReply,
   sendChloeFeedback,
@@ -40,22 +41,56 @@ describe('support-core api helpers', () => {
   it('sendChloeMessage returns the bot content', async () => {
     ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(mockResponse({ message: 'hi there' }))
     const result = await sendChloeMessage('hello')
-    expect(result).toEqual({ ok: true, content: 'hi there', sessionExpired: false })
+    expect(result).toEqual({ ok: true, content: 'hi there', sessionExpired: false, escalated: false })
     const [url, init] = lastFetch()
     expect(url).toBe('/api/support-core/chat')
     expect(JSON.parse(init.body as string)).toEqual({ message: 'hello' })
   })
 
+  it('sendChloeMessage returns escalated true only for ESCALATE', async () => {
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+      mockResponse({ message: 'Escalated', action: 'ESCALATE' }),
+    )
+    const result = await sendChloeMessage('help')
+    expect(result.escalated).toBe(true)
+    expect(result.content).toBe('Escalated')
+  })
+
+  it('sendChloeMessage returns escalated false for ANSWER', async () => {
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+      mockResponse({ message: 'Hello', action: 'ANSWER' }),
+    )
+    const result = await sendChloeMessage('help')
+    expect(result.escalated).toBe(false)
+    expect(result.content).toBe('Hello')
+  })
+
+  it('sendChloeMessage returns escalated false for CLARIFY', async () => {
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+      mockResponse({ message: 'Clarify', action: 'CLARIFY' }),
+    )
+    const result = await sendChloeMessage('help')
+    expect(result.escalated).toBe(false)
+  })
+
+  it('sendChloeMessage returns escalated false for REFUSE', async () => {
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+      mockResponse({ message: 'Refused', action: 'REFUSE' }),
+    )
+    const result = await sendChloeMessage('help')
+    expect(result.escalated).toBe(false)
+  })
+
   it('sendChloeMessage treats 401 as expired session', async () => {
     ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(mockResponse({ error: 'Unauthorized' }, 401))
     const result = await sendChloeMessage('hello')
-    expect(result).toEqual({ ok: false, content: '', sessionExpired: true })
+    expect(result).toEqual({ ok: false, content: '', sessionExpired: true, escalated: false })
   })
 
   it('sendChloeMessage treats other errors as unavailable', async () => {
     ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(mockResponse({ error: 'down' }, 502))
     const result = await sendChloeMessage('hello')
-    expect(result).toEqual({ ok: false, content: '', sessionExpired: false })
+    expect(result).toEqual({ ok: false, content: '', sessionExpired: false, escalated: false })
   })
 
   it('sendChloeFeedback posts feedback and swallows errors', async () => {
@@ -174,6 +209,61 @@ describe('support-core api helpers', () => {
 
       ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('down'))
       expect(await fetchChloeTyping()).toEqual({ typing: false })
+    })
+  })
+
+  describe('loadEscalationThread', () => {
+    it('returns data for an OPEN conversation', async () => {
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+        mockResponse({
+          conversation: { status: 'OPEN' },
+          messages: [{ text: 'hi', sender: 'support', time: '2026-12-05T00:00:00Z' }],
+        }),
+      )
+      const result = await loadEscalationThread()
+      expect(result).toEqual({
+        status: 'OPEN',
+        messages: [{ text: 'hi', sender: 'support', time: '2026-12-05T00:00:00Z' }],
+      })
+    })
+
+    it('returns data for an IN_PROGRESS conversation', async () => {
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+        mockResponse({ conversation: { status: 'IN_PROGRESS' }, messages: [] }),
+      )
+      const result = await loadEscalationThread()
+      expect(result).toEqual({ status: 'IN_PROGRESS', messages: [] })
+    })
+
+    it('returns null for a RESOLVED conversation', async () => {
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+        mockResponse({ conversation: { status: 'RESOLVED' }, messages: [] }),
+      )
+      expect(await loadEscalationThread()).toBeNull()
+    })
+
+    it('returns null for a CLOSED conversation', async () => {
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+        mockResponse({ conversation: { status: 'CLOSED' }, messages: [] }),
+      )
+      expect(await loadEscalationThread()).toBeNull()
+    })
+
+    it('returns null when conversation is null', async () => {
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(
+        mockResponse({ conversation: null, messages: [] }),
+      )
+      expect(await loadEscalationThread()).toBeNull()
+    })
+
+    it('returns null when fetch rejects', async () => {
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('down'))
+      expect(await loadEscalationThread()).toBeNull()
+    })
+
+    it('returns null on a non-OK response', async () => {
+      ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue(mockResponse({ error: 'down' }, 502))
+      expect(await loadEscalationThread()).toBeNull()
     })
   })
 })

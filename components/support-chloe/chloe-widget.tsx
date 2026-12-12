@@ -5,6 +5,7 @@ import { Button } from '@/components/Button'
 import {
   createChloeSession,
   fetchChloeThread,
+  loadEscalationThread,
   requestChloeHandoff,
   sendChloeFeedback,
   sendChloeMessage,
@@ -44,6 +45,7 @@ interface ChloeMessage {
   role: 'user' | 'bot'
   content: string
   timestamp: Date
+  escalated?: boolean
 }
 
 interface ThreadItem {
@@ -98,6 +100,8 @@ export function ChatView({
   onFeedback,
   feedbackSending,
   onClose,
+  onViewThread,
+  viewRequestMessageId,
 }: {
   messages: ChloeMessage[]
   input: string
@@ -110,6 +114,8 @@ export function ChatView({
   onFeedback: (messageId: string, helpful: boolean) => void
   feedbackSending: Set<string>
   onClose: () => void
+  onViewThread: () => void
+  viewRequestMessageId: string | null
 }) {
   const messageListRef = useRef<HTMLDivElement>(null)
   const [atMessageBottom, setAtMessageBottom] = useState(true)
@@ -206,6 +212,14 @@ export function ChatView({
                   >
                     Talk to human support
                   </button>
+                  {msg.id === viewRequestMessageId && (
+                    <button
+                      onClick={onViewThread}
+                      className="text-[10px] font-semibold text-royal-blue underline underline-offset-2 hover:text-deep-navy transition-colors ml-2"
+                    >
+                      View your request
+                    </button>
+                  )}
                 </div>
               )}
               <p className={`text-xs mt-1 ${msg.role === 'user' ? 'text-white/70' : 'text-slate-400'}`}>
@@ -546,6 +560,7 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
   const [handoffResult, setHandoffResult] = useState<{ ok: boolean; ticketRef?: string; contacts?: ChloeContacts } | null>(null)
   const [thread, setThread] = useState<{ status: string; items: ThreadItem[] } | null>(null)
   const [threadLoading, setThreadLoading] = useState(false)
+  const [viewRequestMessageId, setViewRequestMessageId] = useState<string | null>(null)
   const [replyInput, setReplyInput] = useState('')
   const [sendingReply, setSendingReply] = useState(false)
   const [replyError, setReplyError] = useState('')
@@ -688,11 +703,13 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
     }
   }, [enabled])
 
-  const addBotMessage = useCallback((content: string) => {
+  const addBotMessage = useCallback((content: string, escalated = false): string => {
+    const id = `bot_${Date.now()}`
     setMessages((prev) => [
       ...prev,
-      { id: `bot_${Date.now()}`, role: 'bot', content, timestamp: new Date() },
+      { id, role: 'bot', content, timestamp: new Date(), escalated },
     ])
+    return id
   }, [])
 
   const handleSend = useCallback(
@@ -733,7 +750,15 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
           setPreviousView(view)
           setView('contacts')
         }
-        addBotMessage(result.content)
+        const botId = addBotMessage(result.content, result.escalated)
+        if (result.escalated) {
+          const data = await loadEscalationThread()
+          if (data) {
+            threadStatusRef.current = data.status
+            setThread({ status: data.status, items: data.messages.map(threadItem) })
+            setViewRequestMessageId(botId)
+          }
+        }
       } catch {
         setPreviousView(view)
         setView('contacts')
@@ -864,6 +889,8 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
           onFeedback={handleFeedback}
           feedbackSending={feedbackSending}
           onClose={onClose}
+          onViewThread={() => setView('thread')}
+          viewRequestMessageId={viewRequestMessageId}
         />
       ) : null}
       {view === 'thread' ? (

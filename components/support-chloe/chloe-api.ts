@@ -34,16 +34,16 @@ export async function createChloeSession(): Promise<void> {
   if (!res.ok) throw new Error(`session ${res.status}`)
 }
 
-export async function sendChloeMessage(message: string): Promise<{ ok: boolean; content: string; sessionExpired: boolean }> {
+export async function sendChloeMessage(message: string): Promise<{ ok: boolean; content: string; sessionExpired: boolean; escalated: boolean }> {
   const res = await postJson(CHAT_ROUTE, { message })
-  if (res.status === 401) return { ok: false, content: '', sessionExpired: true }
-  if (!res.ok) return { ok: false, content: '', sessionExpired: false }
-  const data = (await res.json().catch(() => ({}))) as { message?: unknown }
+  if (res.status === 401) return { ok: false, content: '', sessionExpired: true, escalated: false }
+  if (!res.ok) return { ok: false, content: '', sessionExpired: false, escalated: false }
+  const data = (await res.json().catch(() => ({}))) as { message?: unknown; action?: unknown }
   const content =
     typeof data.message === 'string' && data.message.length > 0
       ? data.message
       : "I'm sorry, I had trouble with that. Please try again."
-  return { ok: true, content, sessionExpired: false }
+  return { ok: true, content, sessionExpired: false, escalated: data.action === 'ESCALATE' }
 }
 
 export interface ThreadMessage {
@@ -118,6 +118,17 @@ export async function fetchChloeThread(): Promise<ThreadResult> {
     }
   } catch {
     return { conversation: null, messages: [] }
+  }
+}
+
+export async function loadEscalationThread(): Promise<{ status: string; messages: ThreadMessage[] } | null> {
+  try {
+    const data = await fetchChloeThread()
+    if (!data.conversation) return null
+    if (data.conversation.status !== 'OPEN' && data.conversation.status !== 'IN_PROGRESS') return null
+    return { status: data.conversation.status, messages: data.messages }
+  } catch {
+    return null
   }
 }
 
