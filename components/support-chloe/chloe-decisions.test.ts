@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { shouldShowChloe, handleKeyDown } from './chloe-decisions'
+import { shouldShowChloe, handleKeyDown, shouldOpenThreadOnLoad, shouldOpenThreadOnOpen } from './chloe-decisions'
 
 describe('shouldShowChloe', () => {
   it('flag off keeps the old widget', () => {
@@ -38,5 +38,65 @@ describe('handleKeyDown', () => {
     let sent = false
     handleKeyDown({ key: ' ', shiftKey: false, preventDefault: () => {} }, () => (sent = true))
     expect(sent).toBe(false)
+  })
+})
+
+describe('shouldOpenThreadOnLoad', () => {
+  it('opens the thread on initial load with an OPEN conversation and the widget open', () => {
+    expect(shouldOpenThreadOnLoad({ initial: true, hasConversation: true, status: 'OPEN', widgetClosed: false })).toBe(true)
+  })
+
+  it('opens the thread on initial load with IN_PROGRESS and RESOLVED', () => {
+    expect(shouldOpenThreadOnLoad({ initial: true, hasConversation: true, status: 'IN_PROGRESS', widgetClosed: false })).toBe(true)
+    expect(shouldOpenThreadOnLoad({ initial: true, hasConversation: true, status: 'RESOLVED', widgetClosed: false })).toBe(true)
+  })
+
+  it('does not open the thread on initial load when the conversation is CLOSED', () => {
+    expect(shouldOpenThreadOnLoad({ initial: true, hasConversation: true, status: 'CLOSED', widgetClosed: false })).toBe(false)
+  })
+
+  it('does not open the thread when the widget is closed', () => {
+    expect(shouldOpenThreadOnLoad({ initial: true, hasConversation: true, status: 'OPEN', widgetClosed: true })).toBe(false)
+  })
+
+  it('does not open the thread on initial load with no conversation', () => {
+    expect(shouldOpenThreadOnLoad({ initial: true, hasConversation: false, status: 'OPEN', widgetClosed: false })).toBe(false)
+  })
+
+  it('returns false when initial is false for every status', () => {
+    for (const status of ['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED']) {
+      expect(shouldOpenThreadOnLoad({ initial: false, hasConversation: true, status, widgetClosed: false })).toBe(false)
+    }
+  })
+})
+
+describe('shouldOpenThreadOnOpen', () => {
+  it('opens the thread on closed to welcome with OPEN', () => {
+    expect(shouldOpenThreadOnOpen({ prevView: 'closed', view: 'welcome', threadStatus: 'OPEN' })).toBe(true)
+  })
+
+  it('opens the thread on closed to welcome with IN_PROGRESS and RESOLVED', () => {
+    expect(shouldOpenThreadOnOpen({ prevView: 'closed', view: 'welcome', threadStatus: 'IN_PROGRESS' })).toBe(true)
+    expect(shouldOpenThreadOnOpen({ prevView: 'closed', view: 'welcome', threadStatus: 'RESOLVED' })).toBe(true)
+  })
+
+  it('does not open the thread on closed to welcome with CLOSED', () => {
+    expect(shouldOpenThreadOnOpen({ prevView: 'closed', view: 'welcome', threadStatus: 'CLOSED' })).toBe(false)
+  })
+
+  it('does not open the thread on closed to welcome with null or empty status', () => {
+    expect(shouldOpenThreadOnOpen({ prevView: 'closed', view: 'welcome', threadStatus: '' })).toBe(false)
+  })
+
+  it('does not open the thread on welcome to chat', () => {
+    expect(shouldOpenThreadOnOpen({ prevView: 'welcome', view: 'chat', threadStatus: 'OPEN' })).toBe(false)
+  })
+
+  it('does not open the thread on closed to thread', () => {
+    expect(shouldOpenThreadOnOpen({ prevView: 'closed', view: 'thread', threadStatus: 'OPEN' })).toBe(false)
+  })
+
+  it('does not open the thread on chat to contacts', () => {
+    expect(shouldOpenThreadOnOpen({ prevView: 'chat', view: 'contacts', threadStatus: 'OPEN' })).toBe(false)
   })
 })

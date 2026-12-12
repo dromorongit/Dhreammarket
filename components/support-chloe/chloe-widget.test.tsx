@@ -335,3 +335,90 @@ describe('chloe-widget module CSS scoping', () => {
     }
   })
 })
+
+describe('chloe-widget thread polling re-arm and in-flight guards', () => {
+  it('stores armPoll in a ref and clears it on effect cleanup', () => {
+    expect(SOURCE).toContain('const armPollRef = useRef<(() => void) | null>(null)')
+    expect(SOURCE).toContain('armPollRef.current = armPoll')
+    expect(SOURCE).toContain('armPollRef.current = null')
+  })
+
+  it('re-arms the thread poll after an escalation sets threadStatusRef.current', () => {
+    expect(SOURCE).toContain('armPollRef.current?.()')
+    const statusIdx = SOURCE.indexOf('threadStatusRef.current = data.status')
+    const armIdx = SOURCE.indexOf('armPollRef.current?.()', statusIdx)
+    expect(armIdx).toBeGreaterThan(statusIdx)
+  })
+
+  it('re-arms the thread poll after a handoff sets threadStatusRef.current', () => {
+    const statusIdx = SOURCE.indexOf('threadStatusRef.current = data.conversation.status')
+    const armIdx = SOURCE.indexOf('armPollRef.current?.()', statusIdx)
+    expect(armIdx).toBeGreaterThan(statusIdx)
+  })
+
+  it('guards loadThread against in-flight overlapping ticks', () => {
+    expect(SOURCE).toContain('let loadThreadInFlight = false')
+    expect(SOURCE).toContain('if (loadThreadInFlight) return')
+    expect(SOURCE).toContain('loadThreadInFlight = false')
+  })
+
+  it('guards pollTyping against in-flight overlapping ticks', () => {
+    expect(SOURCE).toContain('let typingInFlight = false')
+    expect(SOURCE).toContain('if (typingInFlight) return')
+    expect(SOURCE).toContain('typingInFlight = false')
+  })
+})
+
+describe('chloe-widget poll ticks do not change the view', () => {
+  it('loadThread decides whether to open the thread with shouldOpenThreadOnLoad', () => {
+    expect(SOURCE).toContain('shouldOpenThreadOnLoad({')
+    expect(SOURCE).toContain('initial,')
+    expect(SOURCE).toContain('hasConversation:')
+    expect(SOURCE).toContain('status:')
+    expect(SOURCE).toContain('widgetClosed:')
+  })
+
+  it('only the mount call passes initial true', () => {
+    expect(SOURCE).toContain('loadThread({ initial: true })')
+    const initialTrueCount = (SOURCE.match(/initial:\s*true/g) || []).length
+    expect(initialTrueCount).toBe(1)
+  })
+
+  it('interval and visibility handlers never pass initial true', () => {
+    expect(SOURCE).toContain('setInterval(loadThread, 10000)')
+    expect(SOURCE).toContain('visibilityState')
+    expect(SOURCE).not.toContain('setInterval(() => loadThread({ initial: true })')
+    expect(SOURCE).not.toContain('loadThread({ initial: true }, 10000)')
+    const armPollStart = SOURCE.indexOf('const armPoll = () => {')
+    const armPollEnd = SOURCE.indexOf('armPollRef.current = armPoll', armPollStart)
+    const armPollBody = SOURCE.slice(armPollStart, armPollEnd)
+    expect(armPollBody).not.toContain('initial: true')
+  })
+})
+
+describe('chloe-widget open transition to thread', () => {
+  it('open transition logic uses shouldOpenThreadOnOpen', () => {
+    expect(SOURCE).toContain('shouldOpenThreadOnOpen({')
+    expect(SOURCE).toContain('prevView:')
+    expect(SOURCE).toContain('view,')
+    expect(SOURCE).toContain('threadStatus:')
+  })
+
+  it('tracks the previous view in a ref', () => {
+    expect(SOURCE).toContain('const prevViewRef = useRef')
+    expect(SOURCE).toContain('prevViewRef.current = view')
+  })
+
+  it('poll interval and visibility handlers never call setView', () => {
+    expect(SOURCE).toContain('setInterval(loadThread, 10000)')
+    expect(SOURCE).toContain('visibilityState')
+    const armPollStart = SOURCE.indexOf('const armPoll = () => {')
+    const armPollEnd = SOURCE.indexOf('armPollRef.current = armPoll', armPollStart)
+    const armPollBody = SOURCE.slice(armPollStart, armPollEnd)
+    expect(armPollBody).not.toContain('setView')
+    const onVisibilityStart = SOURCE.indexOf('const onVisibilityChange = () => {')
+    const onVisibilityEnd = SOURCE.indexOf('document.addEventListener(\'visibilitychange\', onVisibilityChange)', onVisibilityStart)
+    const onVisibilityBody = SOURCE.slice(onVisibilityStart, onVisibilityEnd)
+    expect(onVisibilityBody).not.toContain('setView')
+  })
+})

@@ -59,6 +59,17 @@ describe('POST /api/admin/support/[id]/typing', () => {
     expect(res.status).toBe(404)
   })
 
+  it('returns 200 in preview mode without a preview cookie for an authenticated admin', async () => {
+    // Fix: authenticated admins no longer need the visitor preview cookie; only
+    // the 'off' mode blocks them. Same-origin and rate-limit checks still apply.
+    // Use a distinct ticket id so the rate-limit bucket does not collide with
+    // other tests in this file.
+    vi.stubEnv('SUPPORT_CORE_MODE', 'preview')
+    const res = await POST(buildRequest({}), paramsFor('ticket-99'))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ ok: true })
+  })
+
   it('requires an admin session', async () => {
     mockRequireAdmin.mockResolvedValue(
       NextResponse.json({ error: 'Authentication required' }, { status: 401 }),
@@ -87,11 +98,13 @@ describe('POST /api/admin/support/[id]/typing', () => {
     expect(getTyping('ticket-1')).toEqual({ typing: true, name: 'Prudence' })
   })
 
-  it('falls back to an empty name when the admin has no first name', async () => {
+  it('falls back to "Support" when the admin has no first name', async () => {
+    // Fix: an empty first name now records "Support" so the guest typing indicator
+    // always has a name to display instead of showing nothing.
     mockPrisma.user.findUnique.mockResolvedValue({ profile: { firstName: null } })
     const res = await POST(buildRequest({}), paramsFor('ticket-2'))
     expect(res.status).toBe(200)
-    expect(getTyping('ticket-2')).toEqual({ typing: true, name: '' })
+    expect(getTyping('ticket-2')).toEqual({ typing: true, name: 'Support' })
   })
 
   it('rate limits to about one ping per 2 seconds per admin per conversation', async () => {

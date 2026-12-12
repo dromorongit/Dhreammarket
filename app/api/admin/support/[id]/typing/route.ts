@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
 import { requireAdmin } from '@/lib/adminAuth'
-import { isSupportCoreAccessAllowed, supportCoreNotFound, isSameOrigin } from '@/lib/support-core/proxy'
+import { supportCoreMode, supportCoreNotFound, isSameOrigin } from '@/lib/support-core/proxy'
 import { checkRateLimit } from '@/lib/rate-limit'
 import { recordTyping } from '@/lib/support-core/typing'
 
@@ -20,7 +20,7 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  if (!(await isSupportCoreAccessAllowed(request))) return supportCoreNotFound()
+  if (supportCoreMode() === 'off') return supportCoreNotFound()
 
   const adminUser = await requireAdmin()
   if (adminUser instanceof NextResponse) {
@@ -47,7 +47,7 @@ export async function POST(
     select: { profile: { select: { firstName: true } } },
   })
 
-  recordTyping(id, admin?.profile?.firstName ?? '', TYPING_TTL_MS)
+  recordTyping(id, (admin?.profile?.firstName ?? '').trim() || 'Support', TYPING_TTL_MS)
 
   return NextResponse.json({ ok: true })
 }

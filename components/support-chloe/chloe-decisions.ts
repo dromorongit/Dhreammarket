@@ -8,3 +8,38 @@ export function handleKeyDown(e: { key: string; shiftKey: boolean; preventDefaul
     onSend()
   }
 }
+
+export function shouldOpenThreadOnLoad({
+  initial,
+  hasConversation,
+  status,
+  widgetClosed,
+}: {
+  initial: boolean
+  hasConversation: boolean
+  status: string
+  widgetClosed: boolean
+}): boolean {
+  if (!initial) return false
+  if (!hasConversation) return false
+  if (widgetClosed) return false
+  if (status === 'CLOSED') return false
+  return true
+}
+
+export function shouldOpenThreadOnOpen({
+  prevView,
+  view,
+  threadStatus,
+}: {
+  prevView: string
+  view: string
+  threadStatus: string
+}): boolean {
+  if (prevView !== 'closed') return false
+  if (view === 'closed') return false
+  if (view === 'thread') return false
+  if (!threadStatus) return false
+  if (threadStatus === 'CLOSED') return false
+  return true
+}

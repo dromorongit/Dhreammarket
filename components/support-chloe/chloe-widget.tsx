@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@/components/Button'
 import {
   createChloeSession,
@@ -15,7 +15,7 @@ import {
   type ThreadMessage,
   type TypingStatus,
 } from '@/components/support-chloe/chloe-api'
-import { handleKeyDown } from '@/components/support-chloe/chloe-decisions'
+import { handleKeyDown, shouldOpenThreadOnLoad, shouldOpenThreadOnOpen } from '@/components/support-chloe/chloe-decisions'
 import styles from './chloe-widget.module.css'
 
 const CHLOE_HEAD_96 = '/support/chloe/chloe-head-96.png'
@@ -569,8 +569,26 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
   const threadStatusRef = useRef<string | null>(null)
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const typingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const armPollRef = useRef<(() => void) | null>(null)
   const viewRef = useRef<View>('closed')
   viewRef.current = view
+  const prevViewRef = useRef<View>('closed')
+
+  useLayoutEffect(() => {
+    if (
+      prevViewRef.current === 'closed' &&
+      view !== 'closed' &&
+      view !== 'thread' &&
+      shouldOpenThreadOnOpen({
+        prevView: prevViewRef.current,
+        view,
+        threadStatus: threadStatusRef.current ?? '',
+      })
+    ) {
+      setView('thread')
+    }
+    prevViewRef.current = view
+  }, [view])
 
   const contacts = handoffResult?.contacts ?? DEFAULT_CONTACTS
 
@@ -578,8 +596,11 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
     if (!enabled) return
     let cancelled = false
     let timer: ReturnType<typeof setInterval> | null = null
+    let loadThreadInFlight = false
 
-    const loadThread = async () => {
+    const loadThread = async ({ initial = false }: { initial?: boolean } = {}) => {
+      if (loadThreadInFlight) return
+      loadThreadInFlight = true
       setThreadLoading(true)
       try {
         const data = await fetchChloeThread()
@@ -592,18 +613,23 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
         )
         /* An existing handoff thread opens directly instead of the welcome screen,
            but only if the widget is currently open (never pops the panel open while closed),
-           and never for a CLOSED thread. */
+           and never for a CLOSED thread. Poll ticks and visibility changes pass
+           initial false, so they can never change the view. */
         if (
-          data.conversation &&
           !cancelled &&
-          viewRef.current !== 'closed' &&
-          data.conversation.status !== 'CLOSED'
+          shouldOpenThreadOnLoad({
+            initial,
+            hasConversation: !!data.conversation,
+            status: data.conversation?.status ?? '',
+            widgetClosed: viewRef.current === 'closed',
+          })
         ) {
           setView('thread')
         }
       } catch {
         if (!cancelled) setThread(null)
       } finally {
+        loadThreadInFlight = false
         if (!cancelled) setThreadLoading(false)
       }
     }
@@ -620,8 +646,9 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
         timer = setInterval(loadThread, 10000)
       }
     }
+    armPollRef.current = armPoll
 
-    loadThread().then(() => {
+    loadThread({ initial: true }).then(() => {
       if (!cancelled) armPoll()
     })
 
@@ -636,6 +663,7 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
 
     return () => {
       cancelled = true
+      armPollRef.current = null
       if (timer) clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
@@ -647,13 +675,18 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
     if (!enabled) return
     let cancelled = false
     let timer: ReturnType<typeof setInterval> | null = null
+    let typingInFlight = false
 
     const pollTyping = async () => {
+      if (typingInFlight) return
+      typingInFlight = true
       try {
         const status = await fetchChloeTyping()
         if (!cancelled) setTypingStatus(status)
       } catch {
         if (!cancelled) setTypingStatus({ typing: false })
+      } finally {
+        typingInFlight = false
       }
     }
 
@@ -755,6 +788,7 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
           const data = await loadEscalationThread()
           if (data) {
             threadStatusRef.current = data.status
+            armPollRef.current?.()
             setThread({ status: data.status, items: data.messages.map(threadItem) })
             setViewRequestMessageId(botId)
           }
@@ -835,6 +869,7 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
       const data = await fetchChloeThread()
       if (data.conversation) {
         threadStatusRef.current = data.conversation.status
+        armPollRef.current?.()
         setThread({ status: data.conversation.status, items: data.messages.map(threadItem) })
         setView('thread')
         return
