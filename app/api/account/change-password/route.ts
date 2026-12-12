@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
+import { revokeUserSessions } from '@/lib/session-revoke'
 import { verifyToken } from '@/lib/auth-middleware'
 import { hashPassword, verifyPassword } from '@/lib/auth'
 import { validatePassword } from '@/lib/password-validation'
@@ -67,9 +68,12 @@ export async function POST(request: NextRequest) {
 
     const hashedNewPassword = await hashPassword(newPassword)
 
-    await getPrisma().user.update({
-      where: { id: user.id },
-      data: { password: hashedNewPassword },
+    await getPrisma().$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: user.id },
+        data: { password: hashedNewPassword },
+      })
+      await revokeUserSessions(tx, user.id, { exceptSessionId: payload.sessionId })
     })
 
     const emailServiceEnabled = isEmailServiceEnabled()

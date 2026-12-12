@@ -1,0 +1,110 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextRequest } from 'next/server'
+
+const verifyResetTokenMock = vi.hoisted(() => vi.fn(() => true))
+const hashPasswordMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/auth', () => ({
+  verifyResetToken: verifyResetTokenMock,
+  hashPassword: hashPasswordMock,
+}))
+
+const prismaMock = vi.hoisted(() => ({
+  authToken: { findUnique: vi.fn(), update: vi.fn() },
+  user: { update: vi.fn() },
+  session: { updateMany: vi.fn() },
+  $transaction: vi.fn(),
+}))
+vi.mock('@/lib/prisma', () => ({
+  getPrisma: vi.fn(() => prismaMock),
+}))
+
+const rateLimitMock = vi.hoisted(() => ({
+  rateLimit: vi.fn(() => () => ({ success: true })),
+}))
+vi.mock('@/lib/rate-limit', () => ({
+  rateLimit: rateLimitMock.rateLimit,
+}))
+
+import { getPrisma } from '@/lib/prisma'
+import { POST } from '@/app/api/auth/reset-password/route'
+const mockGetPrisma = vi.mocked(getPrisma)
+const mockGetPrismaFn = mockGetPrisma as unknown as ReturnType<typeof vi.fn>
+
+const future = new Date(Date.now() + 1000 * 60 * 60)
+
+const tokenRecord = (overrides: Record<string, unknown> = {}) => ({
+  id: 'tok_1',
+  userId: 'user_1',
+  tokenType: 'PASSWORD_RESET',
+  tokenHash: 'hash_tok',
+  usedAt: null,
+  expiresAt: future,
+  user: { id: 'user_1', role: 'CUSTOMER' },
+  ...overrides,
+})
+
+function buildRequest(body: unknown) {
+  return new NextRequest('http://localhost/api/auth/reset-password', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mockGetPrismaFn.mockReturnValue(prismaMock as any)
+  prismaMock.$transaction.mockImplementation(async (fn: (tx: typeof prismaMock) => unknown) => fn(prismaMock))
+  prismaMock.authToken.findUnique.mockResolvedValue(tokenRecord())
+  prismaMock.user.update.mockResolvedValue({ id: 'user_1' })
+  prismaMock.authToken.update.mockResolvedValue({ id: 'tok_1' })
+  prismaMock.session.updateMany.mockResolvedValue({ count: 2 })
+  hashPasswordMock.mockResolvedValue('hashed_new')
+  verifyResetTokenMock.mockReturnValue(true)
+})
+
+describe('POST /api/auth/reset-password', () => {
+  it('updates password, marks token used, and expires all sessions in one transaction', async () => {
+    const response = await POST(buildRequest({ selector: 'sel_1', token: 'secret_tok', password: 'NewPass1!' }))
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.message).toBe('Password reset successfully')
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1)
+    expect(prismaMock.user.update).toHaveBeenCalledWith({
+      where: { id: 'user_1' },
+      data: { password: 'hashed_new' },
+    })
+    expect(prismaMock.authToken.update).toHaveBeenCalledWith({
+      where: { id: 'tok_1' },
+      data: { usedAt: expect.any(Date) },
+    })
+    expect(prismaMock.session.updateMany).toHaveBeenCalledWith({
+      where: { userId: 'user_1', isExpired: false },
+      data: { isExpired: true, expiredAt: expect.any(Date) },
+    })
+    expect((prismaMock.session.updateMany.mock.calls[0][0] as Record<string, unknown>).sessionId).toBeUndefined()
+  })
+
+  it('invalid token changes nothing', async () => {
+    verifyResetTokenMock.mockReturnValue(false)
+
+    const response = await POST(buildRequest({ selector: 'sel_1', token: 'bad', password: 'NewPass1!' }))
+    const body = await response.json()
+
+    expect(response.status).toBe(400)
+    expect(body.error).toBe('Invalid reset token')
+    expect(prismaMock.user.update).not.toHaveBeenCalled()
+    expect(prismaMock.authToken.update).not.toHaveBeenCalled()
+    expect(prismaMock.session.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('a failure midway leaves sessions untouched', async () => {
+    prismaMock.$transaction.mockRejectedValue(new Error('db down'))
+
+    const response = await POST(buildRequest({ selector: 'sel_1', token: 'secret_tok', password: 'NewPass1!' }))
+
+    expect(response.status).toBe(500)
+    expect(prismaMock.session.updateMany).not.toHaveBeenCalled()
+  })
+})

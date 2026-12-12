@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
+import { revokeUserSessions } from '@/lib/session-revoke'
 import { verifyResetToken, hashPassword } from '@/lib/auth'
 import { rateLimit } from '@/lib/rate-limit'
 
@@ -83,18 +84,22 @@ export async function POST(request: NextRequest) {
     // Hash the new password
     const hashedPassword = await hashPassword(password)
 
-    // Update password and mark token as used
-    await getPrisma().user.update({
-      where: { id: authTokenRecord.userId },
-      data: {
-        password: hashedPassword,
-      },
-    })
+    // Update password, mark token as used, and revoke all sessions in one transaction
+    await getPrisma().$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: authTokenRecord.userId },
+        data: {
+          password: hashedPassword,
+        },
+      })
 
-    // Mark token as used
-    await getPrisma().authToken.update({
-      where: { id: authTokenRecord.id },
-      data: { usedAt: new Date() },
+      // Mark token as used
+      await tx.authToken.update({
+        where: { id: authTokenRecord.id },
+        data: { usedAt: new Date() },
+      })
+
+      await revokeUserSessions(tx, authTokenRecord.userId)
     })
 
     // Non-blocking audit log
