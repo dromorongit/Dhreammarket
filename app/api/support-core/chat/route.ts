@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createHash } from 'crypto'
+import { createHash, randomBytes } from 'crypto'
+import { getPrisma } from '@/lib/prisma'
+import { checkRateLimit } from '@/lib/rate-limit'
 import {
   isSupportCoreAccessAllowed,
   supportCoreNotFound,
@@ -16,6 +18,7 @@ import {
   safeError,
 } from '@/lib/support-core/proxy'
 import { findOpenGuestTicket, appendGuestMessage, EmptyMessageError, TicketClosedError } from '@/lib/support-core/guest-message'
+import { createGuestTicket, notifyAdminsNewGuestTicket } from '@/lib/support-core/guest-ticket-create'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -23,12 +26,30 @@ export const dynamic = 'force-dynamic'
 const FIRST_FOLLOWUP_TEXT = "I've added this to your request for our team."
 const ALREADY_WITH_TEAM_TEXT = 'This is already with our team. You can reach us at support@dhreamarket.com or on WhatsApp +44 7869 840464, Mon–Fri 9–6 GMT.'
 
+// Max new tickets per client IP per 24 hours (same as handoff).
+const MAX_HANDOFFS_PER_IP_PER_DAY = 10
+
 function generateTraceId(): string {
   return createHash('sha256').update(`${Date.now()}-${Math.random()}`).digest('hex').slice(0, 32)
 }
 
 function guestCookie(request: NextRequest): string | null {
   return request.cookies.get('support_guest_token')?.value || null
+}
+
+function sanitizeTagOrTraceId(value: string | undefined): string {
+  if (!value || typeof value !== 'string') return 'unknown'
+  const sanitized = value.replace(/[^a-zA-Z0-9_:-]/g, '')
+  return sanitized.length > 0 && sanitized.length <= 64 ? sanitized : 'unknown'
+}
+
+async function hasAnyTicketForToken(guestToken: string): Promise<boolean> {
+  const prisma = getPrisma()
+  const ticket = await prisma.supportTicket.findFirst({
+    where: { guestToken },
+    select: { id: true },
+  })
+  return !!ticket
 }
 
 export async function POST(request: NextRequest) {
@@ -140,6 +161,108 @@ export async function POST(request: NextRequest) {
     res = await forwardToBackend(SUPPORT_CORE_PATHS.chat, forwardBody, headers)
   } catch {
     return safeError('Upstream unavailable. Please try again later.', 502)
+  }
+
+  // Clone the response to parse JSON without consuming the original.
+  const resClone = res.clone()
+  let backendJson: Record<string, unknown> = {}
+  try {
+    const contentType = resClone.headers.get('content-type') || ''
+    if (contentType.includes('application/json')) {
+      backendJson = (await resClone.json()) as Record<string, unknown>
+    }
+  } catch {
+    // Ignore parse errors; we'll just relay the original response.
+  }
+
+  // Handle ESCALATE action: create a site ticket server-side.
+  if (res.ok && backendJson.action === 'ESCALATE') {
+    const traceId = typeof backendJson.traceId === 'string' ? backendJson.traceId : 'unknown'
+    const tag = typeof backendJson.escalationTag === 'string' ? backendJson.escalationTag : 'unknown'
+    const sanitizedTag = sanitizeTagOrTraceId(tag)
+    const sanitizedTraceId = sanitizeTagOrTraceId(traceId)
+
+    const escalationSubject = `Chloe escalation: ${sanitizedTag}`
+    const escalationReason = `chloe:${sanitizedTag}`
+    const escalationMessage = `Chloe escalated this chat for human help (reason: ${sanitizedTag}). Trace: ${sanitizedTraceId}.`
+
+    // Determine the guest token for the new ticket.
+    // Reuse the cookie token only if it has no existing ticket; otherwise mint a fresh one.
+    let ticketGuestToken: string
+    let shouldSetCookie = false
+    if (guestToken) {
+      const tokenHasTicket = await hasAnyTicketForToken(guestToken)
+      if (tokenHasTicket) {
+        ticketGuestToken = randomBytes(32).toString('hex')
+        shouldSetCookie = true
+      } else {
+        ticketGuestToken = guestToken
+      }
+    } else {
+      ticketGuestToken = randomBytes(32).toString('hex')
+      shouldSetCookie = true
+    }
+
+    // Apply per-IP daily cap (same as handoff). Null IP is never capped.
+    let capHit = false
+    if (ip) {
+      const ipCap = checkRateLimit(`${ip}:handoff:ip-daily`, {
+        windowMs: 24 * 60 * 60 * 1000,
+        maxRequests: MAX_HANDOFFS_PER_IP_PER_DAY,
+      })
+      if (!ipCap.success) {
+        capHit = true
+        console.log(`TICKET_CAP traceId=${sanitizedTraceId}`)
+      }
+    }
+
+    let ticketCreated = false
+    let createdTicketId: string | null = null
+    if (!capHit) {
+      try {
+        const prisma = getPrisma()
+        const result = await createGuestTicket(prisma, {
+          guestToken: ticketGuestToken,
+          subject: escalationSubject,
+          message: escalationMessage,
+          type: 'GENERAL',
+          escalationReason,
+        })
+        createdTicketId = result.ticket.id
+        ticketCreated = true
+
+        try {
+          await notifyAdminsNewGuestTicket(prisma, {
+            ticketId: result.ticket.id,
+            subject: escalationSubject,
+            kind: 'escalation',
+            escalationTag: sanitizedTag,
+          })
+        } catch (notifyError) {
+          console.error(`ESCALATE_NOTIFY_FAILED traceId=${sanitizedTraceId} ticketId=${result.ticket.id}`, notifyError)
+        }
+      } catch (error) {
+        console.error(`ESCALATE_TICKET_CREATE_FAILED traceId=${sanitizedTraceId}`, error)
+      }
+    }
+
+    // Only set cookie if ticket was actually created successfully.
+    const finalShouldSetCookie = shouldSetCookie && ticketCreated
+
+    // Relay the original backend response, attaching the cookie if needed.
+    return relayBackendResponse(res, {
+      setCookie: finalShouldSetCookie
+        ? (response: NextResponse) => {
+            response.cookies.set('support_guest_token', ticketGuestToken, {
+              httpOnly: true,
+              secure: process.env.NODE_ENV === 'production',
+              sameSite: 'lax',
+              maxAge: 60 * 60 * 24 * 365,
+              path: '/',
+            })
+          }
+        : undefined,
+    })
   }
 
   return relayBackendResponse(res)

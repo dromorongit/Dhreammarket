@@ -16,6 +16,7 @@ import { sanitizeUserContent } from '@/lib/sanitize'
 import { createNotification } from '@/lib/notifications'
 import { checkRateLimit } from '@/lib/rate-limit'
 import { redactSensitiveText } from '@/lib/support-core/redact'
+import { createGuestTicket, notifyAdminsNewGuestTicket, NotifyAdminKind } from '@/lib/support-core/guest-ticket-create'
 
 export const dynamic = 'force-dynamic'
 
@@ -78,27 +79,6 @@ function isP2002(error: unknown): boolean {
     'code' in error &&
     (error as Record<string, unknown>).code === 'P2002'
   )
-}
-
-async function createConversationForTicket(
-  prisma: TxClient,
-  ticketId: string,
-  guestToken?: string,
-) {
-  const conversationRef = randomBytes(16).toString('hex')
-  await prisma.supportConversation.create({
-    data: {
-      ticketId,
-      conversationRef,
-      guestToken: guestToken || null,
-      customerType: 'GUEST',
-      assignedAdminId: null,
-      status: 'OPEN',
-      isReadByCustomer: false,
-      isReadByAdmin: false,
-    },
-  })
-  return conversationRef
 }
 
 // Reuse an existing ticket only when it is OPEN or IN_PROGRESS. Never change
@@ -303,74 +283,20 @@ export async function POST(request: NextRequest) {
     }
     let ticket: HandoffTicket | null = null
     try {
-      ;({ ticket, conversationRef } = await prisma.$transaction(async (tx) => {
-        const createdTicket = await tx.supportTicket.create({
-          data: {
-            userId: null,
-            subject: subject || 'Support handoff',
-            message,
-            type: type as any,
-            priority: 'MEDIUM',
-            status: 'OPEN',
-            guestToken: newToken,
-          },
-          select: {
-            id: true,
-            subject: true,
-            message: true,
-            type: true,
-            status: true,
-            priority: true,
-            createdAt: true,
-            updatedAt: true,
-          },
-        })
-
-        const conversationRef = await createConversationForTicket(
-          tx,
-          createdTicket.id,
-          newToken,
-        )
-
-        await tx.supportMessage.create({
-          data: {
-            ticketId: createdTicket.id,
-            senderType: 'GUEST',
-            senderId: null,
-            message,
-            isRead: false,
-          },
-        })
-
-        await tx.supportConversation.update({
-          where: { ticketId: createdTicket.id },
-          data: { lastMessageAt: new Date() },
-        })
-
-        return { ticket: createdTicket, conversationRef }
-      }))
-
-      // Notify ADMIN and SUPER_ADMIN users in-app, respecting notifySupportTickets
-      // (enforced inside createNotification -> shouldSendNotification).
-      // Side effects run after the transaction commits. Best-effort: a
-      // notification failure never changes the response.
-      const adminUsers = await prisma.user.findMany({
-        where: { role: { in: ['ADMIN', 'SUPER_ADMIN'] } },
-        select: { id: true },
+      const result = await createGuestTicket(prisma, {
+        guestToken: newToken,
+        subject,
+        message,
+        type,
       })
-      const displaySubject = subject || 'Support handoff'
-      for (const admin of adminUsers) {
-        try {
-          await createNotification(
-            admin.id,
-            'SUPPORT_TICKET_CREATED',
-            'New anonymous support handoff',
-            `A new anonymous support handoff was submitted: "${displaySubject}"`,
-          )
-        } catch (error) {
-          console.error(`Failed to send support notification for ticket ${ticket?.id}`, error)
-        }
-      }
+      ticket = result.ticket
+      conversationRef = result.conversationRef
+
+      await notifyAdminsNewGuestTicket(prisma, {
+        ticketId: ticket.id,
+        subject,
+        kind: 'handoff',
+      })
     } catch (error) {
       // A concurrent create can hit the unique guestToken constraint (P2002).
       // Re-read and reuse the ticket another request just created, but only if

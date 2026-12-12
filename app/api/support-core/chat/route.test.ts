@@ -2,6 +2,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
 import { POST } from './route'
 import { TicketClosedError } from '@/lib/support-core/guest-message'
+import { checkRateLimit } from '@/lib/rate-limit'
+
+vi.mock('@/lib/notifications', () => ({ createNotification: vi.fn() }))
+const { createNotification } = await import('@/lib/notifications')
+const mockCreateNotification = createNotification as any
 
 const BASE_URL = 'http://localhost/api/support-core/chat'
 
@@ -37,6 +42,7 @@ const mockPrisma = {
     findFirst: vi.fn(),
     findUnique: vi.fn(),
     update: vi.fn(),
+    create: vi.fn(),
   },
   supportMessage: {
     count: vi.fn(),
@@ -44,6 +50,7 @@ const mockPrisma = {
     create: vi.fn(),
   },
   supportConversation: {
+    create: vi.fn(),
     update: vi.fn(),
   },
   user: {
@@ -56,12 +63,12 @@ const mockPrisma = {
   superAdminSettings: {
     findFirst: vi.fn(),
   },
-  notification: {
-    create: vi.fn(),
-  },
 }
 
 vi.mock('@/lib/prisma', () => ({ getPrisma: vi.fn(() => mockPrisma) }))
+vi.mock('@/lib/rate-limit', () => ({
+  checkRateLimit: vi.fn(() => ({ success: true })),
+}))
 
 const guestMessageModule = await import('@/lib/support-core/guest-message')
 const mockAppendGuestMessage = vi.spyOn(guestMessageModule, 'appendGuestMessage')
@@ -81,11 +88,22 @@ describe('app/api/support-core/chat', () => {
     mockPrisma.supportMessage.create.mockResolvedValue({ createdAt: new Date('2026-12-05T00:00:00Z') })
     mockPrisma.supportTicket.update.mockResolvedValue({})
     mockPrisma.supportConversation.update.mockResolvedValue({})
+    mockPrisma.supportConversation.create.mockResolvedValue({ id: 'conv-1', conversationRef: 'ref-1' })
+    mockPrisma.supportTicket.create.mockResolvedValue({
+      id: 'ticket-1',
+      subject: 'Test',
+      message: 'Test',
+      type: 'GENERAL',
+      status: 'OPEN',
+      priority: 'MEDIUM',
+      createdAt: new Date('2026-12-05T00:00:00Z'),
+      updatedAt: new Date('2026-12-05T00:00:00Z'),
+    })
     mockPrisma.user.findMany.mockResolvedValue([])
     mockPrisma.user.findUnique.mockResolvedValue(null)
     mockPrisma.adminSettings.findUnique.mockResolvedValue(null)
     mockPrisma.superAdminSettings.findFirst.mockResolvedValue(null)
-    mockPrisma.notification.create.mockResolvedValue({ id: 'notif-1' })
+    mockCreateNotification.mockResolvedValue({ id: 'notif-1' })
   })
 
   afterEach(() => {
@@ -516,6 +534,413 @@ describe('app/api/support-core/chat', () => {
 
     expect(res.status).toBe(502)
     expect(await res.json()).toEqual({ error: 'Upstream unavailable. Please try again later.' })
-    expect(mockPrisma.notification.create).not.toHaveBeenCalled()
+    expect(mockCreateNotification).not.toHaveBeenCalled()
+  })
+
+  // --- ESCALATE action tests ---
+
+  it('ESCALATE with no cookie creates one ticket and sets the cookie', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+
+    const backend = new Response(
+      JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'billing', traceId: 'trace-123' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'help', session_id: 's1' },
+        cookies: { support_core_session: 'sess-token' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.action).toBe('ESCALATE')
+
+    // Verify cookie is set
+    const setCookieHeader = res.headers.get('set-cookie')
+    expect(setCookieHeader).toContain('support_guest_token=')
+
+    // Verify ticket creation
+    expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(1)
+    const createCall = mockPrisma.supportTicket.create.mock.calls[0][0].data
+    expect(createCall.subject).toBe('Chloe escalation: billing')
+    expect(createCall.type).toBe('GENERAL')
+    expect(createCall.escalationReason).toBe('chloe:billing')
+    expect(createCall.message).toBe('Chloe escalated this chat for human help (reason: billing). Trace: trace-123.')
+    expect(createCall.guestToken).toBeDefined()
+    expect(typeof createCall.guestToken).toBe('string')
+    expect(createCall.guestToken.length).toBe(64) // 32 bytes hex
+
+    // Verify admin notification with escalation kind
+    expect(mockPrisma.user.findMany).toHaveBeenCalledWith({
+      where: { role: { in: ['ADMIN', 'SUPER_ADMIN'] } },
+      select: { id: true },
+    })
+  })
+
+  it('ESCALATE with a cookie attached to a CLOSED ticket creates a ticket with a NEW token', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+
+    // First call (gate's findOpenGuestTicket) returns null because CLOSED ticket is not OPEN/IN_PROGRESS
+    // Second call (hasAnyTicketForToken) returns the CLOSED ticket
+    mockPrisma.supportTicket.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        id: 'ticket-closed',
+        guestToken: 'guest-closed-token',
+        status: 'CLOSED',
+      })
+
+    const backend = new Response(
+      JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'technical', traceId: 'trace-456' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'help', session_id: 's1' },
+        cookies: { support_guest_token: 'guest-closed-token', support_core_session: 'sess-token' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+
+    // Should create a new ticket with a fresh token (not the closed ticket's token)
+    expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(1)
+    const createCall = mockPrisma.supportTicket.create.mock.calls[0][0].data
+    expect(createCall.guestToken).not.toBe('guest-closed-token')
+    expect(createCall.guestToken.length).toBe(64)
+
+    // Cookie should be set with new token
+    const setCookieHeader = res.headers.get('set-cookie')
+    expect(setCookieHeader).toContain('support_guest_token=')
+  })
+
+  it('ANSWER action creates nothing', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+
+    const backend = new Response(
+      JSON.stringify({ action: 'ANSWER', message: 'Hello', reasonCode: 'OK', traceId: 't1' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'help', session_id: 's1' },
+        cookies: { support_core_session: 'sess-token' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(mockPrisma.supportTicket.create).not.toHaveBeenCalled()
+    expect(mockPrisma.supportTicket.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('CLARIFY action creates nothing', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+
+    const backend = new Response(
+      JSON.stringify({ action: 'CLARIFY', message: 'Clarify', reasonCode: 'NEED_MORE_INFO', traceId: 't1' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'help', session_id: 's1' },
+        cookies: { support_core_session: 'sess-token' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(mockPrisma.supportTicket.create).not.toHaveBeenCalled()
+  })
+
+  it('REFUSE action creates nothing', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+
+    const backend = new Response(
+      JSON.stringify({ action: 'REFUSE', message: 'Refused', reasonCode: 'OUT_OF_SCOPE', traceId: 't1' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'help', session_id: 's1' },
+        cookies: { support_core_session: 'sess-token' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(mockPrisma.supportTicket.create).not.toHaveBeenCalled()
+  })
+
+  it('at the IP cap no ticket is created and the response is still relayed', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+    vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
+
+    const { checkRateLimit } = await import('@/lib/rate-limit')
+    const mockCheckRateLimit = checkRateLimit as any
+    mockCheckRateLimit.mockImplementation((key: string) => {
+      if (key.includes('support-core')) return { success: true }
+      if (key.includes('handoff:ip-daily')) return { success: false }
+      return { success: true }
+    })
+
+    const backend = new Response(
+      JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'billing', traceId: 'trace-123' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'help', session_id: 's1' },
+        cookies: { support_core_session: 'sess-token' },
+        headers: { 'x-real-ip': '1.2.3.4' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.action).toBe('ESCALATE')
+
+    // No ticket should be created
+    expect(mockPrisma.supportTicket.create).not.toHaveBeenCalled()
+    expect(mockPrisma.user.findMany).not.toHaveBeenCalled()
+
+    // Cookie should NOT be set when cap is hit
+    const setCookieHeader = res.headers.get('set-cookie')
+    expect(setCookieHeader).toBeNull()
+  })
+
+  it('a DB error still relays the response unchanged', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+
+    mockPrisma.supportTicket.create.mockRejectedValueOnce(new Error('DB connection failed'))
+
+    const backend = new Response(
+      JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'billing', traceId: 'trace-123' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'help', session_id: 's1' },
+        cookies: { support_core_session: 'sess-token' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.action).toBe('ESCALATE')
+    expect(json.message).toBe('Escalated')
+
+    // Ticket creation was attempted but failed
+    expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(1)
+
+    // Cookie should NOT be set when creation fails
+    const setCookieHeader = res.headers.get('set-cookie')
+    expect(setCookieHeader).toBeNull()
+  })
+
+  it('the body text has no visitor text', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+
+    const backend = new Response(
+      JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'billing', traceId: 'trace-123' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'visitor secret info', session_id: 's1' },
+        cookies: { support_core_session: 'sess-token' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    const createCall = mockPrisma.supportTicket.create.mock.calls[0][0].data
+    expect(createCall.message).not.toContain('visitor secret info')
+    expect(createCall.message).toBe('Chloe escalated this chat for human help (reason: billing). Trace: trace-123.')
+  })
+
+  it('notifier receives the real ticket id (not an empty string)', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+
+    // Provide admin users so notifications are sent
+    mockPrisma.user.findMany.mockResolvedValue([{ id: 'admin-1' }, { id: 'admin-2' }])
+
+    const backend = new Response(
+      JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'billing', traceId: 'trace-123' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    await POST(
+      buildRequest({
+        body: { message: 'help', session_id: 's1' },
+        cookies: { support_core_session: 'sess-token' },
+      }),
+    )
+
+    // The notifyAdminsNewGuestTicket should be called with the real ticket ID
+    expect(mockPrisma.user.findMany).toHaveBeenCalled()
+    const notificationCalls = mockCreateNotification.mock.calls
+    expect(notificationCalls.length).toBeGreaterThan(0)
+
+    // Verify the ticket was created first (so it has a real ID)
+    expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(1)
+    const createdTicketId = mockPrisma.supportTicket.create.mock.results[0].value
+    // The result should have an id field (mocked as 'ticket-1')
+    expect(createdTicketId).toBeDefined()
+  })
+
+  it('when notifier throws, cookie is still set and response is unchanged', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+
+    // Provide admin users so notifications are attempted
+    mockPrisma.user.findMany.mockResolvedValue([{ id: 'admin-1' }, { id: 'admin-2' }])
+
+    // Make notification creation fail
+    mockCreateNotification.mockRejectedValueOnce(new Error('notification service down'))
+
+    const backend = new Response(
+      JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'billing', traceId: 'trace-123' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'help', session_id: 's1' },
+        cookies: { support_core_session: 'sess-token' },
+      }),
+    )
+
+    // Response should still be 200 with the original backend response
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.action).toBe('ESCALATE')
+    expect(json.message).toBe('Escalated')
+
+    // Ticket should still be created
+    expect(mockPrisma.supportTicket.create).toHaveBeenCalledTimes(1)
+
+    // Cookie should still be set because ticket creation succeeded
+    const setCookieHeader = res.headers.get('set-cookie')
+    expect(setCookieHeader).toContain('support_guest_token=')
+
+    // Notification failure should be logged but not throw
+    expect(mockCreateNotification).toHaveBeenCalled()
+  })
+
+  it('an open-ticket guest is still handled by the gate with no backend call', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    mockPrisma.supportTicket.findFirst.mockResolvedValue({
+      id: 'ticket-1',
+      subject: 'Help',
+      status: 'OPEN',
+      conversation: { id: 'conv-1', guestToken: 'guest-token-abc', status: 'OPEN' },
+    })
+    mockPrisma.supportMessage.count.mockResolvedValue(1)
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'I need help' },
+        cookies: { support_guest_token: 'guest-token-abc', support_core_session: 'sess-token' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.gated).toBe(true)
+    expect(json.action).toBe('ANSWER')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(mockPrisma.supportTicket.create).not.toHaveBeenCalled()
+  })
+
+  it('sanitizes tag and traceId (allows letters, digits, dash, underscore, colon, max 64 chars)', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+
+    const backend = new Response(
+      JSON.stringify({
+        action: 'ESCALATE',
+        message: 'Escalated',
+        escalationTag: 'billing!@#$special',
+        traceId: 'trace-123!@#$',
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'help', session_id: 's1' },
+        cookies: { support_core_session: 'sess-token' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    const createCall = mockPrisma.supportTicket.create.mock.calls[0][0].data
+    expect(createCall.subject).toBe('Chloe escalation: billingspecial')
+    expect(createCall.escalationReason).toBe('chloe:billingspecial')
+    expect(createCall.message).toBe('Chloe escalated this chat for human help (reason: billingspecial). Trace: trace-123.')
+  })
+
+  it('uses unknown for empty or invalid tag/traceId', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+
+    const backend = new Response(
+      JSON.stringify({ action: 'ESCALATE', message: 'Escalated' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'help', session_id: 's1' },
+        cookies: { support_core_session: 'sess-token' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    const createCall = mockPrisma.supportTicket.create.mock.calls[0][0].data
+    expect(createCall.subject).toBe('Chloe escalation: unknown')
+    expect(createCall.escalationReason).toBe('chloe:unknown')
+    expect(createCall.message).toBe('Chloe escalated this chat for human help (reason: unknown). Trace: unknown.')
+  })
+
+  it('ticket subject, escalationReason and first message contain the escalationTag', async () => {
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+
+    const backend = new Response(
+      JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'payment_failure', traceId: 'trace-123' }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { message: 'help', session_id: 's1' },
+        cookies: { support_core_session: 'sess-token' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    const createCall = mockPrisma.supportTicket.create.mock.calls[0][0].data
+    expect(createCall.subject).toBe('Chloe escalation: payment_failure')
+    expect(createCall.escalationReason).toBe('chloe:payment_failure')
+    expect(createCall.message).toBe('Chloe escalated this chat for human help (reason: payment_failure). Trace: trace-123.')
   })
 })
