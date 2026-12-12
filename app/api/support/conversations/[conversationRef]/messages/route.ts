@@ -3,7 +3,8 @@ import { getPrisma } from '@/lib/prisma'
 import { sanitizeUserContent } from '@/lib/sanitize'
 import { MAX_VISITOR_MESSAGES } from '@/lib/support-core/guest-message'
 import { verifyToken } from '@/lib/auth-middleware'
-import { rateLimit } from '@/lib/rate-limit'
+import { rateLimit, getClientIP } from '@/lib/rate-limit'
+import { guestRateLimit, isValidGuestTokenFormat } from '@/lib/support-core/guest-rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -48,6 +49,27 @@ async function resolveConversation(request: NextRequest, conversationRef: string
 export async function GET(request: NextRequest, { params }: { params: Promise<{ conversationRef: string }> }) {
   try {
     const { conversationRef } = await params
+    const authUser = await getAuthenticatedUser(request)
+    const guestToken = authUser ? null : request.cookies.get('support_guest_token')?.value || null
+
+    // Guest: a cookie present that is not a valid token format is treated as no
+    // valid session -> 404 before any rate limit or prisma call.
+    if (!authUser && guestToken && !isValidGuestTokenFormat(guestToken)) {
+      return NextResponse.json({ error: 'Conversation not found' }, { status: 404 })
+    }
+
+    // Guest rate limiting for GET /api/support/conversations/[ref]/messages
+    if (!authUser && guestToken) {
+      const ip = getClientIP(request)
+      const rateLimitResult = guestRateLimit(ip, guestToken, 'legacy-messages-get', {
+        guest: { windowMs: 60 * 1000, maxRequests: 60 },
+        ip: { windowMs: 60 * 1000, maxRequests: 300 },
+      })
+      if (rateLimitResult.success !== true) {
+        return rateLimitResult.response
+      }
+    }
+
     const resolved = await resolveConversation(request, conversationRef)
     if (!resolved) {
       return NextResponse.json({ error: 'Conversation not found' }, { status: 404 })
@@ -93,6 +115,28 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   }
 
   try {
+    const authUser = await getAuthenticatedUser(request)
+    if (!authUser) {
+      const guestToken = request.cookies.get('support_guest_token')?.value || null
+
+      // Guest: a cookie present that is not a valid token format -> 404 before any
+      // rate limit or prisma call.
+      if (guestToken && !isValidGuestTokenFormat(guestToken)) {
+        return NextResponse.json({ error: 'Conversation not found' }, { status: 404 })
+      }
+
+      // Guest rate limiting: 10 per minute per guest key (hashed token).
+      if (guestToken) {
+        const ip = getClientIP(request)
+        const guestRateLimitCheck = guestRateLimit(ip, guestToken, 'legacy-messages-post', {
+          guest: { windowMs: 60 * 1000, maxRequests: 10 },
+        })
+        if (!guestRateLimitCheck.success) {
+          return guestRateLimitCheck.response
+        }
+      }
+    }
+
     const resolved = await resolveConversation(request, (await params).conversationRef)
     if (!resolved) {
       return NextResponse.json({ error: 'Conversation not found' }, { status: 404 })

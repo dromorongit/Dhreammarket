@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
-import { rateLimit } from '@/lib/rate-limit'
+import { rateLimit, getClientIP, checkRateLimit } from '@/lib/rate-limit'
 import { sanitizeUserContent } from '@/lib/sanitize'
 import { randomBytes } from 'crypto'
+import { guestRateLimit, isValidGuestTokenFormat } from '@/lib/support-core/guest-rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -55,6 +56,19 @@ export async function GET(request: NextRequest) {
   try {
     const authUser = await getAuthenticatedUser(request)
     const { token: guestToken, isNew } = authUser ? { token: null, isNew: false } : await getGuestToken(request)
+
+    // Guest rate limiting for GET /api/support/conversations
+    if (!authUser && guestToken) {
+      const ip = getClientIP(request)
+      const validToken = isValidGuestTokenFormat(guestToken) ? guestToken : null
+      const rateLimitResult = guestRateLimit(ip, validToken, 'legacy-conversations-get', {
+        guest: { windowMs: 60 * 1000, maxRequests: 60 },
+        ip: { windowMs: 60 * 1000, maxRequests: 300 },
+      })
+      if (rateLimitResult.success !== true) {
+        return rateLimitResult.response
+      }
+    }
 
     const prisma = getPrisma()
     let conversations: any[] = []
@@ -199,6 +213,26 @@ export async function POST(request: NextRequest) {
         setGuestTokenCookie(response, guestToken)
       }
       return response
+    }
+
+    // Guest IP daily cap for new ticket creation (matches handoff behavior)
+    if (!authUser) {
+      const ip = getClientIP(request)
+      if (ip !== 'unknown') {
+        const ipCap = checkRateLimit(`${ip}:handoff:ip-daily`, {
+          windowMs: 24 * 60 * 60 * 1000,
+          maxRequests: 10,
+        })
+        if (!ipCap.success) {
+          const retryAfter = Math.ceil((ipCap.resetTime! - Date.now()) / 1000)
+          const response = NextResponse.json(
+            { error: 'Too many requests. Please try again later.' },
+            { status: 429 }
+          )
+          response.headers.set('Retry-After', String(retryAfter))
+          return response
+        }
+      }
     }
 
     const customerType = authUser ? 'CUSTOMER' : 'GUEST'
