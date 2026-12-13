@@ -2,11 +2,17 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
 import { verifyPassword, generateToken } from '@/lib/auth'
 import { randomBytes } from 'crypto'
+import bcrypt from 'bcryptjs'
 import { rateLimit } from '@/lib/rate-limit'
 import { isVendorOnboarded } from '@/lib/onboarding'
 import { isEmailServiceEnabled } from '@/lib/feature-flags'
 import { parseUserAgent } from '@/lib/device-detector'
 import { LoyaltyEngine } from '@/lib/loyalty/loyalty-engine'
+import { isLoginBlocked, recordLoginFailure, clearLoginFailures } from '@/lib/login-throttle'
+
+// Cached dummy bcrypt hash (cost 12, matching hashPassword) used to verify
+// passwords for unknown emails so the timing profile matches existing accounts.
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync('login-throttle-dummy-password', 12)
 
 export async function POST(request: NextRequest) {
   const rateLimitCheck = rateLimit('login')(request)
@@ -21,14 +27,34 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Email and password are required' }, { status: 400 })
     }
 
+    // Per-email failure throttle runs before any database lookup or password hashing.
+    const blocked = isLoginBlocked(email)
+    if (blocked.blocked) {
+      const response = NextResponse.json(
+        { error: 'Too many login attempts. Please try again later.' },
+        { status: 429 },
+      )
+      response.headers.set('Retry-After', String(blocked.retryAfter))
+      return response
+    }
+
     const user = await getPrisma().user.findUnique({
       where: { email },
       include: { profile: true, store: true },
     })
 
-    if (!user) {
+    // Always run verifyPassword so unknown emails and wrong passwords are
+    // indistinguishable. Unknown emails are verified against a cached dummy hash.
+    const passwordHash = user ? user.password : DUMMY_PASSWORD_HASH
+    const isValidPassword = await verifyPassword(password, passwordHash)
+
+    if (!isValidPassword || !user) {
+      recordLoginFailure(email)
       return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
     }
+
+    // Password correct: clear failures before revealing any account state.
+    clearLoginFailures(email)
 
     // Check account status
     if (user.status !== 'ACTIVE') {
@@ -45,11 +71,6 @@ export async function POST(request: NextRequest) {
         needsVerification: true,
         message: 'Please verify your email before logging in' 
       }, { status: 200 })
-    }
-
-    const isValidPassword = await verifyPassword(password, user.password)
-    if (!isValidPassword) {
-      return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
     }
 
     const sessionId = randomBytes(32).toString('hex')
@@ -75,10 +96,6 @@ export async function POST(request: NextRequest) {
     // Set cookie duration based on rememberMe preference
     // If checked: 30 days, otherwise: 7 days (default session)
     const cookieMaxAge = rememberMe ? 60 * 60 * 24 * 30 : 60 * 60 * 24 * 7
-
-    console.log('Setting token cookie')
-    console.log('NODE_ENV:', process.env.NODE_ENV)
-    console.log('Cookie secure flag:', process.env.NODE_ENV === 'production')
 
     // Auto-claim daily login reward if eligible (guarded by calendar date)
     if (user.role === 'CUSTOMER') {
