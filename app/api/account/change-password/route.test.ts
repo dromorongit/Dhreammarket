@@ -61,12 +61,13 @@ const mockGetPrisma = vi.mocked(getPrisma)
 
 const mockGetPrismaFn = mockGetPrisma as unknown as ReturnType<typeof vi.fn>
 
-function buildRequest(body: unknown, token = 'token_cur') {
+function buildRequest(body: unknown, token = 'token_cur', headers: Record<string, string> = {}) {
   return new NextRequest('http://localhost/api/account/change-password', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       cookie: `token=${token}`,
+      ...headers,
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
@@ -140,5 +141,34 @@ describe('POST /api/account/change-password', () => {
 
     expect(response.status).toBe(401)
     expect(prismaMock.user.findUnique).not.toHaveBeenCalled()
+  })
+
+  it('rejects a foreign origin with 403 and no database or email call', async () => {
+    const response = await POST(
+      buildRequest(
+        { currentPassword: 'cur', newPassword: 'NewPass1!', confirmNewPassword: 'NewPass1!' },
+        'token_cur',
+        { origin: 'https://evil.com' }
+      )
+    )
+    const body = await response.json()
+    expect(response.status).toBe(403)
+    expect(body).toEqual({ error: 'Forbidden' })
+    expect(prismaMock.user.findUnique).not.toHaveBeenCalled()
+    expect(prismaMock.user.update).not.toHaveBeenCalled()
+    expect(prismaMock.session.updateMany).not.toHaveBeenCalled()
+    expect(emailMock.sendPasswordChangedEmail).not.toHaveBeenCalled()
+  })
+
+  it('allows a same-origin request', async () => {
+    const response = await POST(
+      buildRequest(
+        { currentPassword: 'cur', newPassword: 'NewPass1!', confirmNewPassword: 'NewPass1!' },
+        'token_cur',
+        { origin: 'https://www.dhreamarket.com' }
+      )
+    )
+    expect(response.status).toBe(200)
+    expect(prismaMock.user.update).toHaveBeenCalledTimes(1)
   })
 })

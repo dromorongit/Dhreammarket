@@ -34,10 +34,10 @@ import { POST } from '@/app/api/auth/login/route'
 
 const mockGetPrisma = vi.mocked(getPrisma)
 
-function buildRequest(body: unknown) {
+function buildRequest(body: unknown, headers: Record<string, string> = {}) {
   return new NextRequest('http://localhost/api/auth/login', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
 }
@@ -239,5 +239,28 @@ describe('POST /api/auth/login', () => {
     const after = await POST(buildRequest({ email: 'cleared@example.com', password: 'wrong' }))
     expect(after.status).toBe(401)
     expect(isLoginBlocked('cleared@example.com').blocked).toBe(false)
+  })
+
+  it('rejects a foreign origin with 403 and no database or email call', async () => {
+    const response = await POST(
+      buildRequest({ email: 'verified@example.com', password: 'password' }, { origin: 'https://evil.com' })
+    )
+    const body = await response.json()
+    expect(response.status).toBe(403)
+    expect(body).toEqual({ error: 'Forbidden' })
+    expect(prismaMock.user.findUnique).not.toHaveBeenCalled()
+    expect(prismaMock.session.create).not.toHaveBeenCalled()
+    expect(verifyPasswordMock).not.toHaveBeenCalled()
+  })
+
+  it('allows a same-origin request', async () => {
+    const adminUser = { ...verifiedUser, email: 'same-origin@example.com' }
+    prismaMock.user.findUnique.mockResolvedValue(adminUser)
+    const response = await POST(
+      buildRequest({ email: 'same-origin@example.com', password: 'password' }, { origin: 'https://www.dhreamarket.com' })
+    )
+    const body = await response.json()
+    expect(response.status).toBe(200)
+    expect(body.message).toBe('Login successful')
   })
 })

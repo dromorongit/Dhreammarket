@@ -1,10 +1,18 @@
 import { cookies } from 'next/headers'
 import { verifyToken } from '@/lib/auth-middleware'
+import { isCrossSiteRequest } from '@/lib/request-origin'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
 export async function POST(request: Request) {
+  if (isCrossSiteRequest(request)) {
+    return new Response(JSON.stringify({ error: 'Forbidden' }), {
+      status: 403,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+
   try {
     const cookieStore = cookies()
     const token = cookieStore.get('token')?.value

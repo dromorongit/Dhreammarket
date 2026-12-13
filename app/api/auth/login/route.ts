@@ -9,12 +9,17 @@ import { isEmailServiceEnabled } from '@/lib/feature-flags'
 import { parseUserAgent } from '@/lib/device-detector'
 import { LoyaltyEngine } from '@/lib/loyalty/loyalty-engine'
 import { isLoginBlocked, recordLoginFailure, clearLoginFailures } from '@/lib/login-throttle'
+import { isCrossSiteRequest } from '@/lib/request-origin'
 
 // Cached dummy bcrypt hash (cost 12, matching hashPassword) used to verify
 // passwords for unknown emails so the timing profile matches existing accounts.
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync('login-throttle-dummy-password', 12)
 
 export async function POST(request: NextRequest) {
+  if (isCrossSiteRequest(request)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
   const rateLimitCheck = rateLimit('login')(request)
   if (rateLimitCheck.success !== true) {
     return rateLimitCheck.response

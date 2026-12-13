@@ -1,8 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth-middleware'
+import { isCrossSiteRequest } from '@/lib/request-origin'
 
 export async function POST(request: NextRequest) {
+  if (isCrossSiteRequest(request)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
   const response = NextResponse.json({ message: 'Logout successful' })
 
   try {

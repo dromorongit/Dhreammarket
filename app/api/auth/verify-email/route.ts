@@ -11,8 +11,13 @@ import { rateLimit } from '@/lib/rate-limit'
 import { isEmailServiceEnabled } from '@/lib/feature-flags'
 import { randomBytes } from 'crypto'
 import { processReferralSignup } from '@/lib/loyalty/process-referral-signup'
+import { isCrossSiteRequest } from '@/lib/request-origin'
 
 export async function POST(request: NextRequest) {
+  if (isCrossSiteRequest(request)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
   const rateLimitCheck = rateLimit('email-verification')(request)
   if (rateLimitCheck.success !== true) {
     return rateLimitCheck.response

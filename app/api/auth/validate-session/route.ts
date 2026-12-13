@@ -1,6 +1,7 @@
 import { type TokenPayload, verifyTokenEdge } from '@/lib/auth-edge'
 import { cookies } from 'next/headers'
 import { validateSession, getUserStatus, type SessionValidationResult, type UserStatus } from '@/lib/auth-db'
+import { isCrossSiteRequest } from '@/lib/request-origin'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -15,6 +16,13 @@ function buildRedirectUrl(request: Request, path: string): string {
 }
 
 export async function POST(request: Request) {
+  if (isCrossSiteRequest(request)) {
+    return new Response(JSON.stringify({ error: 'Forbidden' }), {
+      status: 403,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+
   try {
     const cookieStore = cookies()
     const token = cookieStore.get('token')?.value

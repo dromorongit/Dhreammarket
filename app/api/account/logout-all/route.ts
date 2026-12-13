@@ -2,10 +2,15 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth-middleware'
 import { createAuditLog } from '@/lib/audit-log'
+import { isCrossSiteRequest } from '@/lib/request-origin'
 
 export const dynamic = 'force-dynamic'
 
 export async function POST(request: NextRequest) {
+  if (isCrossSiteRequest(request)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
   try {
     const token = request.cookies.get('token')?.value
     if (!token) {

@@ -8,10 +8,15 @@ import { rateLimit } from '@/lib/rate-limit'
 import { createAuditLog } from '@/lib/audit-log'
 import { sendPasswordChangedEmail } from '@/lib/email'
 import { isEmailServiceEnabled } from '@/lib/feature-flags'
+import { isCrossSiteRequest } from '@/lib/request-origin'
 
 export const dynamic = 'force-dynamic'
 
 export async function POST(request: NextRequest) {
+  if (isCrossSiteRequest(request)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
   const rateLimitCheck = rateLimit('change-password')(request)
   if (rateLimitCheck.success !== true) {
     return rateLimitCheck.response

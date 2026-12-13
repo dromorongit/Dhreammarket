@@ -47,10 +47,10 @@ const tokenRecord = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 })
 
-function buildRequest(body: unknown) {
+function buildRequest(body: unknown, headers: Record<string, string> = {}) {
   return new NextRequest('http://localhost/api/auth/reset-password', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
 }
@@ -148,5 +148,25 @@ describe('POST /api/auth/reset-password', () => {
     expect(response.status).toBe(200)
     expect(validatePasswordMock).toHaveBeenCalledWith('NewPass1!')
     expect(prismaMock.$transaction).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a foreign origin with 403 and no database call', async () => {
+    const response = await POST(
+      buildRequest({ selector: 'sel_1', token: 'secret_tok', password: 'NewPass1!' }, { origin: 'https://evil.com' })
+    )
+    const body = await response.json()
+    expect(response.status).toBe(403)
+    expect(body).toEqual({ error: 'Forbidden' })
+    expect(prismaMock.authToken.findUnique).not.toHaveBeenCalled()
+    expect(prismaMock.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('allows a same-origin request', async () => {
+    const response = await POST(
+      buildRequest({ selector: 'sel_1', token: 'secret_tok', password: 'NewPass1!' }, { origin: 'https://www.dhreamarket.com' })
+    )
+    const body = await response.json()
+    expect(response.status).toBe(200)
+    expect(body.message).toBe('Password reset successfully')
   })
 })

@@ -29,10 +29,10 @@ import { getPrisma } from '@/lib/prisma'
 import { POST } from '@/app/api/auth/forgot-password/route'
 const mockGetPrisma = vi.mocked(getPrisma)
 
-function buildRequest(body: unknown) {
+function buildRequest(body: unknown, headers: Record<string, string> = {}) {
   return new NextRequest('http://localhost/api/auth/forgot-password', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
 }
@@ -101,4 +101,21 @@ describe('POST /api/auth/forgot-password', () => {
     })
     expect(prismaMock.user.findUnique).toHaveBeenCalledTimes(3)
   })
+
+  it('rejects a foreign origin with 403 and no database or email call', async () => {
+    const response = await POST(buildRequest({ email: 'a@example.com' }, { origin: 'https://evil.com' }))
+    const body = await response.json()
+    expect(response.status).toBe(403)
+    expect(body).toEqual({ error: 'Forbidden' })
+    expect(prismaMock.user.findUnique).not.toHaveBeenCalled()
+    expect(sendPasswordResetEmailMock).not.toHaveBeenCalled()
+  })
+
+  it('allows a same-origin request', async () => {
+    const response = await POST(buildRequest({ email: 'a@example.com' }, { origin: 'https://www.dhreamarket.com' }))
+    const body = await response.json()
+    expect(response.status).toBe(200)
+    expect(body.message).toContain('password reset link')
+  })
 })
+

@@ -58,10 +58,10 @@ import { shouldSendAuthEmail, emailThrottleStore } from '@/lib/email-throttle'
 import { POST } from '@/app/api/auth/register/route'
 const mockGetPrisma = vi.mocked(getPrisma)
 
-function buildRequest(body: unknown) {
+function buildRequest(body: unknown, headers: Record<string, string> = {}) {
   return new NextRequest('http://localhost/api/auth/register', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
 }
@@ -179,5 +179,26 @@ describe('POST /api/auth/register', () => {
     const response = await POST(buildRequest({ ...baseBody, email: 'other@example.com', password: 'NewPass1!' }))
     expect(response.status).toBe(201)
     expect(prismaMock.pendingRegistration.upsert).toHaveBeenCalledTimes(6)
+  })
+
+  it('rejects a foreign origin with 403 and no database or email call', async () => {
+    const response = await POST(
+      buildRequest({ ...baseBody, password: 'NewPass1!' }, { origin: 'https://evil.com' })
+    )
+    const body = await response.json()
+    expect(response.status).toBe(403)
+    expect(body).toEqual({ error: 'Forbidden' })
+    expect(prismaMock.user.findUnique).not.toHaveBeenCalled()
+    expect(prismaMock.$transaction).not.toHaveBeenCalled()
+    expect(sendEmailVerificationEmailMock).not.toHaveBeenCalled()
+  })
+
+  it('allows a same-origin request', async () => {
+    const response = await POST(
+      buildRequest({ ...baseBody, password: 'NewPass1!' }, { origin: 'https://www.dhreamarket.com' })
+    )
+    const body = await response.json()
+    expect(response.status).toBe(201)
+    expect(body.message).toBe('Registration successful')
   })
 })

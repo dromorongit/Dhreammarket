@@ -8,6 +8,13 @@ vi.mock('@/lib/rate-limit', () => ({
   rateLimit: rateLimitMock.rateLimit,
 }))
 
+const hashOTPMock = vi.hoisted(() => vi.fn(() => 'hashed_otp'))
+const generateOTPMock = vi.hoisted(() => vi.fn(() => '123456'))
+vi.mock('@/lib/auth', () => ({
+  hashOTP: hashOTPMock,
+  generateOTP: generateOTPMock,
+}))
+
 const isEmailServiceEnabledMock = vi.hoisted(() => vi.fn(() => true))
 vi.mock('@/lib/feature-flags', () => ({
   isEmailServiceEnabled: isEmailServiceEnabledMock,
@@ -29,13 +36,15 @@ vi.mock('@/lib/prisma', () => ({
 }))
 
 import { getPrisma } from '@/lib/prisma'
+import { hashOTP } from '@/lib/auth'
 import { POST } from '@/app/api/auth/resend-verification/route'
 const mockGetPrisma = vi.mocked(getPrisma)
+const mockHashOTP = vi.mocked(hashOTP)
 
-function buildRequest(body: unknown) {
+function buildRequest(body: unknown, headers: Record<string, string> = {}) {
   return new NextRequest('http://localhost/api/auth/resend-verification', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
 }
@@ -43,6 +52,7 @@ function buildRequest(body: unknown) {
 beforeEach(() => {
   vi.clearAllMocks()
   mockGetPrisma.mockReturnValue(prismaMock as any)
+  mockHashOTP.mockReturnValue('hashed_otp')
   isEmailServiceEnabledMock.mockReturnValue(true)
   prismaMock.pendingRegistration.findUnique.mockResolvedValue({
     id: 'reg_1',
@@ -109,5 +119,21 @@ describe('POST /api/auth/resend-verification', () => {
         'Too many requests for this email address. Please try again later or contact support@dhreamarket.com.',
     })
     expect(prismaMock.pendingRegistration.findUnique).toHaveBeenCalledTimes(5)
+  })
+
+  it('rejects a foreign origin with 403 and no database or email call', async () => {
+    const response = await POST(buildRequest({ email: 'a@example.com' }, { origin: 'https://evil.com' }))
+    const body = await response.json()
+    expect(response.status).toBe(403)
+    expect(body).toEqual({ error: 'Forbidden' })
+    expect(prismaMock.pendingRegistration.findUnique).not.toHaveBeenCalled()
+    expect(sendEmailVerificationEmailMock).not.toHaveBeenCalled()
+  })
+
+  it('allows a same-origin request', async () => {
+    const response = await POST(buildRequest({ email: 'a@example.com' }, { origin: 'https://www.dhreamarket.com' }))
+    const body = await response.json()
+    expect(response.status).toBe(200)
+    expect(body.message).toContain('verification code')
   })
 })

@@ -14,8 +14,13 @@ import { createInfluencerVendorTrial } from '@/lib/influencer/vendor-trial'
 import { getInfluencerPerksConfig } from '@/lib/influencer/perks-config'
 import { randomBytes } from 'crypto'
 import { processReferralSignup } from '@/lib/loyalty/process-referral-signup'
+import { isCrossSiteRequest } from '@/lib/request-origin'
 
 export async function POST(request: NextRequest) {
+  if (isCrossSiteRequest(request)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
   const rateLimitCheck = rateLimit('register')(request)
   if (rateLimitCheck.success !== true) {
     return rateLimitCheck.response

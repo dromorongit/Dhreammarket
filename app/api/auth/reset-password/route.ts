@@ -4,8 +4,13 @@ import { revokeUserSessions } from '@/lib/session-revoke'
 import { verifyResetToken, hashPassword } from '@/lib/auth'
 import { rateLimit } from '@/lib/rate-limit'
 import { validatePassword } from '@/lib/password-validation'
+import { isCrossSiteRequest } from '@/lib/request-origin'
 
 export async function POST(request: NextRequest) {
+  if (isCrossSiteRequest(request)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
   const rateLimitCheck = rateLimit('reset-password')(request)
   if (rateLimitCheck.success !== true) {
     return rateLimitCheck.response
