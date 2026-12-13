@@ -15,11 +15,15 @@ vi.mock('@/lib/password-validation', () => ({
 
 const hashPasswordMock = vi.hoisted(() => vi.fn(() => 'hashed_pw'))
 const generateTokenMock = vi.hoisted(() => vi.fn(() => 'token_123'))
+const generateOTPMock = vi.hoisted(() => vi.fn(() => 'otp_123'))
+const hashOTPMock = vi.hoisted(() => vi.fn(() => 'hashed_otp'))
 const creditInfluencerSignupBonusMock = vi.hoisted(() => vi.fn(() => Promise.resolve()))
 const processReferralSignupMock = vi.hoisted(() => vi.fn(() => Promise.resolve()))
 vi.mock('@/lib/auth', () => ({
   hashPassword: hashPasswordMock,
   generateToken: generateTokenMock,
+  generateOTP: generateOTPMock,
+  hashOTP: hashOTPMock,
 }))
 vi.mock('@/lib/influencer/signup-bonus', () => ({
   creditInfluencerSignupBonus: creditInfluencerSignupBonusMock,
@@ -28,8 +32,13 @@ vi.mock('@/lib/loyalty/process-referral-signup', () => ({
   processReferralSignup: processReferralSignupMock,
 }))
 
+const sendEmailVerificationEmailMock = vi.hoisted(() => vi.fn(() => Promise.resolve({ success: true })))
+vi.mock('@/lib/email', () => ({
+  sendEmailVerificationEmail: sendEmailVerificationEmailMock,
+}))
+
 const prismaMock = vi.hoisted(() => ({
-  pendingRegistration: { deleteMany: vi.fn() },
+  pendingRegistration: { deleteMany: vi.fn(), upsert: vi.fn() },
   user: { findUnique: vi.fn(), create: vi.fn() },
   profile: { create: vi.fn() },
   session: { create: vi.fn() },
@@ -45,6 +54,7 @@ vi.mock('@/lib/feature-flags', () => ({
 }))
 
 import { getPrisma } from '@/lib/prisma'
+import { shouldSendAuthEmail, emailThrottleStore } from '@/lib/email-throttle'
 import { POST } from '@/app/api/auth/register/route'
 const mockGetPrisma = vi.mocked(getPrisma)
 
@@ -68,15 +78,20 @@ beforeEach(() => {
   mockGetPrisma.mockReturnValue(prismaMock as any)
   validatePasswordMock.mockReturnValue(null)
   hashPasswordMock.mockResolvedValue('hashed_pw')
+  generateOTPMock.mockReturnValue('otp_123')
+  hashOTPMock.mockResolvedValue('hashed_otp')
   isEmailServiceEnabledMock.mockReturnValue(false)
   prismaMock.user.findUnique.mockResolvedValue(null)
+  prismaMock.pendingRegistration.upsert.mockResolvedValue({ id: 'reg_1', email: 'newuser@example.com' })
   prismaMock.$transaction.mockImplementation(async (fn: any) => fn(prismaMock))
   prismaMock.user.create.mockResolvedValue({ id: 'user_1', email: 'newuser@example.com', role: 'CUSTOMER' })
   prismaMock.profile.create.mockResolvedValue({})
   prismaMock.session.create.mockResolvedValue({})
+  sendEmailVerificationEmailMock.mockResolvedValue({ success: true })
   creditInfluencerSignupBonusMock.mockResolvedValue(undefined)
   processReferralSignupMock.mockResolvedValue(undefined)
   generateTokenMock.mockReturnValue('token_123')
+  emailThrottleStore.clear()
 })
 
 describe('POST /api/auth/register', () => {
@@ -113,5 +128,56 @@ describe('POST /api/auth/register', () => {
     expect(validatePasswordMock).toHaveBeenCalledWith('NewPass1!')
     expect(hashPasswordMock).toHaveBeenCalledWith('NewPass1!')
     expect(prismaMock.$transaction).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends verification email and returns 201 when not throttled', async () => {
+    isEmailServiceEnabledMock.mockReturnValue(true)
+
+    const response = await POST(buildRequest({ ...baseBody, password: 'NewPass1!' }))
+    const body = await response.json()
+
+    expect(response.status).toBe(201)
+    expect(body).toEqual({
+      message: 'Registration successful. Please verify your email.',
+      needsVerification: true,
+      email: 'newuser@example.com',
+    })
+    expect(prismaMock.pendingRegistration.upsert).toHaveBeenCalledTimes(1)
+    expect(sendEmailVerificationEmailMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns 429 with Retry-After on 6th request with no email and no database write', async () => {
+    isEmailServiceEnabledMock.mockReturnValue(true)
+    const email = 'newuser@example.com'
+
+    for (let i = 0; i < 5; i++) {
+      const r = await POST(buildRequest({ ...baseBody, password: 'NewPass1!' }))
+      expect(r.status).toBe(201)
+    }
+
+    const throttled = await POST(buildRequest({ ...baseBody, password: 'NewPass1!' }))
+    const body = await throttled.json()
+
+    expect(throttled.status).toBe(429)
+    expect(throttled.headers.get('retry-after')).not.toBeNull()
+    expect(Number(throttled.headers.get('retry-after'))).toBeGreaterThan(0)
+    expect(body).toEqual({
+      error:
+        'Too many requests for this email address. Please try again later or contact support@dhreamarket.com.',
+    })
+    expect(prismaMock.pendingRegistration.upsert).toHaveBeenCalledTimes(5)
+    expect(sendEmailVerificationEmailMock).toHaveBeenCalledTimes(5)
+  })
+
+  it('leaves a different address unaffected for the verify purpose', async () => {
+    isEmailServiceEnabledMock.mockReturnValue(true)
+    const email = 'newuser@example.com'
+
+    for (let i = 0; i < 5; i++) await POST(buildRequest({ ...baseBody, password: 'NewPass1!' }))
+    expect(shouldSendAuthEmail('verify', email).allowed).toBe(false)
+
+    const response = await POST(buildRequest({ ...baseBody, email: 'other@example.com', password: 'NewPass1!' }))
+    expect(response.status).toBe(201)
+    expect(prismaMock.pendingRegistration.upsert).toHaveBeenCalledTimes(6)
   })
 })

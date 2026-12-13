@@ -6,6 +6,7 @@ import { isVendorOnboarded } from '@/lib/onboarding'
 import { sendEmailVerificationEmail } from '@/lib/email'
 import { rateLimit } from '@/lib/rate-limit'
 import { isEmailServiceEnabled } from '@/lib/feature-flags'
+import { shouldSendAuthEmail } from '@/lib/email-throttle'
 
 export async function POST(request: NextRequest) {
   const rateLimitCheck = rateLimit('email-verification')(request)
@@ -27,6 +28,17 @@ export async function POST(request: NextRequest) {
     }
 
     const normalizedEmail = email.trim().toLowerCase()
+
+    const throttleResult = shouldSendAuthEmail('verify', normalizedEmail)
+    if (!throttleResult.allowed) {
+      return NextResponse.json(
+        {
+          error:
+            'Too many requests for this email address. Please try again later or contact support@dhreamarket.com.',
+        },
+        { status: 429, headers: { 'Retry-After': String(throttleResult.retryAfterSeconds) } }
+      )
+    }
 
     const pendingReg = await getPrisma().pendingRegistration.findUnique({
       where: { email: normalizedEmail },

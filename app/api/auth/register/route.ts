@@ -6,6 +6,7 @@ import { validatePassword } from '@/lib/password-validation'
 import { rateLimit } from '@/lib/rate-limit'
 import { sendEmailVerificationEmail } from '@/lib/email'
 import { isEmailServiceEnabled } from '@/lib/feature-flags'
+import { shouldSendAuthEmail } from '@/lib/email-throttle'
 import { isVendorOnboarded } from '@/lib/onboarding'
 import { ensureFreeSubscription } from '@/lib/subscription/subscription-service'
 import { creditInfluencerSignupBonus } from '@/lib/influencer/signup-bonus'
@@ -84,6 +85,17 @@ export async function POST(request: NextRequest) {
     const registrationIpAddress = request.headers.get('x-forwarded-for')?.split(',')[0] || request.headers.get('x-real-ip') || null
 
     if (emailServiceEnabled) {
+      const throttleResult = shouldSendAuthEmail('verify', normalizedEmail)
+      if (!throttleResult.allowed) {
+        return NextResponse.json(
+          {
+            error:
+              'Too many requests for this email address. Please try again later or contact support@dhreamarket.com.',
+          },
+          { status: 429, headers: { 'Retry-After': String(throttleResult.retryAfterSeconds) } }
+        )
+      }
+
       const otp = generateOTP()
       const hashedOTP = hashOTP(otp)
       const otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000)

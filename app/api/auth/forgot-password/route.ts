@@ -4,6 +4,7 @@ import { generateSelector, generateResetSecret, hashResetToken } from '@/lib/aut
 import { sendPasswordResetEmail } from '@/lib/email'
 import { rateLimit } from '@/lib/rate-limit'
 import { isEmailServiceEnabled } from '@/lib/feature-flags'
+import { shouldSendAuthEmail } from '@/lib/email-throttle'
 
 export async function POST(request: NextRequest) {
   // Rate limiting - security hardening
@@ -25,6 +26,17 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ 
         message: 'Password reset is temporarily unavailable because our email services are currently under maintenance. Please contact support if you need immediate assistance.'
       }, { status: 200 })
+    }
+
+    const throttleResult = shouldSendAuthEmail('reset', normalizedEmail)
+    if (!throttleResult.allowed) {
+      return NextResponse.json(
+        {
+          error:
+            'Too many requests for this email address. Please try again later or contact support@dhreamarket.com.',
+        },
+        { status: 429, headers: { 'Retry-After': String(throttleResult.retryAfterSeconds) } }
+      )
     }
 
     // Find user by email (do not reveal if email exists or not)
