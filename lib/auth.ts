@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import { cookies } from 'next/headers'
-import { randomBytes } from 'crypto'
+import { randomBytes, randomInt } from 'crypto'
 import { getPrisma } from './prisma'
 
 const JWT_SECRET = process.env.JWT_SECRET
@@ -107,7 +107,7 @@ export function verifyResetToken(token: string, hashedToken: string): boolean {
 
 // Generate a 6-digit numeric OTP
 export function generateOTP(): string {
-  return Math.floor(100000 + Math.random() * 900000).toString()
+  return randomInt(100000, 1000000).toString()
 }
 
 // Hash an OTP for secure storage

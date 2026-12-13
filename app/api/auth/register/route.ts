@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
 import { hashPassword, generateOTP, hashOTP, generateToken } from '@/lib/auth'
 import { normalizeGhanaPhoneNumber } from '@/lib/phone'
+import { validatePassword } from '@/lib/password-validation'
 import { rateLimit } from '@/lib/rate-limit'
 import { sendEmailVerificationEmail } from '@/lib/email'
 import { isEmailServiceEnabled } from '@/lib/feature-flags'
@@ -35,8 +36,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid email format' }, { status: 400 })
     }
 
-    if (password.length < 6) {
-      return NextResponse.json({ error: 'Password must be at least 6 characters long' }, { status: 400 })
+    const passwordValidationError = validatePassword(password)
+    if (passwordValidationError) {
+      return NextResponse.json({ error: passwordValidationError }, { status: 400 })
     }
 
     if (!['CUSTOMER', 'VENDOR'].includes(role)) {

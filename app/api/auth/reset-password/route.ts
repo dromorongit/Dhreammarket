@@ -3,6 +3,7 @@ import { getPrisma } from '@/lib/prisma'
 import { revokeUserSessions } from '@/lib/session-revoke'
 import { verifyResetToken, hashPassword } from '@/lib/auth'
 import { rateLimit } from '@/lib/rate-limit'
+import { validatePassword } from '@/lib/password-validation'
 
 export async function POST(request: NextRequest) {
   const rateLimitCheck = rateLimit('reset-password')(request)
@@ -17,42 +18,16 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Selector, token, and password are required' }, { status: 400 })
     }
 
-    if (password.length < 6) {
-      return NextResponse.json({ error: 'Password must be at least 6 characters long' }, { status: 400 })
+    const passwordValidationError = validatePassword(password)
+    if (passwordValidationError) {
+      return NextResponse.json({ error: passwordValidationError }, { status: 400 })
     }
 
     // O(1) indexed lookup using selector
-    // Support legacy tokens by checking if selector looks like an old-format token (64 hex chars)
-    let authTokenRecord
-    const isLegacyFormat = selector.length === 64 && /^[a-f0-9]+$/i.test(selector)
-
-    if (isLegacyFormat) {
-      // Legacy token: lookup by tokenHash (bcrypt comparison)
-      // This only scans tokens with NULL selectors (legacy tokens - limited set)
-      // Migration will remove this code path after legacy tokens expire
-      const legacyTokens = await getPrisma().authToken.findMany({
-        where: {
-          tokenType: 'PASSWORD_RESET',
-          selector: { equals: null },
-          usedAt: null,
-          expiresAt: { gt: new Date() },
-        },
-        include: { user: true },
-      })
-
-      for (const t of legacyTokens) {
-        if (verifyResetToken(selector, t.tokenHash)) {
-          authTokenRecord = t
-          break
-        }
-      }
-    } else {
-      // New format: O(1) lookup by selector
-      authTokenRecord = await getPrisma().authToken.findUnique({
-        where: { selector },
-        include: { user: true },
-      })
-    }
+    let authTokenRecord = await getPrisma().authToken.findUnique({
+      where: { selector },
+      include: { user: true },
+    })
 
     if (!authTokenRecord || !authTokenRecord.user) {
       return NextResponse.json({ error: 'Invalid or expired reset token' }, { status: 400 })
@@ -74,10 +49,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Verify the secret token against stored hash
-    // For legacy tokens, the selector IS the token (single token format)
-    // For new tokens, we verify the separate secret token
-    const actualToken = isLegacyFormat ? selector : token
-    if (!verifyResetToken(actualToken, authTokenRecord.tokenHash)) {
+    if (!verifyResetToken(token, authTokenRecord.tokenHash)) {
       return NextResponse.json({ error: 'Invalid reset token' }, { status: 400 })
     }
 

@@ -3,9 +3,13 @@ import { NextRequest } from 'next/server'
 
 const verifyResetTokenMock = vi.hoisted(() => vi.fn(() => true))
 const hashPasswordMock = vi.hoisted(() => vi.fn())
+const validatePasswordMock = vi.hoisted(() => vi.fn(() => null))
 vi.mock('@/lib/auth', () => ({
   verifyResetToken: verifyResetTokenMock,
   hashPassword: hashPasswordMock,
+}))
+vi.mock('@/lib/password-validation', () => ({
+  validatePassword: validatePasswordMock,
 }))
 
 const prismaMock = vi.hoisted(() => ({
@@ -61,6 +65,7 @@ beforeEach(() => {
   prismaMock.session.updateMany.mockResolvedValue({ count: 2 })
   hashPasswordMock.mockResolvedValue('hashed_new')
   verifyResetTokenMock.mockReturnValue(true)
+  validatePasswordMock.mockReturnValue(null)
 })
 
 describe('POST /api/auth/reset-password', () => {
@@ -106,5 +111,42 @@ describe('POST /api/auth/reset-password', () => {
 
     expect(response.status).toBe(500)
     expect(prismaMock.session.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('rejects a 6-character password with the shared validator message', async () => {
+    validatePasswordMock.mockReturnValue('Password must be at least 8 characters long')
+
+    const response = await POST(buildRequest({ selector: 'sel_1', token: 'secret_tok', password: 'abc123' }))
+    const body = await response.json()
+
+    expect(response.status).toBe(400)
+    expect(body).toEqual({ error: 'Password must be at least 8 characters long' })
+    expect(validatePasswordMock).toHaveBeenCalledWith('abc123')
+    expect(prismaMock.authToken.findUnique).not.toHaveBeenCalled()
+  })
+
+  it('a legacy-format 64-hex selector returns invalid-token 400 and never calls verifyResetToken', async () => {
+    const legacySelector = 'a'.repeat(64)
+    prismaMock.authToken.findUnique.mockResolvedValue(null)
+
+    const response = await POST(buildRequest({ selector: legacySelector, token: 'secret_tok', password: 'NewPass1!' }))
+    const body = await response.json()
+
+    expect(response.status).toBe(400)
+    expect(body.error).toBe('Invalid or expired reset token')
+    expect(verifyResetTokenMock).not.toHaveBeenCalled()
+    expect(prismaMock.user.update).not.toHaveBeenCalled()
+    expect(prismaMock.session.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('accepts a password meeting the change-password rule', async () => {
+    validatePasswordMock.mockReturnValue(null)
+
+    const response = await POST(buildRequest({ selector: 'sel_1', token: 'secret_tok', password: 'NewPass1!' }))
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(validatePasswordMock).toHaveBeenCalledWith('NewPass1!')
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1)
   })
 })
