@@ -50,6 +50,13 @@ readonly-check*.js
 /.tmp
 .tmp/
 
+# one-off diff / log / scratch artifacts
+*.diff
+*.log
+/tmp
+/scripts/recovery/
+/scripts/restore/
+
 # session cookie files (security risk if committed)
 cookies.txt
 prod_cookies*.txt
