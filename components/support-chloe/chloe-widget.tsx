@@ -155,10 +155,13 @@ export function ChatView({
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
           </svg>
         </button>
+      </div>
+
+      <div className="bg-slate-50 border-b border-slate-200">
         <button
           onClick={onHandoff}
-          className="text-xs font-semibold text-white/90 underline underline-offset-4 hover:text-gold transition-colors"
           aria-label="Talk to human support"
+          className="w-full text-left text-xs font-semibold text-blue-700 underline underline-offset-4 hover:text-blue-900 transition-colors min-h-[44px] flex items-center gap-2 px-3 py-2"
         >
           Talk to human support
         </button>
@@ -244,8 +247,8 @@ export function ChatView({
         {error && <p className="text-xs text-rose-600">{error}</p>}
       </div>
 
-      <div className="p-3 border-t border-slate-200 flex gap-2">
-        <p className="text-[10px] text-slate-500 flex-1 leading-relaxed">{PRIVACY_NOTICE}</p>
+      <div className="p-3 border-t border-slate-200">
+        <p className="text-[10px] text-slate-500 w-full mb-2 leading-relaxed">{PRIVACY_NOTICE}</p>
         <form onSubmit={onSend} className="flex gap-2 flex-1 min-w-0">
           <input
             autoFocus
@@ -254,7 +257,7 @@ export function ChatView({
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={onKeyDown}
             disabled={sending}
-            placeholder="Type a message..."
+            placeholder="Type a message"
             className="flex-1 min-w-0 rounded-2xl border border-slate-200 bg-white/80 px-4 py-3 text-base md:text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-royal-blue/50 disabled:bg-slate-50 disabled:cursor-not-allowed"
           />
           <Button type="submit" size="sm" disabled={!input.trim() || sending} className="px-4">

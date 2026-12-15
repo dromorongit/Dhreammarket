@@ -202,9 +202,13 @@ describe('chloe-widget render', () => {
     expect(CSS_SOURCE).toContain('--chloe-z: 60')
   })
 
-  it('renders the panel nearly full-screen on phones', () => {
-    expect(CSS_SOURCE).toContain('height: calc(100vh - 24px)')
-    expect(CSS_SOURCE).toContain('width: calc(100vw - 24px)')
+  it('renders the panel as a phone bottom sheet below sm', () => {
+    expect(CSS_SOURCE).toContain('min(72dvh, 640px)')
+    expect(CSS_SOURCE).toContain('max-height: 72dvh')
+    expect(CSS_SOURCE).toContain('safe-area-inset-bottom')
+    expect(CSS_SOURCE).toContain('left: 8px')
+    expect(CSS_SOURCE).toContain('right: 8px')
+    expect(CSS_SOURCE).toContain('top: auto')
   })
 
   it('renders the chat header with Chloe image, automated assistant label and close control', () => {
@@ -450,5 +454,34 @@ describe('chloe-widget offline banner', () => {
 
   it('does not render the banner for the closed view', () => {
     expect(SOURCE).toContain('shouldShowOfflineBanner(now, view)')
+  })
+})
+
+describe('chloe-widget mobile bottom sheet', () => {
+  it('uses dvh and safe-area-inset-bottom for the phone panel', () => {
+    expect(CSS_SOURCE).toContain('dvh')
+    expect(CSS_SOURCE).toContain('safe-area-inset-bottom')
+  })
+
+  it('makes the message area the only scrolling region', () => {
+    expect(SOURCE).toContain('min-h-0')
+    expect(SOURCE).toContain('overflow-y-auto')
+  })
+
+  it('sets the input font to at least 16px on phones', () => {
+    expect(SOURCE).toContain('text-base')
+  })
+
+  it('moves Talk to human support out of the header into a slim 44px tap-target row', () => {
+    const closeIdx = SOURCE.indexOf('data-testid="chloe-close"')
+    const rowIdx = SOURCE.indexOf('min-h-[44px]')
+    expect(closeIdx).toBeGreaterThan(0)
+    expect(rowIdx).toBeGreaterThan(closeIdx)
+    expect(SOURCE).toContain('aria-label="Talk to human support"')
+  })
+
+  it('uses the exact Type a message placeholder', () => {
+    expect(SOURCE).toContain('placeholder="Type a message"')
+    expect(SOURCE).not.toContain('placeholder="Type a message..."')
   })
 })
