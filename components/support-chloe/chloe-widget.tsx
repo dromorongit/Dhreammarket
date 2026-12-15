@@ -15,7 +15,9 @@ import {
   type ThreadMessage,
   type TypingStatus,
 } from '@/components/support-chloe/chloe-api'
-import { handleKeyDown, shouldOpenThreadOnLoad, shouldOpenThreadOnOpen } from '@/components/support-chloe/chloe-decisions'
+import { handleKeyDown, shouldOpenThreadOnLoad, shouldOpenThreadOnOpen, shouldShowOfflineBanner } from '@/components/support-chloe/chloe-decisions'
+import { SUPPORT_CONTACTS } from '@/lib/support-core/contacts'
+import { OfflineBanner } from './offline-banner'
 import styles from './chloe-widget.module.css'
 
 const CHLOE_HEAD_96 = '/support/chloe/chloe-head-96.png'
@@ -30,10 +32,10 @@ const PRIVACY_NOTICE = `Heads up: Chloe is automated. Please don't type password
 
 const HOURS_TEXT = 'Mon-Fri 9-6 GMT'
 
-const DEFAULT_CONTACTS = {
-  email: 'support@dhreamarket.com',
-  phones: ['+233 59 652 2239', '+233 27 935 4362'],
-  whatsapp: '+44 7869 840464',
+const DEFAULT_CONTACTS: ChloeContacts = {
+  email: SUPPORT_CONTACTS.email,
+  phones: [...SUPPORT_CONTACTS.phones],
+  whatsapp: SUPPORT_CONTACTS.whatsapp,
 }
 
 const RETURN_NOTICE = `Replies from our support team appear here when you return on this device and browser.`
@@ -565,6 +567,7 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
   const [sendingReply, setSendingReply] = useState(false)
   const [replyError, setReplyError] = useState('')
   const [typingStatus, setTypingStatus] = useState<TypingStatus>({ typing: false })
+  const [now, setNow] = useState<Date | null>(null)
 
   const threadStatusRef = useRef<string | null>(null)
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -573,6 +576,18 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
   const viewRef = useRef<View>('closed')
   viewRef.current = view
   const prevViewRef = useRef<View>('closed')
+
+  // Set now after mount so the banner is hidden on first render (no hydration
+  // mismatch), then refresh it every 60 seconds while the widget is open.
+  useEffect(() => {
+    setNow(new Date())
+  }, [])
+
+  useEffect(() => {
+    if (view === 'closed' || now === null) return
+    const timer = setInterval(() => setNow(new Date()), 60 * 1000)
+    return () => clearInterval(timer)
+  }, [view, now])
 
   useLayoutEffect(() => {
     if (
@@ -591,6 +606,7 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
   }, [view])
 
   const contacts = handoffResult?.contacts ?? DEFAULT_CONTACTS
+  const showBanner = now !== null && shouldShowOfflineBanner(now, view)
 
   useEffect(() => {
     if (!enabled) return
@@ -908,6 +924,7 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
 
   return (
     <div data-testid="chloe-panel" className={styles.panel}>
+      {showBanner && <OfflineBanner />}
       {view === 'welcome' && (
         <WelcomeView connecting={!sessionReady && !sessionFailed} onStart={() => setView('chat')} />
       )}

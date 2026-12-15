@@ -78,10 +78,14 @@ describe('chloe-widget source', () => {
     expect(SOURCE).toContain('mailto:')
     expect(SOURCE).toContain('tel:')
     expect(SOURCE).toContain('https://wa.me/')
-    expect(SOURCE).toContain('support@dhreamarket.com')
-    expect(SOURCE).toContain('+233 59 652 2239')
-    expect(SOURCE).toContain('+233 27 935 4362')
-    expect(SOURCE).toContain('+44 7869 840464')
+    // Contacts are now sourced from the shared SUPPORT_CONTACTS import (see
+    // lib/support-core/contacts.ts, covered by contacts.test.ts).
+    expect(SOURCE).toContain('import { SUPPORT_CONTACTS } from')
+    expect(SOURCE).toContain('SUPPORT_CONTACTS.email')
+    expect(SOURCE).toContain('[...SUPPORT_CONTACTS.phones]')
+    expect(SOURCE).toContain('contacts.email')
+    expect(SOURCE).toContain('contacts.phones')
+    expect(SOURCE).toContain('contacts.whatsapp')
     expect(SOURCE).toContain('Hours: {HOURS_TEXT}')
   })
 
@@ -420,5 +424,31 @@ describe('chloe-widget open transition to thread', () => {
     const onVisibilityEnd = SOURCE.indexOf('document.addEventListener(\'visibilitychange\', onVisibilityChange)', onVisibilityStart)
     const onVisibilityBody = SOURCE.slice(onVisibilityStart, onVisibilityEnd)
     expect(onVisibilityBody).not.toContain('setView')
+  })
+})
+
+describe('chloe-widget offline banner', () => {
+  it('imports shouldShowOfflineBanner and OfflineBanner', () => {
+    expect(SOURCE).toContain('shouldShowOfflineBanner')
+    expect(SOURCE).toContain('OfflineBanner')
+  })
+
+  it('keeps now in state set after mount, initially null', () => {
+    expect(SOURCE).toContain("const [now, setNow] = useState<Date | null>(null)")
+    expect(SOURCE).toContain('setNow(new Date())')
+  })
+
+  it('refreshes now every 60 seconds while the widget is open', () => {
+    expect(SOURCE).toContain('setInterval(() => setNow(new Date()), 60 * 1000)')
+    expect(SOURCE).toContain("if (view === 'closed' || now === null) return")
+  })
+
+  it('renders the banner at the top of the panel for all four open views', () => {
+    expect(SOURCE).toContain('const showBanner = now !== null && shouldShowOfflineBanner(now, view)')
+    expect(SOURCE).toContain('{showBanner && <OfflineBanner />}')
+  })
+
+  it('does not render the banner for the closed view', () => {
+    expect(SOURCE).toContain('shouldShowOfflineBanner(now, view)')
   })
 })

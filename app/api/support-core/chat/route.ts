@@ -17,6 +17,8 @@ import {
   SUPPORT_CORE_PATHS,
   safeError,
 } from '@/lib/support-core/proxy'
+import { SUPPORT_CONTACTS } from '@/lib/support-core/contacts'
+import { isWithinSupportHours, SUPPORT_HOURS_TEXT } from '@/lib/support-core/support-hours'
 import { findOpenGuestTicket, appendGuestMessage, EmptyMessageError, TicketClosedError } from '@/lib/support-core/guest-message'
 import { createGuestTicket, notifyAdminsNewGuestTicket } from '@/lib/support-core/guest-ticket-create'
 
@@ -24,7 +26,12 @@ export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
 const FIRST_FOLLOWUP_TEXT = "I've added this to your request for our team."
-const ALREADY_WITH_TEAM_TEXT = 'This is already with our team. You can reach us at support@dhreamarket.com or on WhatsApp +44 7869 840464, Mon–Fri 9–6 GMT.'
+const ALREADY_WITH_TEAM_TEXT = `This is already with our team. You can reach us at ${SUPPORT_CONTACTS.email} or on WhatsApp ${SUPPORT_CONTACTS.whatsapp}, Mon–Fri 9–6 GMT.`
+
+// Appended to the first follow-up acknowledgement when the request arrives
+// outside support hours. The second acknowledgement and any cap text stay
+// unchanged; inside support hours nothing is appended.
+const OFFLINE_SUFFIX = ` Our team is offline right now (${SUPPORT_HOURS_TEXT}). You can also reach us at ${SUPPORT_CONTACTS.email} or on WhatsApp ${SUPPORT_CONTACTS.whatsapp}.`
 
 // Max new tickets per client IP per 24 hours (same as handoff).
 const MAX_HANDOFFS_PER_IP_PER_DAY = 10
@@ -114,7 +121,9 @@ export async function POST(request: NextRequest) {
         } else {
           let replyText: string
           if (result.priorVisitorMessageCount <= 1) {
-            replyText = FIRST_FOLLOWUP_TEXT
+            replyText = isWithinSupportHours(new Date())
+              ? FIRST_FOLLOWUP_TEXT
+              : FIRST_FOLLOWUP_TEXT + OFFLINE_SUFFIX
           } else {
             replyText = ALREADY_WITH_TEAM_TEXT
           }

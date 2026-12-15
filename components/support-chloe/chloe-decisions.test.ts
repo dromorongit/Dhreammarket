@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { shouldShowChloe, handleKeyDown, shouldOpenThreadOnLoad, shouldOpenThreadOnOpen } from './chloe-decisions'
+import { shouldShowChloe, handleKeyDown, shouldOpenThreadOnLoad, shouldOpenThreadOnOpen, shouldShowOfflineBanner } from './chloe-decisions'
 
 describe('shouldShowChloe', () => {
   it('flag off keeps the old widget', () => {
@@ -98,5 +98,30 @@ describe('shouldOpenThreadOnOpen', () => {
 
   it('does not open the thread on chat to contacts', () => {
     expect(shouldOpenThreadOnOpen({ prevView: 'chat', view: 'contacts', threadStatus: 'OPEN' })).toBe(false)
+  })
+})
+
+describe('shouldShowOfflineBanner', () => {
+  const mondayNoon = new Date('2026-12-14T12:00:00Z')
+  const mondayEight = new Date('2026-12-14T08:00:00Z')
+  const saturdayNoon = new Date('2026-12-19T12:00:00Z')
+
+  it('is false inside hours for every view', () => {
+    for (const view of ['welcome', 'chat', 'thread', 'contacts'] as const) {
+      expect(shouldShowOfflineBanner(mondayNoon, view)).toBe(false)
+    }
+  })
+
+  it('is true outside hours for welcome, chat, thread and contacts', () => {
+    for (const view of ['welcome', 'chat', 'thread', 'contacts'] as const) {
+      expect(shouldShowOfflineBanner(mondayEight, view)).toBe(true)
+      expect(shouldShowOfflineBanner(saturdayNoon, view)).toBe(true)
+    }
+  })
+
+  it('is false for closed whether inside or outside hours', () => {
+    expect(shouldShowOfflineBanner(mondayNoon, 'closed')).toBe(false)
+    expect(shouldShowOfflineBanner(mondayEight, 'closed')).toBe(false)
+    expect(shouldShowOfflineBanner(saturdayNoon, 'closed')).toBe(false)
   })
 })

@@ -1,5 +1,12 @@
+import { isWithinSupportHours } from '@/lib/support-core/support-hours'
+
 export function shouldShowChloe(supportCoreEnabled: boolean, hasSession: boolean): boolean {
   return supportCoreEnabled === true && !hasSession
+}
+
+export function shouldShowOfflineBanner(now: Date, view: 'closed' | 'welcome' | 'chat' | 'thread' | 'contacts'): boolean {
+  if (view === 'closed') return false
+  return !isWithinSupportHours(now)
 }
 
 export function handleKeyDown(e: { key: string; shiftKey: boolean; preventDefault: () => void }, onSend: () => void): void {

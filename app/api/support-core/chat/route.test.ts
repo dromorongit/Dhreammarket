@@ -217,6 +217,9 @@ describe('app/api/support-core/chat', () => {
   it('ticket with 1 visitor message gets the first follow-up text', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
+    // Set an in-hours time so the offline-hours gate does not append a suffix.
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-15T12:00:00Z'))
 
     mockPrisma.supportTicket.findFirst.mockResolvedValue({
       id: 'ticket-1',
@@ -254,6 +257,7 @@ describe('app/api/support-core/chat', () => {
     }))
 
     expect(fetchMock).not.toHaveBeenCalled()
+    vi.useRealTimers()
   })
 
   it('ticket with 2 visitor messages gets the already-with-team text', async () => {
@@ -286,6 +290,9 @@ describe('app/api/support-core/chat', () => {
       conversation: { id: 'conv-1', guestToken: 'guest-token-abc', status: 'IN_PROGRESS' },
     })
     mockPrisma.supportMessage.count.mockResolvedValue(1)
+    // Set an in-hours time so the offline-hours gate does not append a suffix.
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-15T12:00:00Z'))
 
     const res = await POST(
       buildRequest({
@@ -298,6 +305,7 @@ describe('app/api/support-core/chat', () => {
     const json = await res.json()
     expect(json.gated).toBe(true)
     expect(json.message).toBe("I've added this to your request for our team.")
+    vi.useRealTimers()
   })
 
   it('cap of 100 visitor messages: no append, returns already-with-team text', async () => {
@@ -321,6 +329,78 @@ describe('app/api/support-core/chat', () => {
     expect(json.gated).toBe(true)
     expect(json.message).toBe('This is already with our team. You can reach us at support@dhreamarket.com or on WhatsApp +44 7869 840464, Mon–Fri 9–6 GMT.')
     expect(mockAppendGuestMessage).toHaveBeenCalled()
+  })
+
+  describe('offline hours gate', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    function openTicket() {
+      mockPrisma.supportTicket.findFirst.mockResolvedValue({
+        id: 'ticket-1',
+        subject: 'Help',
+        status: 'OPEN',
+        conversation: { id: 'conv-1', guestToken: 'guest-token-abc', status: 'OPEN' },
+      })
+    }
+
+    function postFirstFollowup(iso: string) {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date(iso))
+      openTicket()
+      mockPrisma.supportMessage.count.mockResolvedValue(1)
+      return POST(
+        buildRequest({
+          body: { message: 'I need help' },
+          cookies: { support_guest_token: 'guest-token-abc', support_core_session: 'sess-token' },
+        }),
+      )
+    }
+
+    function postSecondAck(iso: string) {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date(iso))
+      openTicket()
+      mockPrisma.supportMessage.count.mockResolvedValue(2)
+      return POST(
+        buildRequest({
+          body: { message: 'follow up' },
+          cookies: { support_guest_token: 'guest-token-abc', support_core_session: 'sess-token' },
+        }),
+      )
+    }
+
+    const ALREADY_WITH_TEAM_TEXT = 'This is already with our team. You can reach us at support@dhreamarket.com or on WhatsApp +44 7869 840464, Mon–Fri 9–6 GMT.'
+    const OFFLINE_SUFFIX = ' Our team is offline right now (Monday to Friday, 9am to 6pm GMT). You can also reach us at support@dhreamarket.com or on WhatsApp +44 7869 840464.'
+
+    it('inside hours: first follow-up is exactly the old text', async () => {
+      const res = await postFirstFollowup('2026-12-14T12:00:00Z')
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.gated).toBe(true)
+      expect(json.message).toBe("I've added this to your request for our team.")
+    })
+
+    it('outside hours: first follow-up ends with the offline notice and contact values', async () => {
+      const res = await postFirstFollowup('2026-12-19T12:00:00Z')
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.gated).toBe(true)
+      expect(json.message).toBe("I've added this to your request for our team." + OFFLINE_SUFFIX)
+      expect(json.message).toContain('support@dhreamarket.com')
+      expect(json.message).toContain('+44 7869 840464')
+    })
+
+    it('second acknowledgement unchanged inside and outside hours', async () => {
+      const inside = await postSecondAck('2026-12-14T12:00:00Z')
+      const insideJson = await inside.json()
+      expect(insideJson.message).toBe(ALREADY_WITH_TEAM_TEXT)
+
+      const outside = await postSecondAck('2026-12-19T12:00:00Z')
+      const outsideJson = await outside.json()
+      expect(outsideJson.message).toBe(ALREADY_WITH_TEAM_TEXT)
+    })
   })
 
   it('forwards RESOLVED ticket to backend, does not reopen', async () => {

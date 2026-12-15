@@ -16,6 +16,7 @@ import { sanitizeUserContent } from '@/lib/sanitize'
 import { createNotification } from '@/lib/notifications'
 import { checkRateLimit } from '@/lib/rate-limit'
 import { redactSensitiveText } from '@/lib/support-core/redact'
+import { SUPPORT_CONTACTS } from '@/lib/support-core/contacts'
 import { createGuestTicket, notifyAdminsNewGuestTicket, NotifyAdminKind } from '@/lib/support-core/guest-ticket-create'
 
 export const dynamic = 'force-dynamic'
@@ -35,12 +36,6 @@ const HONEYPOT_FIELDS = ['website', 'url', 'hp', 'confirm']
 
 const VALID_TYPES = ['GENERAL', 'PAYMENT', 'ORDER', 'VENDOR', 'ACCOUNT', 'TECHNICAL', 'REPORT']
 
-// Official support contacts returned to the visitor after a handoff.
-export const SUPPORT_CONTACTS = {
-  email: 'support@dhreamarket.com',
-  phones: ['+233 59 652 2239', '+233 27 935 4362'],
-  whatsapp: '+44 7869 840464',
-}
 
 async function getGuestToken(request: NextRequest): Promise<{ token: string | null; isNew: boolean }> {
   const guestToken = request.cookies.get('support_guest_token')?.value || null
