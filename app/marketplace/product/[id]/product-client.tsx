@@ -26,7 +26,7 @@ import { AICrossSelling } from '@/components/ai'
 import { getTelLink, formatGhanaPhoneNumber } from '@/lib/phone'
 import { addRecentlyViewed } from '@/lib/recently-viewed'
 import DhreamSellerBadge from '@/components/DhreamSellerBadge'
-import CompactSellerTrustSummary from '@/components/trust/CompactSellerTrustSummary'
+import { SellerTrustStrip } from '@/components/trust/SellerTrustStrip'
 import { TrustTierBadge } from '@/components/trust/TrustTierBadge'
 import type { SellerTrustProfile } from '@/lib/trust/types'
 
@@ -858,7 +858,7 @@ export default function ProductClient({ vendorProducts = [], relatedProducts = [
 
               {product.store?.id ? (
                 <div className="mb-4">
-                  <CompactSellerTrustSummary storeId={product.store.id} />
+                  <SellerTrustStrip storeId={product.store.id} profile={trustProfile} />
                 </div>
               ) : null}
 

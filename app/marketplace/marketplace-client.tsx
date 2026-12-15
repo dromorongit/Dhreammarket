@@ -28,6 +28,8 @@ import { AITrending } from '@/components/ai'
 import { getBlurDataURL, CARD_IMAGE_SIZES, CARD_IMAGE_SIZES_4COL, CARD_IMAGE_SIZES_6COL, VENDOR_LOGO_SIZES } from '@/lib/image-utils'
 import WhatsAppFloatButton from '@/components/WhatsAppFloatButton'
 import DhreamSellerBadge from '@/components/DhreamSellerBadge'
+import { SellerTrustStrip } from '@/components/trust/SellerTrustStrip'
+import type { SellerTrustProfile } from '@/lib/trust/types'
 import MarketplaceHero from '@/components/marketplace/MarketplaceHero'
 import { FiltersBackdrop } from '@/components/marketplace/FiltersBackdrop'
 import { ChipsScrollRow } from '@/components/marketplace/ChipsScrollRow'
@@ -152,11 +154,13 @@ const MarketplaceProductCard = memo(function MarketplaceProductCard({
   isWishlisted,
   isAdding,
   onAddToCart,
+  profile,
 }: {
   product: Product
   isWishlisted: boolean
   isAdding: boolean
   onAddToCart: (id: string, name?: string, price?: number) => void
+  profile?: SellerTrustProfile | null
 }) {
   const effectivePrice = product.dealsPrice ?? product.salesPrice ?? product.flashSalePrice ?? product.price
   const hasDiscount = (product.dealsPrice ?? product.salesPrice ?? product.flashSalePrice) != null && product.price > effectivePrice
@@ -226,28 +230,31 @@ const MarketplaceProductCard = memo(function MarketplaceProductCard({
             </span>
           )}
         </div>
-        {product.store && (
-          <div className="flex items-center gap-1 min-w-0">
-            <p className="text-[10px] text-slate-500 truncate">
-              {product.store.name}
-            </p>
-            {(() => {
-              const badgeInfo = getVendorBadgeInfo(product.store?.badgeTier ?? null)
-              if (badgeInfo) {
-                const iconColor = badgeInfo.tier === 'PLATINUM' ? 'text-slate-700' : badgeInfo.tier === 'PREMIUM' ? 'text-premium-gold' : 'text-sky-500'
-                return (
-                  <MdVerified className={`w-3 h-3 flex-shrink-0 inline-block ${iconColor}`} />
-                )
-              }
-              if (product.store.isVerified) {
-                return (
-                  <MdVerified className="w-3 h-3 text-sky-500 flex-shrink-0 inline-block" />
-                )
-              }
-              return null
-            })()}
-          </div>
-        )}
+              {product.store && (
+                <div className="flex items-center gap-1 min-w-0">
+                  <p className="text-[10px] text-slate-500 truncate">
+                    {product.store.name}
+                  </p>
+                  {(() => {
+                    const badgeInfo = getVendorBadgeInfo(product.store?.badgeTier ?? null)
+                    if (badgeInfo) {
+                      const iconColor = badgeInfo.tier === 'PLATINUM' ? 'text-slate-700' : badgeInfo.tier === 'PREMIUM' ? 'text-premium-gold' : 'text-sky-500'
+                      return (
+                        <MdVerified className={`w-3 h-3 flex-shrink-0 inline-block ${iconColor}`} />
+                      )
+                    }
+                    if (product.store.isVerified) {
+                      return (
+                        <MdVerified className="w-3 h-3 text-sky-500 flex-shrink-0 inline-block" />
+                      )
+                    }
+                    return null
+                  })()}
+                </div>
+              )}
+              {product.store?.id && (
+                <SellerTrustStrip storeId={product.store.id} profile={profile ?? null} className="mt-1" />
+              )}
         <div className="flex flex-col gap-1 pt-0.5">
           <Button
             size="sm"
@@ -525,6 +532,34 @@ function MarketplaceContent() {
   const totalVendorCategoryCount = vendorCategories.reduce((sum: number, cat: Category) => sum + (cat.productCount ?? 0), 0)
   const totalServiceCategoryCount = serviceCategories.reduce((sum: number, cat: ServiceCategory) => sum + (cat.serviceCount ?? 0), 0)
   const wishlistedProductIds = new Set(wishlistData ?? [])
+
+  const [trustProfiles, setTrustProfiles] = useState<Record<string, SellerTrustProfile | null>>({})
+
+  useEffect(() => {
+    const rawStoreIds = ((productsData?.products ?? []) as { store?: { id: string } | null | undefined }[]).map((p) => p.store?.id)
+    const storeIds = [...new Set(rawStoreIds.filter((id): id is string => Boolean(id)))]
+    if (storeIds.length === 0) {
+      setTrustProfiles({})
+      return
+    }
+    let cancelled = false
+    const params = new URLSearchParams()
+    storeIds.forEach((id) => params.append('storeIds', id))
+    fetch(`/api/trust/sellers/batch?${params.toString()}`)
+      .then(async (res) => {
+        if (!res.ok) return {}
+        return (await res.json()) as Record<string, SellerTrustProfile | null>
+      })
+      .then((profiles) => {
+        if (!cancelled) setTrustProfiles(profiles)
+      })
+      .catch(() => {
+        if (!cancelled) setTrustProfiles({})
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [productsData])
 
   useEffect(() => {
     setVendorPagination({ page: 1, limit: 20, totalPages: vendorPagination.totalPages })
@@ -981,6 +1016,7 @@ function MarketplaceContent() {
                     isWishlisted={wishlistedProductIds.has(product.id)}
                     isAdding={addingToCart.has(product.id)}
                     onAddToCart={addToCart}
+                    profile={trustProfiles[product.store?.id ?? ''] ?? null}
                   />
                 ))}
               </div>
