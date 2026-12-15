@@ -4,7 +4,6 @@ import {
   isSupportCoreAccessAllowed,
   supportCoreNotFound,
   isSameOrigin,
-  isLoggedIn,
   getGuaranteedClientIp,
   supportCoreRateLimit,
   readJsonBody,
@@ -14,6 +13,7 @@ import {
   SUPPORT_CORE_PATHS,
   safeError,
 } from '@/lib/support-core/proxy'
+import { resolveSupportIdentity } from '@/lib/support-core/identity'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -39,7 +39,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  if (isLoggedIn(request)) {
+  const identity = await resolveSupportIdentity(request)
+  if (identity.kind === 'denied') {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -51,10 +52,9 @@ export async function POST(request: NextRequest) {
   if (!bodyResult.ok) return bodyResult.response
   const body = bodyResult.body as Record<string, unknown>
 
-  // Anonymous S2S session creation: never forward an invite_code. Only a
-  // string user_ref is passed through; everything else is dropped.
+  // The backend session stays anonymous for both guest and logged-in users:
+  // never forward any user id, role, or a client-supplied user_ref.
   const forwardBody: Record<string, unknown> = {}
-  if (typeof body.user_ref === 'string') forwardBody.user_ref = body.user_ref
 
   const headers = buildProxyHeaders(ip, {
     'X-S2S-Secret': process.env.SUPPORT_CORE_S2S_SECRET ?? '',

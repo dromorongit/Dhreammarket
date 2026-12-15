@@ -4,6 +4,12 @@ import { POST } from './route'
 import { TicketClosedError } from '@/lib/support-core/guest-message'
 import { checkRateLimit } from '@/lib/rate-limit'
 
+vi.mock('@/lib/support-core/identity', () => ({
+  resolveSupportIdentity: vi.fn(),
+}))
+import { resolveSupportIdentity } from '@/lib/support-core/identity'
+const mockResolveSupportIdentity = resolveSupportIdentity as any
+
 vi.mock('@/lib/notifications', () => ({ createNotification: vi.fn() }))
 const { createNotification } = await import('@/lib/notifications')
 const mockCreateNotification = createNotification as any
@@ -104,6 +110,8 @@ describe('app/api/support-core/chat', () => {
     mockPrisma.adminSettings.findUnique.mockResolvedValue(null)
     mockPrisma.superAdminSettings.findFirst.mockResolvedValue(null)
     mockCreateNotification.mockResolvedValue({ id: 'notif-1' })
+
+    mockResolveSupportIdentity.mockResolvedValue({ kind: 'guest', guestToken: null })
   })
 
   afterEach(() => {
@@ -123,8 +131,13 @@ describe('app/api/support-core/chat', () => {
   })
 
   it('rejects logged-in visitors', async () => {
+    mockResolveSupportIdentity.mockResolvedValue({ kind: 'denied' })
     const res = await POST(buildRequest({ body: { message: 'hi' }, cookies: { token: 'logged-in-token' } }))
     expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ error: 'Forbidden' })
+    // Denied: no gate lookup, no backend call.
+    expect(mockPrisma.supportTicket.findFirst).not.toHaveBeenCalled()
+    expect(mockAppendGuestMessage).not.toHaveBeenCalled()
   })
 
   it('returns 401 when there is no support session cookie and no guest token', async () => {
@@ -584,6 +597,7 @@ describe('app/api/support-core/chat', () => {
   })
 
   it('logged-in visitor with guest token still gets 403', async () => {
+    mockResolveSupportIdentity.mockResolvedValue({ kind: 'denied' })
     const res = await POST(
       buildRequest({
         body: { message: 'hi' },
@@ -1046,5 +1060,64 @@ describe('app/api/support-core/chat', () => {
     expect(createCall.message).toContain('reason: billing')
     expect(createCall.message).toContain('Trace: trace-123')
     expect(createCall.message).not.toContain('visitor secret info')
+  })
+
+  describe('chat route - user identity', () => {
+    it('lets a verified user through the guard and forwards to the backend', async () => {
+      vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+      mockResolveSupportIdentity.mockResolvedValue({ kind: 'user', userId: 'user_123', role: 'CUSTOMER' })
+
+      const backend = new Response(
+        JSON.stringify({ action: 'ANSWER', message: 'Hello', reasonCode: 'OK', traceId: 't1' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+      mockFetch(backend)
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'help', session_id: 's1' },
+          cookies: { support_core_session: 'sess-token-xyz' },
+        }),
+      )
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.action).toBe('ANSWER')
+
+      const calls = (globalThis.fetch as ReturnType<typeof vi.fn> & { mock: { calls: unknown[] } }).mock.calls
+      expect(calls.length).toBe(1)
+      const [, init] = calls[0] as [string, RequestInit]
+      expect(init.headers).toMatchObject({ 'X-Session-Token': 'sess-token-xyz' })
+      // No guest gate / ticket creation for a user.
+      expect(mockPrisma.supportTicket.findFirst).not.toHaveBeenCalled()
+      expect(mockAppendGuestMessage).not.toHaveBeenCalled()
+    })
+
+    it('user identity with backend ESCALATE: no ticket, no cookie, response relayed unchanged', async () => {
+      vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+      mockResolveSupportIdentity.mockResolvedValue({ kind: 'user', userId: 'user_123', role: 'CUSTOMER' })
+
+      const backend = new Response(
+        JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'billing', traceId: 'trace-123' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+      mockFetch(backend)
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'help', session_id: 's1' },
+          cookies: { support_core_session: 'sess-token-xyz' },
+        }),
+      )
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.action).toBe('ESCALATE')
+      expect(json.message).toBe('Escalated')
+
+      // No ticket created, no guest cookie set for a user.
+      expect(mockPrisma.supportTicket.create).not.toHaveBeenCalled()
+      expect(mockPrisma.user.findMany).not.toHaveBeenCalled()
+      const setCookieHeader = res.headers.get('set-cookie')
+      expect(setCookieHeader).toBeNull()
+    })
   })
 })

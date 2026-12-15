@@ -3,7 +3,6 @@ import {
   isSupportCoreAccessAllowed,
   supportCoreNotFound,
   isSameOrigin,
-  isLoggedIn,
   getGuaranteedClientIp,
   supportCoreRateLimit,
   readJsonBody,
@@ -14,6 +13,7 @@ import {
   SUPPORT_CORE_PATHS,
   safeError,
 } from '@/lib/support-core/proxy'
+import { resolveSupportIdentity } from '@/lib/support-core/identity'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -25,7 +25,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  if (isLoggedIn(request)) {
+  const identity = await resolveSupportIdentity(request)
+  if (identity.kind === 'denied') {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

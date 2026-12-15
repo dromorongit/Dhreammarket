@@ -7,6 +7,12 @@ import {
   SUPPORT_CORE_PREVIEW_COOKIE,
 } from '@/lib/support-core/proxy'
 
+vi.mock('@/lib/support-core/identity', () => ({
+  resolveSupportIdentity: vi.fn(),
+}))
+import { resolveSupportIdentity } from '@/lib/support-core/identity'
+const mockResolveSupportIdentity = resolveSupportIdentity as any
+
 const BASE_URL = 'http://localhost/api/support-core/session'
 
 function buildRequest(opts: {
@@ -40,6 +46,7 @@ describe('app/api/support-core/session', () => {
     vi.clearAllMocks()
     vi.unstubAllEnvs()
     vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    mockResolveSupportIdentity.mockResolvedValue({ kind: 'guest', guestToken: null })
   })
 
   afterEach(() => {
@@ -67,8 +74,43 @@ describe('app/api/support-core/session', () => {
 
   it('rejects logged-in visitors (anonymous only)', async () => {
     vi.stubEnv('SUPPORT_CORE_MODE', 'on')
+    mockResolveSupportIdentity.mockResolvedValue({ kind: 'denied' })
+    const fetchMock = vi.fn(async () => new Response(''))
+    vi.stubGlobal('fetch', fetchMock)
     const res = await POST(buildRequest({ body: {}, cookies: { token: 'logged-in-token' } }))
     expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ error: 'Forbidden' })
+    // Denied: no backend call is made.
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('lets a verified user through the guard; client user_ref is not forwarded', async () => {
+    vi.stubEnv('SUPPORT_CORE_MODE', 'on')
+    vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+    vi.stubEnv('SUPPORT_CORE_S2S_SECRET', 's2s-secret')
+    vi.stubEnv('SUPPORT_CORE_PROXY_SECRET', 'proxy-secret')
+    mockResolveSupportIdentity.mockResolvedValue({ kind: 'user', userId: 'user_123', role: 'CUSTOMER' })
+
+    const backend = new Response(
+      JSON.stringify({ session_id: 's1', session_token: 'token-abc', expires_at: '2026-12-05T00:00:00Z' }),
+      { status: 201, headers: { 'content-type': 'application/json' } },
+    )
+    mockFetch(backend)
+
+    const res = await POST(
+      buildRequest({
+        body: { user_ref: 'client-supplied-ref' },
+        headers: { 'cf-connecting-ip': '203.0.113.9' },
+      }),
+    )
+    // Not 403: the guard let the user through to the handler.
+    expect(res.status).not.toBe(403)
+
+    const calls = (globalThis.fetch as ReturnType<typeof vi.fn> & { mock: { calls: unknown[] } }).mock.calls
+    expect(calls.length).toBe(1)
+    const [, init] = calls[0] as [string, RequestInit]
+    const sentBody = JSON.parse(init.body as string)
+    expect(sentBody).not.toHaveProperty('user_ref')
   })
 
   it('rejects oversize bodies', async () => {

@@ -6,7 +6,6 @@ import {
   isSupportCoreAccessAllowed,
   supportCoreNotFound,
   isSameOrigin,
-  isLoggedIn,
   getGuaranteedClientIp,
   supportCoreRateLimit,
   readJsonBody,
@@ -17,6 +16,7 @@ import {
   SUPPORT_CORE_PATHS,
   safeError,
 } from '@/lib/support-core/proxy'
+import { resolveSupportIdentity } from '@/lib/support-core/identity'
 import { SUPPORT_CONTACTS } from '@/lib/support-core/contacts'
 import { isWithinSupportHours, SUPPORT_HOURS_TEXT } from '@/lib/support-core/support-hours'
 import { findOpenGuestTicket, appendGuestMessage, EmptyMessageError, TicketClosedError } from '@/lib/support-core/guest-message'
@@ -66,7 +66,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  if (isLoggedIn(request)) {
+  const identity = await resolveSupportIdentity(request)
+  if (identity.kind === 'denied') {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -90,7 +91,10 @@ export async function POST(request: NextRequest) {
 
   const guestToken = guestCookie(request)
   let gateResponse: NextResponse | null = null
-  if (guestToken) {
+
+  // Guest identity only: run the open-ticket gate. A logged-in user skips the
+  // gate entirely; the owner will add the user gate here in a later task.
+  if (identity.kind === 'guest' && guestToken) {
     try {
       const ticketWithConversation = await findOpenGuestTicket(guestToken)
       if (ticketWithConversation && ticketWithConversation.conversation) {
@@ -185,7 +189,9 @@ export async function POST(request: NextRequest) {
   }
 
   // Handle ESCALATE action: create a site ticket server-side.
-  if (res.ok && backendJson.action === 'ESCALATE') {
+  // Guest identity only: a logged-in user skips ticket creation entirely;
+  // the owner will add the user escalation path here in a later task.
+  if (identity.kind === 'guest' && res.ok && backendJson.action === 'ESCALATE') {
     const traceId = typeof backendJson.traceId === 'string' ? backendJson.traceId : 'unknown'
     const tag = typeof backendJson.escalationTag === 'string' ? backendJson.escalationTag : 'unknown'
     const sanitizedTag = sanitizeTagOrTraceId(tag)

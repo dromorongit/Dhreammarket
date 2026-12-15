@@ -2,6 +2,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
 import { POST } from './route'
 
+vi.mock('@/lib/support-core/identity', () => ({
+  resolveSupportIdentity: vi.fn(),
+}))
+import { resolveSupportIdentity } from '@/lib/support-core/identity'
+const mockResolveSupportIdentity = resolveSupportIdentity as any
+
 const BASE_URL = 'http://localhost/api/support-core/feedback'
 
 function buildRequest(opts: {
@@ -35,6 +41,7 @@ describe('app/api/support-core/feedback', () => {
     vi.clearAllMocks()
     vi.unstubAllEnvs()
     vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
+    mockResolveSupportIdentity.mockResolvedValue({ kind: 'guest', guestToken: null })
   })
 
   afterEach(() => {
@@ -56,8 +63,14 @@ describe('app/api/support-core/feedback', () => {
 
   it('rejects logged-in visitors', async () => {
     vi.stubEnv('SUPPORT_CORE_MODE', 'on')
+    mockResolveSupportIdentity.mockResolvedValue({ kind: 'denied' })
+    const fetchMock = vi.fn(async () => new Response(''))
+    vi.stubGlobal('fetch', fetchMock)
     const res = await POST(buildRequest({ body: { message_id: 'm1', helpful: true }, cookies: { token: 'logged-in-token' } }))
     expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ error: 'Forbidden' })
+    // Denied: no backend call is made.
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('returns 401 when there is no support session cookie', async () => {
