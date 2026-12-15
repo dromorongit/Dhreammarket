@@ -52,6 +52,27 @@ function makeClient(overrides: any = {}) {
         return overrides.returnCount ?? 0
       }),
     },
+    sLADeadlineAudit: {
+      findMany: vi.fn(async (args: any) => {
+        calls.push({ delegate: 'sLADeadlineAudit', method: 'findMany', args })
+        let audits = (overrides.slaBreachAudits ?? []).slice()
+        const where = args.where ?? {}
+        if (where.reason) audits = audits.filter((a) => a.reason === where.reason)
+        if (where.createdAt?.gte) {
+          const gte = new Date(where.createdAt.gte)
+          audits = audits.filter((a) => new Date(a.createdAt) >= gte)
+        }
+        if (args.distinct?.includes('orderId') && args.select?.orderId) {
+          const seen = new Set<string>()
+          audits = audits.filter((a) => {
+            if (seen.has(a.orderId)) return false
+            seen.add(a.orderId)
+            return true
+          })
+        }
+        return audits
+      }),
+    },
     productReview: {
       aggregate: vi.fn(async (args: any) => {
         calls.push({ delegate: 'productReview', method: 'aggregate', args })
@@ -110,8 +131,9 @@ describe('loadSellerTrustProfile', () => {
     await loadSellerTrustProfile(client, { storeId: 'store-1', now: new Date() })
     const writes = calls.filter((c) => /create|update|delete|upsert/.test(c.method))
     expect(writes.length).toBe(0)
-    // store, completed window, completed lifetime, cancelled, delivery, policy, returns, firstSale, productAgg, vendorAgg, response orders = 11
-    expect(calls.length).toBe(12)
+    // store, completed window, completed lifetime, cancelled, delivery, policy,
+    // returns x2, firstSale, productAgg, vendorAgg, response orders, sla breaches = 13
+    expect(calls.length).toBe(13)
   })
 
   it('response samples start at payment date and skip unpaid orders', async () => {
@@ -165,6 +187,48 @@ describe('loadSellerTrustProfile', () => {
     if (res.found) {
       expect(res.data.deliveries).toEqual([
         { deliveredAt: new Date('2025-01-04T00:00:00Z'), expectedAt: null, orderDate: new Date('2025-01-01T00:00:00Z') },
+      ])
+    }
+  })
+
+  it('counts distinct SLA breach orders in window as failed dispatches', async () => {
+    const now = new Date('2025-01-10T00:00:00Z')
+    const { client, calls } = makeClient({
+      slaBreachAudits: [
+        { id: 'a-1', orderId: 'o-1', reason: 'breach', createdAt: new Date('2025-01-05T00:00:00Z') },
+        { id: 'a-2', orderId: 'o-1', reason: 'breach', createdAt: new Date('2025-01-06T00:00:00Z') }, // duplicate order -> counted once
+        { id: 'a-3', orderId: 'o-2', reason: 'breach', createdAt: new Date('2025-01-07T00:00:00Z') },
+        { id: 'a-4', orderId: 'o-3', reason: 'breach', createdAt: new Date('2024-09-01T00:00:00Z') }, // outside window -> excluded
+        { id: 'a-5', orderId: 'o-4', reason: 'extension', createdAt: new Date('2025-01-08T00:00:00Z') }, // wrong reason -> excluded
+      ],
+    })
+    const res = await loadSellerTrustProfile(client, { storeId: 'store-1', now })
+    if (res.found) {
+      expect(res.data.slaBreachesInWindow).toBe(2)
+    }
+    const auditCall = calls.find((c) => c.delegate === 'sLADeadlineAudit' && c.method === 'findMany')
+    expect(auditCall.args.where.reason).toBe('breach')
+    expect(auditCall.args.where.createdAt.gte).toBeDefined()
+    expect(auditCall.args.select).toEqual({ orderId: true })
+    expect(auditCall.args.distinct).toEqual(['orderId'])
+  })
+
+  it('breached order delivered late counts once, excluded from delivery samples', async () => {
+    const now = new Date('2025-01-10T00:00:00Z')
+    const { client } = makeClient({
+      slaBreachAudits: [
+        { id: 'a-1', orderId: 'o-1', reason: 'breach', createdAt: new Date('2025-01-05T00:00:00Z') },
+      ],
+      deliveryItems: [
+        { id: 'i-1', deliveredAt: new Date('2025-01-08T00:00:00Z'), expectedArrivalDate: null, order: { id: 'o-1', paymentConfirmedAt: new Date('2025-01-01T00:00:00Z'), createdAt: new Date('2024-12-01T00:00:00Z') } },
+        { id: 'i-2', deliveredAt: new Date('2025-01-03T00:00:00Z'), expectedArrivalDate: null, order: { id: 'o-2', paymentConfirmedAt: new Date('2025-01-01T00:00:00Z'), createdAt: new Date('2024-12-01T00:00:00Z') } },
+      ],
+    })
+    const res = await loadSellerTrustProfile(client, { storeId: 'store-1', now })
+    if (res.found) {
+      expect(res.data.slaBreachesInWindow).toBe(1)
+      expect(res.data.deliveries).toEqual([
+        { deliveredAt: new Date('2025-01-03T00:00:00Z'), expectedAt: null, orderDate: new Date('2025-01-01T00:00:00Z') },
       ])
     }
   })

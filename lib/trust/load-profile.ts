@@ -60,6 +60,22 @@ export async function loadSellerTrustProfile(
   const policy = await client.platformPolicy.findUnique({ where: { id: 'singleton' } })
   const deliveryPolicyDays = policy?.dispatchTargetDaysAfterPayment ?? 3
 
+  // Distinct orders with an SLA breach in the window — failed / late
+  // dispatches attributable to this store. Kept as a set of orderIds so a
+  // breached order that was later delivered late is counted once (excluded
+  // from the delivery samples) rather than twice.
+  const slaBreachAudits = await client.sLADeadlineAudit.findMany({
+    where: {
+      reason: 'breach',
+      createdAt: { gte: windowStart },
+      order: { items: { some: { product: { storeId: actualId } } } },
+    },
+    select: { orderId: true },
+    distinct: ['orderId'],
+  })
+  const breachedOrderIds = new Set((slaBreachAudits ?? []).map((a: any) => a.orderId))
+  const slaBreachesInWindow = breachedOrderIds.size
+
   const deliveryItems = await client.orderItem.findMany({
     where: {
       deliveredAt: { not: null, gte: windowStart },
@@ -69,16 +85,18 @@ export async function loadSellerTrustProfile(
     select: {
       deliveredAt: true,
       expectedArrivalDate: true,
-      order: { select: { paymentConfirmedAt: true, createdAt: true } },
+      order: { select: { id: true, paymentConfirmedAt: true, createdAt: true } },
     },
     orderBy: { deliveredAt: 'desc' },
     take: 5000,
   })
   const deliveries = (deliveryItems ?? [])
+    // De-dupe: an order that breached its SLA is counted once as a failed
+    // dispatch, so exclude it from the delivery samples even if it was later
+    // delivered late.
+    .filter((it: any) => !breachedOrderIds.has(it?.order?.id))
     .map((it: any) => {
       const deliveredAt = it?.deliveredAt
-      // Count the delivery clock from the payment date (paidAt), not the
-      // order date. Orders that were never paid are excluded.
       const paidAt = it?.order?.paymentConfirmedAt
       if (!deliveredAt || !paidAt) return null
       return {
@@ -202,6 +220,7 @@ export async function loadSellerTrustProfile(
     deliveryPolicyDays,
     sellerFaultReturnsInWindow,
     openEscalatedReturnsInWindow,
+    slaBreachesInWindow,
     reviewCount,
     reviewSum,
   }

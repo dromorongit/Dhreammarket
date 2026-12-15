@@ -71,13 +71,16 @@ export function computeCancellationSignal(
 export function computeDeliverySignal(
   samples: DeliverySample[],
   minSample: number,
-  policyDispatchDays: number
+  policyDispatchDays: number,
+  slaBreaches: number = 0
 ): Signal<DeliveryValue> {
   const valid = (samples ?? [])
     .filter((s) => s.deliveredAt && s.orderDate && Number.isFinite(s.deliveredAt.getTime()) && Number.isFinite(s.orderDate.getTime()))
   const count = valid.length
-  if (count < minSample) {
-    return { state: 'INSUFFICIENT_DATA', counts: { numerator: 0, denominator: count } }
+  const breaches = Math.max(0, trunc(slaBreaches))
+  const totalDispatches = count + breaches
+  if (totalDispatches < minSample) {
+    return { state: 'INSUFFICIENT_DATA', counts: { numerator: 0, denominator: totalDispatches } }
   }
   const policyDays = Number.isFinite(policyDispatchDays) && policyDispatchDays >= 0 ? trunc(policyDispatchDays) : 0
   const fallbackDays = policyDays + trunc(DELIVERY_WINDOW_DAYS)
@@ -97,8 +100,8 @@ export function computeDeliverySignal(
       : sorted[mid]
   return {
     state: 'OK',
-    counts: { numerator: onTime, denominator: count },
-    value: { onTimePercentage: Math.round((onTime * 1000) / count) / 10, medianDays: round1(median) },
+    counts: { numerator: onTime, denominator: totalDispatches },
+    value: { onTimePercentage: Math.round((onTime * 1000) / totalDispatches) / 10, medianDays: round1(median) },
   }
 }
 
@@ -174,7 +177,7 @@ export function composeProfile(input: TrustProfileInput): SellerTrustProfile {
     input.completedInWindow,
     MIN_ORDERS_FOR_RATES
   )
-  const delivery = computeDeliverySignal(input.deliveries, MIN_ORDERS_FOR_RATES, input.deliveryPolicyDays)
+  const delivery = computeDeliverySignal(input.deliveries, MIN_ORDERS_FOR_RATES, input.deliveryPolicyDays, input.slaBreachesInWindow)
   const responseRate = computeResponseRateSignal(
     input.responseSamples,
     MIN_ORDERS_FOR_RATES,

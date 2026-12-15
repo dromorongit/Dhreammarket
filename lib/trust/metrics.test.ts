@@ -179,6 +179,33 @@ describe('delivery', () => {
     expect(d.state).toBe('INSUFFICIENT_DATA')
     expect(Number.isNaN(d.counts.numerator)).toBe(false)
   })
+  it('sla breaches count as late dispatches lowering on-time rate', () => {
+    const onTime = Array(5).fill(null).map(() => sample('2025-01-03T00:00:00Z', null, '2025-01-01T00:00:00Z'))
+    const d = computeDeliverySignal(onTime, 10, 3, 5)
+    expect(d.state).toBe('OK')
+    expect(d.value?.onTimePercentage).toBe(50)
+    expect(d.counts).toEqual({ numerator: 5, denominator: 10 })
+  })
+  it('sla breaches with zero deliveries -> 0% on time', () => {
+    const d = computeDeliverySignal([], 10, 3, 10)
+    expect(d.state).toBe('OK')
+    expect(d.value?.onTimePercentage).toBe(0)
+    expect(d.counts).toEqual({ numerator: 0, denominator: 10 })
+  })
+  it('breaches lift total dispatch count over the min sample threshold', () => {
+    const onTime = Array(8).fill(null).map(() => sample('2025-01-03T00:00:00Z', null, '2025-01-01T00:00:00Z'))
+    expect(computeDeliverySignal(onTime, 10, 3).state).toBe('INSUFFICIENT_DATA')
+    const d = computeDeliverySignal(onTime, 10, 3, 2)
+    expect(d.state).toBe('OK')
+    expect(d.value?.onTimePercentage).toBe(80)
+    expect(d.counts).toEqual({ numerator: 8, denominator: 10 })
+  })
+  it('below min sample even with breaches -> insufficient', () => {
+    const onTime = Array(3).fill(null).map(() => sample('2025-01-03T00:00:00Z', null, '2025-01-01T00:00:00Z'))
+    const d = computeDeliverySignal(onTime, 10, 3, 3)
+    expect(d.state).toBe('INSUFFICIENT_DATA')
+    expect(d.counts).toEqual({ numerator: 0, denominator: 6 })
+  })
 })
 
 describe('response rate after payment', () => {

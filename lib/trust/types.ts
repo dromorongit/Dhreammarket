@@ -94,6 +94,9 @@ export interface TrustProfileInput {
   deliveryPolicyDays: number
   sellerFaultReturnsInWindow: number
   openEscalatedReturnsInWindow: number
+  // Orders in the window with an SLADeadlineAudit reason 'breach' (failed /
+  // late dispatch). Counted as failed dispatches in the delivery signal.
+  slaBreachesInWindow: number
   reviewCount: number
   reviewSum: number
 }

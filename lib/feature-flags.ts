@@ -127,3 +127,9 @@ export function isRefundAlertEnabled(): boolean {
   if (value === undefined || value === null) return false
   return value.trim().toLowerCase() === 'true'
 }
+
+export function isOverdueOrdersEnabled(): boolean {
+  const value = process.env.OVERDUE_ORDERS_ENABLED
+  if (value === undefined || value === null) return false
+  return value.trim().toLowerCase() === 'true'
+}

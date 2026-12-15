@@ -20,6 +20,7 @@ export interface CachedSellerTrustProfileData {
   deliveryPolicyDays: number
   sellerFaultReturnsInWindow: number
   openEscalatedReturnsInWindow: number
+  slaBreachesInWindow: number
   reviewCount: number
   reviewSum: number
 }
@@ -47,6 +48,7 @@ function serialize(data: any): CachedSellerTrustProfileData {
     deliveryPolicyDays: data.deliveryPolicyDays,
     sellerFaultReturnsInWindow: data.sellerFaultReturnsInWindow,
     openEscalatedReturnsInWindow: data.openEscalatedReturnsInWindow,
+    slaBreachesInWindow: data.slaBreachesInWindow,
     reviewCount: data.reviewCount,
     reviewSum: data.reviewSum,
   }

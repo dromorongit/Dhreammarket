@@ -32,6 +32,7 @@ export function rehydrateProfileInput(cached: CachedSellerTrustProfileData): Tru
     deliveryPolicyDays: cached.deliveryPolicyDays,
     sellerFaultReturnsInWindow: cached.sellerFaultReturnsInWindow,
     openEscalatedReturnsInWindow: cached.openEscalatedReturnsInWindow,
+    slaBreachesInWindow: cached.slaBreachesInWindow,
     reviewCount: cached.reviewCount,
     reviewSum: cached.reviewSum,
   }
