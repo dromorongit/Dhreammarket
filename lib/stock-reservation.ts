@@ -3,6 +3,11 @@ import { recordFulfillmentEvent } from '@/lib/fulfillment-events'
 import { createAuditLog, captureBeforeAfter } from '@/lib/audit-log'
 import { PrismaClient } from '@prisma/client'
 
+// Client shape available inside a Prisma $transaction callback (connection/
+// lifecycle methods are omitted). A full PrismaClient is assignable to it, so
+// this type accepts both an injected transaction client and a standalone client.
+type TxClient = Omit<PrismaClient, "$connect" | "$disconnect" | "$on" | "$use" | "$extends">
+
 export interface ReservationItem {
   productId: string
   productVariantId?: string
@@ -26,103 +31,42 @@ export interface ReleaseResult {
 export async function reserveStock(
   orderId: string,
   items: ReservationItem[],
-  createdBy?: string
+  createdBy?: string,
+  tx?: PrismaClient
 ): Promise<ReservationResult> {
-  const prisma = getPrisma()
+  const db = tx ?? getPrisma()
 
   try {
     const reservedItems: Array<{ productId: string; productVariantId?: string; reserved: number }> = []
     const beforeStockData: Array<{ productId: string; stock: number; reservedQuantity: number }> = []
 
-    const txOutcome = await prisma.$transaction<ReservationResult>(async (tx) => {
-      // Idempotency guard: claim the reservation flag atomically. If another
-      // caller already reserved stock for this order (stockReservedAt set),
-      // zero rows are updated and we bail out without reserving again.
+    if (tx) {
+      // Caller manages the transaction; run directly on the injected client.
       const claimed = await tx.$executeRaw`
         UPDATE "orders" SET "stockReservedAt" = now() WHERE id = ${orderId} AND "stockReservedAt" IS NULL
       `
       if (Number(claimed) === 0) {
-        return {
-          success: true,
-          alreadyReserved: true,
-        }
+        return { success: true, alreadyReserved: true }
       }
-
-      for (const item of items) {
-        if (item.availabilityType !== 'IN_STOCK') {
-          continue
-        }
-
-        const productResult = await tx.$queryRaw<Array<{ stock: number; reservedQuantity: number }>>`
-          SELECT stock, "reservedQuantity" FROM products WHERE id = ${item.productId} FOR UPDATE
+      await reserveItemsOnClient(tx, orderId, items, reservedItems, beforeStockData)
+    } else {
+      const outcome = await db.$transaction<ReservationResult>(async (tx) => {
+        const claimed = await tx.$executeRaw`
+          UPDATE "orders" SET "stockReservedAt" = now() WHERE id = ${orderId} AND "stockReservedAt" IS NULL
         `
-        const product = productResult[0]
-
-        if (!product) {
-          throw new Error(`Product ${item.productId} not found`)
+        if (Number(claimed) === 0) {
+          return { success: true, alreadyReserved: true }
         }
-
-        beforeStockData.push({ productId: item.productId, stock: product.stock, reservedQuantity: product.reservedQuantity })
-
-        const availableStock = product.stock - product.reservedQuantity
-
-        if (availableStock < item.quantity) {
-          throw new Error(
-            `Insufficient available stock for product ${item.productId}. ` +
-            `Available: ${availableStock}, Requested: ${item.quantity}`
-          )
-        }
-
-        const hasVariant = !!item.productVariantId
-        let shouldReserveProduct = true
-
-        if (hasVariant) {
-          const variantResult = await tx.$queryRaw<Array<{ stock: number; reservedQuantity: number }>>`
-            SELECT stock, "reservedQuantity" FROM product_variants WHERE id = ${item.productVariantId} FOR UPDATE
-          `
-          const variant = variantResult[0]
-
-          if (variant) {
-            const availableVariantStock = variant.stock - variant.reservedQuantity
-            if (availableVariantStock < item.quantity) {
-              throw new Error(
-                `Insufficient variant stock for ${item.productVariantId}. ` +
-                `Available: ${availableVariantStock}, Requested: ${item.quantity}`
-              )
-            }
-
-            await tx.productVariant.update({
-              where: { id: item.productVariantId },
-              data: { reservedQuantity: { increment: item.quantity } },
-            })
-          }
-        }
-
-        await tx.product.update({
-          where: { id: item.productId },
-          data: { reservedQuantity: { increment: item.quantity } },
-        })
-
-        reservedItems.push({
-          productId: item.productId,
-          productVariantId: item.productVariantId,
-          reserved: item.quantity,
-        })
+        await reserveItemsOnClient(tx, orderId, items, reservedItems, beforeStockData)
+        return { success: true }
+      })
+      if (outcome.alreadyReserved) {
+        return { success: true, alreadyReserved: true }
       }
-
-      return { success: true, reservedItems }
-    })
-
-    if (!txOutcome.success) {
-      return txOutcome
     }
 
-    if (!txOutcome.reservedItems) {
-      return txOutcome
-    }
-
-    for (let i = 0; i < txOutcome.reservedItems.length; i++) {
-      const reservedItem = txOutcome.reservedItems[i]
+    for (let i = 0; i < reservedItems.length; i++) {
+      const reservedItem = reservedItems[i]
       const beforeData = beforeStockData[i]
 
       recordFulfillmentEvent(orderId, 'STOCK_RESERVED', createdBy, {
@@ -143,12 +87,79 @@ export async function reserveStock(
       }).catch(err => console.error('Failed to create audit log:', err))
     }
 
-    return txOutcome
+    return { success: true, reservedItems }
   } catch (error) {
     return {
       success: false,
       error: error instanceof Error ? error.message : 'Failed to reserve stock',
     }
+  }
+}
+
+async function reserveItemsOnClient(
+  client: TxClient,
+  orderId: string,
+  items: ReservationItem[],
+  reservedItems: Array<{ productId: string; productVariantId?: string; reserved: number }>,
+  beforeStockData: Array<{ productId: string; stock: number; reservedQuantity: number }>
+): Promise<void> {
+  for (const item of items) {
+    if (item.availabilityType !== 'IN_STOCK') {
+      continue
+    }
+
+    const productResult = await client.$queryRaw<Array<{ stock: number; reservedQuantity: number }>>`
+      SELECT stock, "reservedQuantity" FROM products WHERE id = ${item.productId} FOR UPDATE
+    `
+    const product = productResult[0]
+
+    if (!product) {
+      throw new Error(`Product ${item.productId} not found`)
+    }
+
+    beforeStockData.push({ productId: item.productId, stock: product.stock, reservedQuantity: product.reservedQuantity })
+
+    const availableStock = product.stock - product.reservedQuantity
+
+    if (availableStock < item.quantity) {
+      throw new Error(
+        `Insufficient available stock for product ${item.productId}. ` +
+        `Available: ${availableStock}, Requested: ${item.quantity}`
+      )
+    }
+
+    if (item.productVariantId) {
+      const variantResult = await client.$queryRaw<Array<{ stock: number; reservedQuantity: number }>>`
+        SELECT stock, "reservedQuantity" FROM product_variants WHERE id = ${item.productVariantId} FOR UPDATE
+      `
+      const variant = variantResult[0]
+
+      if (variant) {
+        const availableVariantStock = variant.stock - variant.reservedQuantity
+        if (availableVariantStock < item.quantity) {
+          throw new Error(
+            `Insufficient variant stock for ${item.productVariantId}. ` +
+            `Available: ${availableVariantStock}, Requested: ${item.quantity}`
+          )
+        }
+
+        await client.productVariant.update({
+          where: { id: item.productVariantId },
+          data: { reservedQuantity: { increment: item.quantity } },
+        })
+      }
+    }
+
+    await client.product.update({
+      where: { id: item.productId },
+      data: { reservedQuantity: { increment: item.quantity } },
+    })
+
+    reservedItems.push({
+      productId: item.productId,
+      productVariantId: item.productVariantId,
+      reserved: item.quantity,
+    })
   }
 }
 

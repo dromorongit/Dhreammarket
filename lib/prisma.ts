@@ -16,8 +16,15 @@ export function getPrisma(): PrismaClient {
     const databaseUrl = process.env.DATABASE_URL || 'file:./dev.db'
 
     if (databaseUrl.startsWith('postgresql://') || databaseUrl.startsWith('postgres://')) {
+      // Short connect timeout only in test so the suite fails fast on a missing
+      // DB; production keeps the default TCP connect behaviour.
+      const connectTimeout = process.env.NODE_ENV === 'test' ? 5 : undefined
+      const sep = databaseUrl.includes('?') ? '&' : '?'
+      const connectionString = connectTimeout
+        ? `${databaseUrl}${sep}connect_timeout=${connectTimeout}`
+        : databaseUrl
       const pool = new Pool({
-        connectionString: databaseUrl,
+        connectionString,
         max: 10,
         idleTimeoutMillis: 30000,
         connectionTimeoutMillis: 5000,

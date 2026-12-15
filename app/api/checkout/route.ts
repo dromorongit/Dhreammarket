@@ -373,43 +373,85 @@ export async function POST(request: NextRequest) {
           })
         }
 
+        // Backend stock validation inside the transaction: verify that
+        // stock - reservedQuantity >= requested quantity for every IN_STOCK
+        // item (variant stock takes precedence), then reserve stock
+        // atomically via lib/stock-reservation.ts. If anything is
+        // insufficient, roll back the whole transaction so no order is
+        // created when we cannot fulfill it.
+        if (orderType === 'NORMAL' && !fullyCoveredByWallet) {
+          const reservationItems = itemsWithPrice
+            .filter((item: any) => item.product.availabilityType === 'IN_STOCK')
+            .map((item: any) => ({
+              productId: item.productId,
+              productVariantId: item.productVariantId || undefined,
+              quantity: item.quantity,
+              availabilityType: item.product.availabilityType,
+            }))
+
+          if (reservationItems.length > 0) {
+            for (const item of itemsWithPrice) {
+              if (item.product.availabilityType !== 'IN_STOCK') continue
+
+              const productResult = await prisma.$queryRaw<Array<{ stock: number; reservedQuantity: number }>>`
+                SELECT stock, "reservedQuantity" FROM products WHERE id = ${item.productId} FOR UPDATE
+              `
+              const productRow = productResult[0]
+              if (!productRow) {
+                throw new Error(`Product ${item.productId} not found`)
+              }
+              const availableStock = productRow.stock - productRow.reservedQuantity
+              if (availableStock < item.quantity) {
+                console.error(
+                  '[Checkout API] Insufficient stock for',
+                  item.product.name,
+                  'available:',
+                  availableStock,
+                  'requested:',
+                  item.quantity
+                )
+                throw new Error('INSUFFICIENT_STOCK')
+              }
+
+              if (item.productVariantId) {
+                const variantResult = await prisma.$queryRaw<Array<{ stock: number; reservedQuantity: number }>>`
+                  SELECT stock, "reservedQuantity" FROM product_variants WHERE id = ${item.productVariantId} FOR UPDATE
+                `
+                const variantRow = variantResult[0]
+                const variantAvailable = variantRow ? variantRow.stock - variantRow.reservedQuantity : 0
+                if (variantAvailable < item.quantity) {
+                  console.error(
+                    '[Checkout API] Insufficient variant stock for',
+                    item.productVariantId,
+                    'available:',
+                    variantAvailable,
+                    'requested:',
+                    item.quantity
+                  )
+                  throw new Error('INSUFFICIENT_STOCK')
+                }
+              }
+            }
+
+            const reservation = await reserveStock(order.id, reservationItems, undefined, prisma)
+            if (!reservation.success) {
+              console.error('[Checkout API] Stock reservation failed:', reservation.error)
+              throw new Error('INSUFFICIENT_STOCK')
+            }
+          }
+        }
+
          return { order, payment }
        })
     } catch (dbError) {
+      const message = dbError instanceof Error ? dbError.message : 'Failed to create order'
+      if (message === 'INSUFFICIENT_STOCK') {
+        return NextResponse.json({ error: 'Item out of stock' }, { status: 409 })
+      }
       console.error('[Checkout API] Database error creating order:', dbError)
       return NextResponse.json({ 
-        error: `Database error: ${dbError instanceof Error ? dbError.message : 'Failed to create order'}` 
+        error: `Database error: ${message}` 
       }, { status: 500 })
-    }
-
-    // Reserve stock for NORMAL, non-wallet-covered orders before Paystack init.
-    // Fully wallet-covered orders skip Paystack entirely and never reach
-    // reserveStock later (verify/webhook return early on payment.status === 'PAID').
-    if (orderType === 'NORMAL' && !fullyCoveredByWallet) {
-      const reservationItems = itemsWithPrice
-        .filter((item: any) => item.availabilityType === 'IN_STOCK')
-        .map((item: any) => ({
-          productId: item.productId,
-          productVariantId: item.productVariantId || undefined,
-          quantity: item.quantity,
-          availabilityType: item.product.availabilityType,
-        }))
-
-      if (reservationItems.length > 0) {
-        const reservation = await reserveStock(result.order.id, reservationItems)
-        if (!reservation.success) {
-          // Insufficient stock: cancel the just-created order and mark payment failed.
-          await getPrisma().payment.update({
-            where: { id: result.payment.id },
-            data: { status: 'FAILED', message: reservation.error || 'Insufficient stock' },
-          })
-          await getPrisma().order.update({
-            where: { id: result.order.id },
-            data: { status: 'CANCELLED', paymentStatus: 'FAILED' },
-          })
-          return NextResponse.json({ error: 'Item out of stock' }, { status: 409 })
-        }
-      }
     }
 
     // Initialize Paystack payment

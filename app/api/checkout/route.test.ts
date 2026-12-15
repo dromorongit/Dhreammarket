@@ -78,6 +78,7 @@ function buildMockPrisma() {
         orderItem: { create: orderItemCreate },
         customerLoyalty: { update: vi.fn(async () => ({})) },
         rewardRedemption: { create: vi.fn(async () => ({})) },
+        $queryRaw: vi.fn(async () => [{ stock: 10, reservedQuantity: 0 }]),
       }
       return callback(tx)
     }),
@@ -194,5 +195,39 @@ describe('POST /api/checkout region validation', () => {
     } finally {
       delete process.env.REGION_ENFORCEMENT_ENABLED
     }
+  })
+
+  it('rejects with 409 when requested qty exceeds stock - reservedQuantity (overselling)', async () => {
+    // Pre-check compares raw stock (10 >= 5, passes); the in-transaction check
+    // compares stock - reservedQuantity (2 < 5) and must reject the order.
+    const oversoldCart = {
+      id: 'cart_2',
+      userId: 'user_1',
+      items: [{ id: 'ci_2', cartId: 'cart_2', productId: 'p1', productVariantId: 'v1', quantity: 5, product, productVariant: variant }],
+    }
+    ctx.mockPrisma.cart.findUnique.mockResolvedValue(oversoldCart)
+    ctx.mockPrisma.$transaction.mockImplementation(async (callback: any) => {
+      const orderItemCreate = vi.fn(async () => ({ id: 'oi_1' }))
+      const tx = {
+        order: { create: ctx.orderCreate },
+        payment: { create: ctx.paymentCreate },
+        orderItem: { create: orderItemCreate },
+        customerLoyalty: { update: vi.fn(async () => ({})) },
+        rewardRedemption: { create: vi.fn(async () => ({})) },
+        $queryRaw: vi.fn(async () => [{ stock: 10, reservedQuantity: 8 }]),
+      }
+      return callback(tx)
+    })
+
+    const response = await POST(requestWithToken({
+      customerInfo: { firstName: 'Ada', lastName: 'Lovelace', email: 'ada@example.test', phone: '0550000000', region: 'Accra', city: 'Accra', address: '123 Street', notes: '' },
+      idempotencyKey: 'key_oversell',
+    }) as any)
+
+    expect(response.status).toBe(409)
+    const body = await response.json()
+    expect(body.error).toBe('Item out of stock')
+    expect(mocks.initializePaystackPayment).not.toHaveBeenCalled()
+    expect(mocks.reserveStock).not.toHaveBeenCalled()
   })
 })
