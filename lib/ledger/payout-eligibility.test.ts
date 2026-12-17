@@ -9,15 +9,19 @@ interface SeedItem {
   storeId: string
   vendorEarnings: number | null
   deliveredAt: Date | null
+  deliveryConfirmedAt?: Date | null
   paymentStatus: string
   orderStatus: string
   source: string
+  order?: { status: string; paymentStatus: string; source: string; payment?: { status: string } }
 }
+interface SeedReturnRequest { orderItemId: string; status: string }
 interface SeedAdj { id?: string; orderItemId: string; amount: number }
 interface SeedPayout { id?: string; storeId: string | null; amount: number; status: string; vendorId?: string }
 
-function buildClient(seed: { items?: SeedItem[]; adjustments?: SeedAdj[]; payouts?: SeedPayout[] } = {}) {
+function buildClient(seed: { items?: SeedItem[]; returnRequests?: SeedReturnRequest[]; adjustments?: SeedAdj[]; payouts?: SeedPayout[] } = {}) {
   const items = seed.items ?? []
+  const returnRequests = seed.returnRequests ?? []
   const adjustments = seed.adjustments ?? []
   const payouts = seed.payouts ?? []
 
@@ -33,13 +37,26 @@ function buildClient(seed: { items?: SeedItem[]; adjustments?: SeedAdj[]; payout
           if (where.order?.source !== undefined && it.source !== where.order.source) return false
           if (where.deliveredAt?.not === null && it.deliveredAt === null) return false
           return true
-        }).map((it) => ({ id: it.id, vendorEarnings: it.vendorEarnings, deliveredAt: it.deliveredAt }))
+        }).map((it) => ({
+          id: it.id,
+          vendorEarnings: it.vendorEarnings,
+          deliveredAt: it.deliveredAt,
+          deliveryConfirmedAt: it.deliveryConfirmedAt ?? null,
+          order: it.order ?? { status: it.orderStatus, paymentStatus: it.paymentStatus, source: it.source, payment: { status: it.paymentStatus } },
+        }))
       }),
       count: vi.fn(async ({ where }: any) => items.filter((it) => {
         if (where.product?.storeId !== undefined && it.storeId !== where.product.storeId) return false
         if (where.order?.status?.in !== undefined && !where.order.status.in.includes(it.orderStatus)) return false
         return true
       }).length),
+    },
+    returnRequest: {
+      findMany: vi.fn(async ({ where }: any) => {
+        const ids = where.orderItemId?.in ?? []
+        const statuses = where.status?.in ?? []
+        return returnRequests.filter((r) => ids.includes(r.orderItemId) && statuses.includes(r.status)).map((r) => ({ orderItemId: r.orderItemId }))
+      }),
     },
     vendorBalanceAdjustment: {
       findMany: vi.fn(async ({ where }: any) => {
@@ -103,9 +120,10 @@ describe('computeAvailable', () => {
 describe('computeStoreBalance', () => {
   it('baseline no refunds/debits/payouts with hold 0', async () => {
     const client = buildClient({
-      items: [{ id: 'i1', storeId: 's1', vendorEarnings: 100, deliveredAt: new Date(NOW.getTime() - 1 * DAY), paymentStatus: 'PAID', orderStatus: 'DELIVERED', source: 'ONLINE' }],
+      items: [{ id: 'i1', storeId: 's1', vendorEarnings: 100, deliveredAt: new Date(NOW.getTime() - 5 * DAY), paymentStatus: 'PAID', orderStatus: 'DELIVERED', source: 'ONLINE' }],
     })
     const b = await computeStoreBalance(client, { storeId: 's1', now: NOW, holdDays: 0 })
+    // effectiveConfirmation = deliveredAt + 3d auto-confirm = NOW - 2d; hold 0 => eligible
     expect(b.credits.toString()).toBe('100')
     expect(b.debits.toString()).toBe('0')
     expect(b.paid.toString()).toBe('0')
@@ -114,8 +132,10 @@ describe('computeStoreBalance', () => {
   })
 
   it('hold window: exactly holdDays ago eligible, one second earlier not', async () => {
-    const atBoundary = new Date(NOW.getTime() - 7 * DAY)
-    const oneSecLater = new Date(NOW.getTime() - 7 * DAY + 1000)
+    // effectiveConfirmation = deliveredAt + 3d; eligible when confirmAt + holdDays <= now
+    // => deliveredAt + 3d + 7d <= now => deliveredAt <= now - 10d
+    const atBoundary = new Date(NOW.getTime() - 10 * DAY)
+    const oneSecLater = new Date(NOW.getTime() - 10 * DAY + 1000)
     const client = buildClient({
       items: [
         { id: 'i1', storeId: 's1', vendorEarnings: 10, deliveredAt: atBoundary, paymentStatus: 'PAID', orderStatus: 'DELIVERED', source: 'ONLINE' },
@@ -311,3 +331,118 @@ describe('buildPayoutEligibilityComparison', () => {
     expect(r.stores[0].storeId).toBe('s1')
   })
 })
+
+describe('eligibility change report (which currently-eligible amounts change)', () => {
+  it('recently delivered items eligible under old rule become ineligible under effective-confirmation + hold', async () => {
+    const recent = new Date(NOW.getTime() - 1 * DAY)   // delivered 1 day ago
+    const aged = new Date(NOW.getTime() - 20 * DAY)    // delivered 20 days ago
+
+    // OLD rule: deliveredAt + hold <= now (no auto-confirm) => both eligible at hold 0
+    const oldEligible = (d: Date) => d.getTime() + 0 <= NOW.getTime()
+    const oldTotal = [
+      { id: 'i-recent', storeId: 's1', vendorEarnings: 100, deliveredAt: recent },
+      { id: 'i-aged', storeId: 's1', vendorEarnings: 50, deliveredAt: aged },
+    ].filter((i) => oldEligible(i.deliveredAt))
+      .reduce((sum, i) => sum + (i.vendorEarnings ?? 0), 0)
+    expect(oldTotal).toBe(150)
+
+    // NEW rule: effectiveConfirmation = deliveredAt + 3d auto-confirm; + hold <= now
+    // i-recent: confirmAt = NOW + 2d (future) => not eligible
+    // i-aged:   confirmAt = NOW - 17d => eligible
+    const client = buildClient({
+      items: [
+        { id: 'i-recent', storeId: 's1', vendorEarnings: 100, deliveredAt: recent, paymentStatus: 'PAID', orderStatus: 'DELIVERED', source: 'ONLINE' },
+        { id: 'i-aged', storeId: 's1', vendorEarnings: 50, deliveredAt: aged, paymentStatus: 'PAID', orderStatus: 'DELIVERED', source: 'ONLINE' },
+      ],
+    })
+    const b = await computeStoreBalance(client, { storeId: 's1', now: NOW, holdDays: 0 })
+    expect(b.itemCount).toBe(1)
+    expect(b.credits.toString()).toBe('50')
+    // the 100 of i-recent changes from 100 (old) to 0 (new); i-aged stays 50
+    expect(Number(b.credits.toString())).toBeLessThan(oldTotal)
+  })
+
+  it('buildPayoutEligibilityComparison reports stores where new differs from old', async () => {
+    const now = new Date()
+    const recent = new Date(now.getTime() - 1 * DAY)   // delivered 1 day ago
+    const aged = new Date(now.getTime() - 20 * DAY)    // delivered 20 days ago
+    const client = buildClient({
+      items: [
+        { id: 'i1', storeId: 's1', vendorEarnings: 100, deliveredAt: aged, paymentStatus: 'PAID', orderStatus: 'DELIVERED', source: 'ONLINE' },
+        { id: 'i2', storeId: 's2', vendorEarnings: 100, deliveredAt: recent, paymentStatus: 'PAID', orderStatus: 'DELIVERED', source: 'ONLINE' },
+      ],
+    })
+    const r = await buildPayoutEligibilityComparison(client, { limit: 50 })
+    expect(r.summary.storesChecked).toBe(2)
+    // s1 (aged) still eligible under the new rule; s2 (recent) loses its amount
+    const s1 = r.stores.find((s) => s.storeId === 's1')!
+    const s2 = r.stores.find((s) => s.storeId === 's2')!
+    expect(s1).toBeDefined()
+    expect(s2).toBeDefined()
+    expect(Number(s1.newAvailable)).toBeGreaterThan(0)
+    expect(Number(s2.newAvailable)).toBe(0)
+  })
+})
+
+describe('buildPayoutEligibilityComparison per-item before/after', () => {
+  const NOW = new Date('2026-10-25T12:00:00.000Z')
+  const DAY = 24 * 60 * 60 * 1000
+
+  function baseItem(overrides: any = {}) {
+    return {
+      id: 'i1',
+      storeId: 's1',
+      vendorEarnings: 100,
+      deliveredAt: new Date(NOW.getTime() - 20 * DAY),
+      paymentStatus: 'PAID',
+      orderStatus: 'DELIVERED',
+      source: 'ONLINE',
+      order: { status: 'DELIVERED', paymentStatus: 'PAID', source: 'ONLINE', payment: { status: 'PAID' } },
+      ...overrides,
+    }
+  }
+
+  function findItem(r: any, orderItemId: string) {
+    return r.stores[0].items.find((i: any) => i.orderItemId === orderItemId)
+  }
+
+  it('recently delivered item is old-eligible but new-ineligible with HOLD_PERIOD_NOT_ELAPSED', async () => {
+    const client = buildClient({ items: [baseItem({ id: 'i-recent', deliveredAt: new Date(NOW.getTime() - 1 * DAY) })] })
+    const r = await buildPayoutEligibilityComparison(client, { limit: 50, now: NOW, holdDays: 0 })
+    const item = findItem(r, 'i-recent')
+    expect(item.oldEligible).toBe(true)
+    expect(item.newEligible).toBe(false)
+    expect(item.reason).toBe('HOLD_PERIOD_NOT_ELAPSED')
+  })
+
+  it('aged confirmed item is eligible under both old and new with no reason', async () => {
+    const client = buildClient({ items: [baseItem({ id: 'i-aged', deliveredAt: new Date(NOW.getTime() - 20 * DAY) })] })
+    const r = await buildPayoutEligibilityComparison(client, { limit: 50, now: NOW, holdDays: 0 })
+    const item = findItem(r, 'i-aged')
+    expect(item.oldEligible).toBe(true)
+    expect(item.newEligible).toBe(true)
+    expect(item.reason).toBeUndefined()
+  })
+
+  it('item with no delivery timestamp is old-eligible but new-ineligible with DELIVERY_NOT_CONFIRMED', async () => {
+    const client = buildClient({ items: [baseItem({ id: 'i-no-date', deliveredAt: null, deliveryConfirmedAt: null })] })
+    const r = await buildPayoutEligibilityComparison(client, { limit: 50, now: NOW, holdDays: 0 })
+    const item = findItem(r, 'i-no-date')
+    expect(item.oldEligible).toBe(true)
+    expect(item.newEligible).toBe(false)
+    expect(item.reason).toBe('DELIVERY_NOT_CONFIRMED')
+  })
+
+  it('item with an open return request is old-eligible but new-ineligible with OPEN_DISPUTE', async () => {
+    const client = buildClient({
+      items: [baseItem({ id: 'i-disputed' })],
+      returnRequests: [{ orderItemId: 'i-disputed', status: 'PENDING' }],
+    })
+    const r = await buildPayoutEligibilityComparison(client, { limit: 50, now: NOW, holdDays: 0 })
+    const item = findItem(r, 'i-disputed')
+    expect(item.oldEligible).toBe(true)
+    expect(item.newEligible).toBe(false)
+    expect(item.reason).toBe('OPEN_DISPUTE')
+  })
+})
+

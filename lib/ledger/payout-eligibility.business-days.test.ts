@@ -15,6 +15,11 @@ const CUTOVER = new Date('2026-09-01T00:00:00.000Z')
 const FRIDAY = new Date('2026-10-23T17:00:00.000Z')
 const TUESDAY = new Date('2026-10-27T17:00:00.000Z')
 
+// effectiveConfirmation = deliveredAt + autoConfirmDays (default 3).
+// Delivered Friday Oct 23 17:00 -> auto-confirmed Monday Oct 26 17:00.
+const DELIVERED_FRIDAY = FRIDAY
+const AUTO_CONFIRMED_MONDAY = new Date('2026-10-26T17:00:00.000Z')
+
 function buildClient(seed: { items?: any[]; policy?: any; openReturns?: string[] } = {}) {
   const items = seed.items ?? []
   const openReturns = seed.openReturns ?? []
@@ -40,6 +45,7 @@ function buildClient(seed: { items?: any[]; policy?: any; openReturns?: string[]
           id: it.id,
           vendorEarnings: it.vendorEarnings,
           deliveredAt: it.deliveredAt,
+          deliveryConfirmedAt: it.deliveryConfirmedAt,
           order: it.order ? { createdAt: it.order.createdAt, completedAt: it.order.completedAt } : undefined,
         }))
       }),
@@ -64,7 +70,8 @@ const baseItem = (overrides: any = {}) => ({
   id: 'i1',
   storeId: 's1',
   vendorEarnings: 100,
-  deliveredAt: new Date('2026-10-23T10:00:00.000Z'),
+  deliveredAt: DELIVERED_FRIDAY,
+  deliveryConfirmedAt: null,
   paymentStatus: 'PAID',
   orderStatus: 'DELIVERED',
   source: 'ONLINE',
@@ -79,15 +86,16 @@ describe('computeStoreBalance business-day payouts (flag on)', () => {
 
   afterEach(() => {
     delete process.env.BUSINESS_DAY_PAYOUT_ENABLED
+    delete process.env.PAYOUT_HOLD_DAYS
   })
 
-  it('Friday 17:00 completed is eligible on Tuesday 17:00, not before', async () => {
+  it('delivered Friday auto-confirms Monday; eligible one business day later (Tuesday), not before', async () => {
     const item = baseItem({
-      order: { createdAt: new Date('2026-09-10T00:00:00.000Z'), completedAt: FRIDAY },
+      order: { createdAt: new Date('2026-09-10T00:00:00.000Z'), completedAt: TUESDAY },
     })
     const client = buildClient({ items: [item] }).client
 
-    const eligible = await computeStoreBalance(client, { storeId: 's1', now: TUESDAY })
+    const eligible = await computeStoreBalance(client, { storeId: 's1', now: TUESDAY, holdDays: 1 })
     expect(eligible.itemCount).toBe(1)
     expect(eligible.credits.toString()).toBe('100')
 
@@ -96,83 +104,171 @@ describe('computeStoreBalance business-day payouts (flag on)', () => {
     expect(notYet.credits.toString()).toBe('0')
   })
 
-  it('Thursday completed is eligible on Monday', async () => {
-    const thursday = new Date('2026-10-22T10:00:00.000Z')
-    const monday = new Date('2026-10-26T10:00:00.000Z')
+  it('holiday on the counted business day pushes eligibility to the next business day', async () => {
     const item = baseItem({
-      order: { createdAt: new Date('2026-09-10T00:00:00.000Z'), completedAt: thursday },
-    })
-    const client = buildClient({ items: [item] }).client
-    const b = await computeStoreBalance(client, { storeId: 's1', now: monday })
-    expect(b.itemCount).toBe(1)
-    expect(b.credits.toString()).toBe('100')
-  })
-
-  it('holiday Monday pushes Friday completion to Wednesday', async () => {
-    const item = baseItem({
-      order: { createdAt: new Date('2026-09-10T00:00:00.000Z'), completedAt: FRIDAY },
+      order: { createdAt: new Date('2026-09-10T00:00:00.000Z'), completedAt: TUESDAY },
     })
     const client = buildClient({
       items: [item],
-      policy: { systemCutoverTimestamp: CUTOVER, holidayList: ['2026-10-26'] },
+      policy: { systemCutoverTimestamp: CUTOVER, holidayList: ['2026-10-27'] },
     }).client
     const wednesday = new Date('2026-10-28T17:00:00.000Z')
-    const b = await computeStoreBalance(client, { storeId: 's1', now: wednesday })
+    const b = await computeStoreBalance(client, { storeId: 's1', now: wednesday, holdDays: 1 })
     expect(b.itemCount).toBe(1)
     expect(b.credits.toString()).toBe('100')
 
     const tuesday = new Date('2026-10-27T17:00:00.000Z')
-    const notYet = await computeStoreBalance(client, { storeId: 's1', now: tuesday })
+    const notYet = await computeStoreBalance(client, { storeId: 's1', now: tuesday, holdDays: 1 })
     expect(notYet.itemCount).toBe(0)
   })
 
-  it('completedAt null is not eligible', async () => {
+  it('completedAt null still eligible: hold is driven by per-item confirmation, not order completedAt', async () => {
     const item = baseItem({
       order: { createdAt: new Date('2026-09-10T00:00:00.000Z'), completedAt: null },
     })
     const client = buildClient({ items: [item] }).client
-    const b = await computeStoreBalance(client, { storeId: 's1', now: TUESDAY })
-    expect(b.itemCount).toBe(0)
-    expect(b.credits.toString()).toBe('0')
-  })
-
-  it('open return request blocks release', async () => {
-    const item = baseItem({
-      order: { createdAt: new Date('2026-09-10T00:00:00.000Z'), completedAt: FRIDAY },
-    })
-    const client = buildClient({ items: [item], openReturns: ['i1'] }).client
-    const b = await computeStoreBalance(client, { storeId: 's1', now: TUESDAY })
-    expect(b.itemCount).toBe(0)
-    expect(b.credits.toString()).toBe('0')
-  })
-
-  it('pre-cutover order keeps deliveredAt hold behaviour', async () => {
-    const item = baseItem({
-      deliveredAt: new Date('2026-10-20T10:00:00.000Z'),
-      order: { createdAt: new Date('2026-08-01T00:00:00.000Z'), completedAt: FRIDAY },
-    })
-    const client = buildClient({ items: [item] }).client
-    // holdDays default 7; deliveredAt Oct 20 + 7d = Oct 27. Eligible Oct 27.
-    const b = await computeStoreBalance(client, { storeId: 's1', now: TUESDAY })
+    const b = await computeStoreBalance(client, { storeId: 's1', now: TUESDAY, holdDays: 1 })
     expect(b.itemCount).toBe(1)
     expect(b.credits.toString()).toBe('100')
+  })
+
+  it('open return request blocks release (buyer reported not received)', async () => {
+    const item = baseItem({
+      order: { createdAt: new Date('2026-09-10T00:00:00.000Z'), completedAt: TUESDAY },
+    })
+    const client = buildClient({ items: [item], openReturns: ['i1'] }).client
+    const b = await computeStoreBalance(client, { storeId: 's1', now: TUESDAY, holdDays: 1 })
+    expect(b.itemCount).toBe(0)
+    expect(b.credits.toString()).toBe('0')
+  })
+
+  it('pre-cutover order uses calendar hold from confirmation', async () => {
+    const item = baseItem({
+      deliveredAt: new Date('2026-10-20T10:00:00.000Z'),
+      deliveryConfirmedAt: null,
+      order: { createdAt: new Date('2026-08-01T00:00:00.000Z'), completedAt: TUESDAY },
+    })
+    const client = buildClient({ items: [item] }).client
+    // confirmAt = Oct 20 + 3d = Oct 23; + 7d hold = Oct 30. Eligible Oct 30.
+    const eligible = await computeStoreBalance(client, { storeId: 's1', now: new Date('2026-10-30T10:00:00.000Z') })
+    expect(eligible.itemCount).toBe(1)
+    expect(eligible.credits.toString()).toBe('100')
+
+    const notYet = await computeStoreBalance(client, { storeId: 's1', now: new Date('2026-10-29T10:00:00.000Z') })
+    expect(notYet.itemCount).toBe(0)
+  })
+
+  it('uses policy autoConfirmDeliveryDays for the confirmation date', async () => {
+    const item = baseItem({
+      order: { createdAt: new Date('2026-09-10T00:00:00.000Z'), completedAt: TUESDAY },
+    })
+    const client = buildClient({
+      items: [item],
+      policy: { systemCutoverTimestamp: CUTOVER, holidayList: [], autoConfirmDeliveryDays: 5 },
+    }).client
+    // confirmAt = Oct 23 + 5d = Oct 28; + 1d hold = Oct 29. Eligible Oct 29.
+    const eligible = await computeStoreBalance(client, { storeId: 's1', now: new Date('2026-10-29T17:00:00.000Z'), holdDays: 1 })
+    expect(eligible.itemCount).toBe(1)
+    expect(eligible.credits.toString()).toBe('100')
+
+    const notYet = await computeStoreBalance(client, { storeId: 's1', now: new Date('2026-10-28T17:00:00.000Z'), holdDays: 1 })
+    expect(notYet.itemCount).toBe(0)
   })
 })
 
-describe('computeStoreBalance flag off behaves as before', () => {
+describe('computeStoreBalance multi-seller isolation (flag on)', () => {
   beforeEach(() => {
-    delete process.env.BUSINESS_DAY_PAYOUT_ENABLED
+    process.env.BUSINESS_DAY_PAYOUT_ENABLED = 'true'
     vi.clearAllMocks()
   })
 
-  it('ignores completedAt and uses deliveredAt hold', async () => {
+  afterEach(() => {
+    delete process.env.BUSINESS_DAY_PAYOUT_ENABLED
+    delete process.env.PAYOUT_HOLD_DAYS
+  })
+
+  it("one seller's delivery never makes the other seller's items payable", async () => {
+    const orderCreated = new Date('2026-09-10T00:00:00.000Z')
+    const orderCompleted = TUESDAY // order-level completion; must not leak to sibling items
+    const items = [
+      // seller A: delivered, auto-confirmed Monday, +1 business day = Tuesday => eligible
+      { id: 'iA', storeId: 'sA', vendorEarnings: 100, deliveredAt: DELIVERED_FRIDAY, deliveryConfirmedAt: null, paymentStatus: 'PAID', orderStatus: 'DELIVERED', source: 'ONLINE', order: { createdAt: orderCreated, completedAt: orderCompleted } },
+      // seller B: not delivered by seller B (deliveredAt null) => must NOT be payable even though the order completed
+      { id: 'iB', storeId: 'sB', vendorEarnings: 50, deliveredAt: null, deliveryConfirmedAt: null, paymentStatus: 'PAID', orderStatus: 'DELIVERED', source: 'ONLINE', order: { createdAt: orderCreated, completedAt: orderCompleted } },
+    ]
+    const client = buildClient({ items }).client
+
+    const a = await computeStoreBalance(client, { storeId: 'sA', now: TUESDAY, holdDays: 1 })
+    expect(a.itemCount).toBe(1)
+    expect(a.credits.toString()).toBe('100')
+
+    const b = await computeStoreBalance(client, { storeId: 'sB', now: TUESDAY, holdDays: 1 })
+    expect(b.itemCount).toBe(0)
+    expect(b.credits.toString()).toBe('0')
+  })
+
+  it('sibling seller delivering later does not retroactively pay the first seller early', async () => {
+    const orderCreated = new Date('2026-09-10T00:00:00.000Z')
+    const items = [
+      { id: 'iA', storeId: 'sA', vendorEarnings: 100, deliveredAt: DELIVERED_FRIDAY, deliveryConfirmedAt: null, paymentStatus: 'PAID', orderStatus: 'DELIVERED', source: 'ONLINE', order: { createdAt: orderCreated, completedAt: TUESDAY } },
+      { id: 'iB', storeId: 'sB', vendorEarnings: 50, deliveredAt: new Date('2026-10-26T10:00:00.000Z'), deliveryConfirmedAt: null, paymentStatus: 'PAID', orderStatus: 'DELIVERED', source: 'ONLINE', order: { createdAt: orderCreated, completedAt: TUESDAY } },
+    ]
+    const client = buildClient({ items }).client
+    // Monday Oct 26: seller A eligible (confirmAt Mon + 1 business day = Tue? no: now is Mon).
+    // confirmAt A = Mon Oct 26; +1 business day = Tue Oct 27. Now Mon Oct 26 => not yet.
+    const monday = new Date('2026-10-26T17:00:00.000Z')
+    const a = await computeStoreBalance(client, { storeId: 'sA', now: monday, holdDays: 1 })
+    expect(a.itemCount).toBe(0)
+    // seller B: delivered Mon Oct 26, confirmAt Thu Oct 29 (+3d); +1 = Fri Oct 30. Not eligible Mon.
+    const b = await computeStoreBalance(client, { storeId: 'sB', now: monday, holdDays: 1 })
+    expect(b.itemCount).toBe(0)
+  })
+})
+
+describe('computeStoreBalance flag off behaves as before (calendar hold from confirmation)', () => {
+  beforeEach(() => {
+    delete process.env.BUSINESS_DAY_PAYOUT_ENABLED
+    delete process.env.PAYOUT_HOLD_DAYS
+    vi.clearAllMocks()
+  })
+
+  it('eligibility starts at effective confirmation (deliveredAt + auto-confirm days), then hold', async () => {
     const item = baseItem({
       deliveredAt: new Date('2026-10-20T10:00:00.000Z'),
-      order: { createdAt: new Date('2026-09-10T00:00:00.000Z'), completedAt: FRIDAY },
+      order: { createdAt: new Date('2026-09-10T00:00:00.000Z'), completedAt: TUESDAY },
     })
     const client = buildClient({ items: [item] }).client
-    const b = await computeStoreBalance(client, { storeId: 's1', now: TUESDAY, holdDays: 7 })
+    // confirmAt = Oct 20 + 3d = Oct 23; holdDays 7 => eligible Oct 30.
+    const b = await computeStoreBalance(client, { storeId: 's1', now: new Date('2026-10-30T10:00:00.000Z'), holdDays: 7 })
     expect(b.itemCount).toBe(1)
     expect(b.credits.toString()).toBe('100')
+
+    const notYet = await computeStoreBalance(client, { storeId: 's1', now: new Date('2026-10-29T10:00:00.000Z'), holdDays: 7 })
+    expect(notYet.itemCount).toBe(0)
+  })
+
+  it('buyer explicit deliveryConfirmedAt starts the hold immediately', async () => {
+    const confirmedAt = new Date('2026-10-20T10:00:00.000Z')
+    const item = baseItem({
+      deliveredAt: new Date('2026-10-15T10:00:00.000Z'),
+      deliveryConfirmedAt: confirmedAt,
+      order: { createdAt: new Date('2026-09-10T00:00:00.000Z'), completedAt: TUESDAY },
+    })
+    const client = buildClient({ items: [item] }).client
+    // confirmAt = deliveryConfirmedAt = Oct 20; holdDays 0 => eligible Oct 20.
+    const b = await computeStoreBalance(client, { storeId: 's1', now: new Date('2026-10-20T10:00:00.000Z'), holdDays: 0 })
+    expect(b.itemCount).toBe(1)
+    expect(b.credits.toString()).toBe('100')
+  })
+
+  it('not delivered yet (no deliveredAt, no confirmation) is not eligible', async () => {
+    const item = baseItem({
+      deliveredAt: null,
+      order: { createdAt: new Date('2026-09-10T00:00:00.000Z'), completedAt: TUESDAY },
+    })
+    const client = buildClient({ items: [item] }).client
+    const b = await computeStoreBalance(client, { storeId: 's1', now: TUESDAY, holdDays: 0 })
+    expect(b.itemCount).toBe(0)
+    expect(b.credits.toString()).toBe('0')
   })
 })

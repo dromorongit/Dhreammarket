@@ -82,6 +82,70 @@ describe('checkReturnEligibility', () => {
     assertIneligible(r, 'INVALID_DELIVERY_DATE')
   })
 
+  it('falls back to order.createdAt when deliveredAt is null', () => {
+    const createdAt = new Date('2026-10-20T10:00:00.000Z')
+    const r = checkReturnEligibility(
+      baseInput({ item: { deliveredAt: null }, order: { createdAt }, returnType: 'NOT_RECEIVED' })
+    )
+    expect(r.eligible).toBe(true)
+    expect((r as any).maxRefundAmount.toString()).toBe('100')
+  })
+
+  it('falls back to order.createdAt when deliveredAt is in the future', () => {
+    const createdAt = new Date('2026-10-20T10:00:00.000Z')
+    const r = checkReturnEligibility(
+      baseInput({
+        item: { deliveredAt: new Date(NOW.getTime() + 86400000) },
+        order: { createdAt },
+        returnType: 'NOT_RECEIVED',
+      })
+    )
+    expect(r.eligible).toBe(true)
+  })
+
+  it('is still INVALID_DELIVERY_DATE when deliveredAt is null and createdAt is missing', () => {
+    const r = checkReturnEligibility(
+      baseInput({ item: { deliveredAt: null }, order: { createdAt: null }, returnType: 'NOT_RECEIVED' })
+    )
+    assertIneligible(r, 'INVALID_DELIVERY_DATE')
+  })
+
+  it('does not fall back to createdAt for non-NOT_RECEIVED types with null deliveredAt', () => {
+    const r = checkReturnEligibility(
+      baseInput({ item: { deliveredAt: null }, order: { createdAt: new Date('2026-10-20T10:00:00.000Z') }, returnType: 'DAMAGED' })
+    )
+    assertIneligible(r, 'INVALID_DELIVERY_DATE')
+  })
+
+  it('does not fall back to createdAt for non-NOT_RECEIVED types with future deliveredAt', () => {
+    const r = checkReturnEligibility(
+      baseInput({
+        item: { deliveredAt: new Date(NOW.getTime() + 86400000) },
+        order: { createdAt: new Date('2026-10-20T10:00:00.000Z') },
+        returnType: 'DAMAGED',
+      })
+    )
+    assertIneligible(r, 'INVALID_DELIVERY_DATE')
+  })
+
+  it('NOT_RECEIVED on an undelivered order is NOT_DELIVERED, not eligible via the createdAt fallback', () => {
+    const r = checkReturnEligibility(
+      baseInput({
+        item: { deliveredAt: null },
+        order: { status: 'PENDING', createdAt: new Date('2026-10-20T10:00:00.000Z') },
+        returnType: 'NOT_RECEIVED',
+      })
+    )
+    assertIneligible(r, 'NOT_DELIVERED')
+  })
+
+  it('other return types on undelivered orders are NOT_DELIVERED', () => {
+    for (const s of ['PENDING', 'PAID', 'CANCELLED']) {
+      const r = checkReturnEligibility(baseInput({ order: { status: s }, returnType: 'DAMAGED' }))
+      assertIneligible(r, 'NOT_DELIVERED')
+    }
+  })
+
   it('NOT_DELIVERED for non-delivered order statuses', () => {
     for (const s of ['PENDING', 'PAID', 'CANCELLED', 'REFUNDED']) {
       const r = checkReturnEligibility(baseInput({ order: { status: s } }))

@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client'
+import { Prisma, ReturnReason } from '@prisma/client'
 import { Caps } from '@/lib/refunds/process-refund'
 import { windowDaysForRegion } from './location-window'
 import type { EligibilityReason, EligibilityResult } from './types'
@@ -35,6 +35,7 @@ export type CheckReturnEligibilityInput = {
   product: Product
   existingRequests: ExistingRequest[]
   alreadyRefunded?: number | string | Prisma.Decimal
+  returnType?: ReturnReason
   now: Date | string | number
   windowDays: number
   isLocationReturnWindowEnabled?: boolean
@@ -75,10 +76,23 @@ export function checkReturnEligibility(
         : item.deliveredAt
         ? new Date(item.deliveredAt)
         : null
-    if (!deliveredAt || deliveredAt.getTime() > nowDate.getTime()) {
-      return { eligible: false, reason: 'INVALID_DELIVERY_DATE' }
+    if (deliveredAt && deliveredAt.getTime() <= nowDate.getTime()) {
+      windowStart = deliveredAt
+    } else {
+      // A missing delivery timestamp must not block a "not received" report on
+      // an order the seller has already marked delivered. The createdAt fallback
+      // is scoped to NOT_RECEIVED so other return types can never be opened on an
+      // undelivered order, and a "not received" report is only measured from a
+      // real event (order creation) rather than being blocked outright.
+      if (input.returnType !== 'NOT_RECEIVED') {
+        return { eligible: false, reason: 'INVALID_DELIVERY_DATE' }
+      }
+      const fallback = order.createdAt ? new Date(order.createdAt) : null
+      if (!fallback || fallback.getTime() > nowDate.getTime()) {
+        return { eligible: false, reason: 'INVALID_DELIVERY_DATE' }
+      }
+      windowStart = fallback
     }
-    windowStart = deliveredAt
   }
 
   if (order.status !== 'DELIVERED' && order.status !== 'COMPLETED') {

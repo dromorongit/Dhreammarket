@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client'
+import { Prisma, type ReturnReason } from '@prisma/client'
 import { createRefund } from '@/lib/refunds'
 import { Caps } from '@/lib/refunds/process-refund'
 import { toPesewas, pesewasToGhs } from '@/lib/refunds/process-refund'
@@ -153,6 +153,7 @@ export async function openReturn(client: any, input: OpenReturnInput, nowArg?: a
     product: { isReturnable: product.isReturnable },
     existingRequests: existingRequests.map((r: any) => ({ status: r.status, orderItemId: r.orderItemId })),
     alreadyRefunded,
+    returnType: reason as ReturnReason,
     now,
     windowDays,
     isLocationReturnWindowEnabled: locationEnabled,
