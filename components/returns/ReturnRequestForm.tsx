@@ -60,7 +60,11 @@ export function ReturnRequestForm({
 
     setSending(true)
     try {
-      const body: any = { orderItemId, reason, requestedAmount }
+      const body: any = {
+        orderItemId,
+        reason,
+        amounts: { [orderItemId]: requestedAmount },
+      }
       if (itemQuantity > 1) body.quantity = Number(quantity)
       const response = await fetch('/api/returns', {
         method: 'POST',
@@ -76,7 +80,7 @@ export function ReturnRequestForm({
       }
 
       if (response.ok) {
-        setSuccessId(json.returnRequest?.id ?? null)
+        setSuccessId(json.returnRequests?.[0]?.id ?? null)
         return
       }
 

@@ -273,6 +273,290 @@ export async function openReturn(client: any, input: OpenReturnInput, nowArg?: a
   return result
 }
 
+export type OpenReturnsInput = {
+  customerId: string
+  orderItemIds: string[]
+  reason?: string
+  quantity?: number
+  /** Per-item requested amounts, keyed by order item id. Omitted items default to their share of what was paid. */
+  amounts?: Record<string, number | string>
+  attachments?: { url: string; publicId?: string; mimeType?: string; sizeBytes?: number }[]
+  now?: any
+  windowDays?: number
+  vendorResponseHours?: number
+}
+
+/**
+ * Open one return case per selected item in a single transaction, so several
+ * cases are all-or-nothing and a resubmit never creates duplicates.
+ *
+ * Each item's amount is calculated on the server from what was paid for it
+ * (the pro-rata share of the payment for that item, minus anything already
+ * refunded), unless the caller supplies a separate amount for the item capped
+ * at that value. Because per-item caps share the payment exactly, the total
+ * claimed can never exceed what the buyer paid.
+ */
+export async function openReturns(client: any, input: OpenReturnsInput, nowArg?: any) {
+  assertKnownFields(input, ['customerId', 'orderItemIds', 'reason', 'quantity', 'amounts', 'attachments', 'now', 'windowDays', 'vendorResponseHours'])
+  const now = resolveNow(input, nowArg)
+  const customerId = input.customerId
+  const rawIds = input.orderItemIds
+  if (!customerId || !Array.isArray(rawIds) || rawIds.length === 0) {
+    throw createReturnError(400, 'customerId and orderItemIds are required', 'INVALID_INPUT')
+  }
+  const orderItemIds = [...new Set(rawIds.filter((id: unknown) => typeof id === 'string').map((id: string) => id.trim()))]
+  if (orderItemIds.length === 0) {
+    throw createReturnError(400, 'customerId and orderItemIds are required', 'INVALID_INPUT')
+  }
+
+  const reason = normalizeReason(input.reason)
+  const quantity = Number(input.quantity ?? 1)
+  if (!Number.isInteger(quantity) || quantity < 1) throw createReturnError(400, 'quantity must be positive integer', 'INVALID_QUANTITY')
+
+  const rawAmounts = input.amounts
+  const amounts = new Map<string, number>()
+  if (rawAmounts !== undefined && rawAmounts !== null) {
+    if (typeof rawAmounts !== 'object' || Array.isArray(rawAmounts)) {
+      throw createReturnError(400, 'amounts must be an object mapping order item IDs to amounts', 'INVALID_INPUT')
+    }
+    for (const [id, value] of Object.entries(rawAmounts)) {
+      const parsed = Number(value)
+      if (!Number.isFinite(parsed) || parsed <= 0) throw createReturnError(400, `Amount for ${id} must be positive`, 'INVALID_AMOUNT')
+      if (Math.round(parsed * 100) / 100 !== parsed) throw createReturnError(400, `Amount for ${id} must have at most 2 decimals`, 'INVALID_AMOUNT')
+      amounts.set(id, parsed)
+    }
+  }
+
+  // Validate every item belongs to the logged-in buyer before opening any case.
+  const items = await client.orderItem.findMany({
+    where: { id: { in: orderItemIds } },
+    select: {
+      id: true,
+      price: true,
+      quantity: true,
+      deliveredAt: true,
+      productId: true,
+      orderId: true,
+      order: {
+        select: {
+          id: true,
+          userId: true,
+          status: true,
+          paymentStatus: true,
+          total: true,
+          createdAt: true,
+          completedAt: true,
+          customerRegion: true,
+          payment: { select: { id: true, amount: true } },
+          items: { select: { id: true, price: true, quantity: true } },
+          refunds: { select: { amount: true, status: true, orderItemId: true } },
+        },
+      },
+      product: { select: { id: true, isReturnable: true, store: { select: { userId: true, name: true } } } },
+      returnRequests: { select: { id: true, status: true } },
+    },
+  })
+  const foundIds = new Set(items.map((i: any) => i.id))
+  const missing = orderItemIds.filter((id: string) => !foundIds.has(id))
+  if (missing.length > 0) {
+    throw createReturnError(404, 'Order item not found or access denied', 'NOT_FOUND')
+  }
+  const notOwned = items.filter((i: any) => i.order?.userId !== customerId)
+  if (notOwned.length > 0) {
+    throw createReturnError(404, 'Order item not found or access denied', 'NOT_FOUND')
+  }
+
+  const locationEnabled = isLocationReturnWindowEnabled()
+  const policy = await getPolicy()
+  const cutover = policy.systemCutoverTimestamp
+  const windowDays = input.windowDays ?? getReturnWindowDays()
+
+  // Group items by order so caps are computed per order off what was paid.
+  const byOrder = new Map<string, { order: any; items: any[] }>()
+  for (const item of items) {
+    const entry = byOrder.get(item.orderId) ?? { order: item.order, items: [] }
+    entry.items.push(item)
+    byOrder.set(item.orderId, entry)
+  }
+
+  const perItem: Array<{
+    item: any
+    order: any
+    product: any
+    maxRefundAmount: number
+    requestedAmount: number
+    itemWindowDays: number
+    businessDayRule: boolean
+    postCutover: boolean
+  }> = []
+  const claimedByOrder = new Map<string, number>()
+
+  for (const item of items) {
+    const order = item.order
+    const product = item.product
+    const postCutover =
+      cutover != null &&
+      order.createdAt != null &&
+      new Date(order.createdAt).getTime() >= new Date(cutover).getTime()
+    const itemWindowDays = locationEnabled && postCutover ? windowDaysForRegion(order) : windowDays
+
+    const refunds = order.refunds || []
+    const alreadyRefunded = (refunds || [])
+      .filter((r: any) => r.orderItemId === item.id && r.status !== 'FAILED')
+      .reduce((s: number, r: any) => s + Number(r.amount), 0)
+
+    const elig = checkReturnEligibility({
+      item: { id: item.id, price: item.price, quantity: item.quantity, deliveredAt: item.deliveredAt },
+      order: {
+        id: order.id,
+        status: order.status,
+        paymentStatus: order.paymentStatus,
+        total: order.total,
+        createdAt: order.createdAt,
+        completedAt: order.completedAt,
+        customerRegion: order.customerRegion,
+        items: (order.items || []).map((i: any) => ({ id: i.id, price: i.price, quantity: i.quantity })),
+        payment: order.payment ? { id: order.payment.id, amount: order.payment.amount } : null,
+        refunds,
+      },
+      product: { isReturnable: product.isReturnable },
+      existingRequests: (item.returnRequests || []).map((r: any) => ({ status: r.status, orderItemId: r.orderItemId })),
+      alreadyRefunded,
+      returnType: reason as ReturnReason,
+      now,
+      windowDays: itemWindowDays,
+      isLocationReturnWindowEnabled: locationEnabled,
+      systemCutoverTimestamp: cutover,
+    })
+
+    if (!elig.eligible) throw createReturnError(409, elig.reason, elig.reason)
+
+    const maxRefundAmount = Number(elig.maxRefundAmount.toString())
+    let requestedAmount = maxRefundAmount
+    if (amounts.has(item.id)) {
+      requestedAmount = amounts.get(item.id)!
+    }
+    if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) throw createReturnError(400, 'Requested amount must be positive', 'INVALID_AMOUNT')
+    if (Math.round(requestedAmount * 100) / 100 !== requestedAmount) throw createReturnError(400, 'Requested amount must have at most 2 decimals', 'INVALID_AMOUNT')
+    if (toPesewas(requestedAmount) > toPesewas(maxRefundAmount)) throw createReturnError(400, 'Requested amount exceeds max refundable', 'ITEM_CAP_EXCEEDED')
+
+    // Total claims for one order may never exceed what the buyer paid for it.
+    const paymentPesewas = toPesewas(order.payment?.amount ?? order.total ?? 0)
+    const claimed = (claimedByOrder.get(order.id) ?? 0) + toPesewas(requestedAmount)
+    if (claimed > paymentPesewas) {
+      throw createReturnError(400, 'Total claims exceed the amount paid for this order', 'PAYMENT_CAP_EXCEEDED')
+    }
+    claimedByOrder.set(order.id, claimed)
+
+    const businessDayRule = isBusinessDayReturnReviewEnabled() && postCutover
+    perItem.push({ item, order, product, maxRefundAmount, requestedAmount, itemWindowDays, businessDayRule, postCutover })
+  }
+
+  const vendorResponseHours = input.vendorResponseHours ?? getVendorResponseHours()
+
+  const result = await client.$transaction(async (tx: any) => {
+    const created: any[] = []
+    for (const entry of perItem) {
+      const { item, order, requestedAmount } = entry
+      // Re-check for an open request inside the lock: a resubmit must not
+      // create a duplicate, and one blocked item aborts the whole batch.
+      const open = await tx.returnRequest.findFirst({
+        where: { orderItemId: item.id, status: { in: OPEN_STATUSES } },
+      })
+      if (open) throw createReturnError(409, 'OPEN_REQUEST_EXISTS', 'OPEN_REQUEST_EXISTS')
+
+      let escalationDeadline = new Date(now.getTime() + vendorResponseHours * 60 * 60 * 1000)
+      if (entry.businessDayRule) {
+        const holidays = Array.isArray(policy.holidayList) ? policy.holidayList : []
+        escalationDeadline = addBusinessDays(now, 1, holidays)
+      }
+
+      const windowStart = entry.postCutover ? (order.completedAt ? new Date(order.completedAt) : null) : (item.deliveredAt ? new Date(item.deliveredAt) : null)
+      const policySnapshot: any = {
+        windowDays: entry.itemWindowDays,
+        vendorResponseHours,
+        deliveredAt: item.deliveredAt,
+        windowStart: windowStart ? windowStart.toISOString() : null,
+        region: entry.postCutover ? (order.customerRegion ?? null) : null,
+        ruleVersion: entry.postCutover ? LOCATION_WINDOW_RULE_VERSION : null,
+        requestedAmount: requestedAmount.toFixed(2),
+        maxRefundAmount: entry.maxRefundAmount.toFixed(2),
+      }
+      if (entry.businessDayRule) {
+        policySnapshot.businessDayRule = true
+        policySnapshot.businessDays = 1
+        policySnapshot.returnReviewRuleVersion = 'business-day-1'
+      }
+
+      const rr = await tx.returnRequest.create({
+        data: {
+          orderItemId: item.id,
+          customerId,
+          status: 'PENDING',
+          reason,
+          returnRequired: true,
+          quantity,
+          policySnapshot,
+          escalationDeadline,
+        },
+      })
+
+      await tx.returnRequestEvent.create({
+        data: {
+          returnRequestId: rr.id,
+          eventType: 'RETURN_OPENED',
+          note: null,
+          createdBy: customerId,
+        },
+      })
+
+      if (Array.isArray(input.attachments)) {
+        for (const a of input.attachments) {
+          await tx.returnRequestAttachment.create({
+            data: {
+              returnRequestId: rr.id,
+              url: a.url,
+              publicId: a.publicId ?? null,
+              mimeType: a.mimeType ?? null,
+              sizeBytes: a.sizeBytes ?? null,
+            },
+          })
+        }
+      }
+
+      created.push(rr)
+    }
+    return created
+  })
+
+  // audit + notifications after commit (best effort)
+  for (const rr of result) {
+    try {
+      await createAuditLog({
+        userId: customerId,
+        userRole: 'CUSTOMER',
+        action: 'ORDER_REFUND_REQUESTED',
+        entityType: 'ORDER_ITEM',
+        entityId: rr.orderItemId,
+        afterData: { returnRequestId: rr.id, status: rr.status },
+      })
+    } catch { /* ignore */ }
+  }
+  for (const entry of perItem) {
+    const storeOwnerId = entry.product?.store?.userId
+    if (!storeOwnerId) continue
+    try {
+      await notifyStoreOwnerOfReturnOpened({
+        orderRef: `#${entry.order.id.slice(-8).toUpperCase()}`,
+        storeOwnerId,
+        businessDayRule: entry.businessDayRule,
+      })
+    } catch { /* ignore */ }
+  }
+
+  return result
+}
+
 const RETURN_REQUESTED_VENDOR_BODY =
   'A customer has requested a return on order {orderNumber}. Open your returns page to approve or reject it.'
 const RETURN_REQUESTED_BUSINESS_DAY_APPEND = ' Please respond within 1 business day.'

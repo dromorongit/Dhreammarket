@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useCallback } from 'react'
+import { useEffect, useState, useCallback } from 'react'
 import Link from 'next/link'
 import { Button } from '@/components/Button'
 import { parseAmountToPesewas, formatGhs } from '@/lib/returns/ui/amount'
@@ -43,46 +43,83 @@ export function MultiReturnRequestForm({
     new Set(eligibleItems.map((i) => i.id).filter((id) => preselectedIds.has(id)))
   )
   const [reason, setReason] = useState(defaultReason ?? REASON_ORDER[0])
-  const [requestedAmount, setRequestedAmount] = useState('')
+  // One amount per item, defaulting to that item's own share of what was paid.
+  const [amounts, setAmounts] = useState<Record<string, string>>({})
   const [sending, setSending] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<ReturnFormFieldErrors>({})
   const [serverError, setServerError] = useState<{ message: string; action?: string } | null>(null)
   const [successIds, setSuccessIds] = useState<string[]>([])
   const [submitted, setSubmitted] = useState(false)
 
-  const maxPesewasForSelected = useCallback(() => {
-    let min = Infinity
+  useEffect(() => {
+    const next: Record<string, string> = { ...amounts }
+    let changed = false
     for (const id of selectedIds) {
-      const item = items.find((i) => i.id === id)
-      if (item) {
-        const r = parseAmountToPesewas(item.maxRefundAmount)
-        if (r.kind === 'ok' && r.pesewas < min) min = r.pesewas
+      if (!(id in next)) {
+        const item = items.find((i) => i.id === id)
+        next[id] = item?.maxRefundAmount ?? ''
+        changed = true
       }
     }
+    if (changed) setAmounts(next)
+  }, [selectedIds, items, amounts])
+
+  const itemMaxPesewas = useCallback((id: string): number => {
+    const item = items.find((i) => i.id === id)
+    if (!item) return 0
+    const r = parseAmountToPesewas(item.maxRefundAmount)
+    return r.kind === 'ok' ? r.pesewas : 0
+  }, [items])
+
+  const overallMaxPesewas = useCallback(() => {
+    let min = Infinity
+    for (const id of selectedIds) {
+      const r = itemMaxPesewas(id)
+      if (r < min) min = r
+    }
     return min === Infinity ? 0 : min
-  }, [selectedIds, items])
+  }, [selectedIds, itemMaxPesewas])
 
   const defaultAmount = useCallback(() => {
-    const max = maxPesewasForSelected()
+    const max = overallMaxPesewas()
     return max > 0 ? (max / 100).toFixed(2) : '0'
-  }, [maxPesewasForSelected])
+  }, [overallMaxPesewas])
 
   const validate = useCallback((): boolean => {
     if (selectedIds.size === 0) {
       setFieldErrors({ reason: 'Select at least one item.' })
       return false
     }
-    const result = validateReturnForm({
-      reason,
-      requestedAmount,
-      quantity: 1,
-      itemQuantity: 1,
-      maxPesewas: maxPesewasForSelected(),
-      maxRefundAmount: defaultAmount(),
-    })
-    setFieldErrors(result.fieldErrors)
-    return result.ok
-  }, [selectedIds, reason, requestedAmount, maxPesewasForSelected, defaultAmount])
+    let ok = true
+    const fieldErrors: ReturnFormFieldErrors = {}
+    if (!reason) {
+      fieldErrors.reason = 'Select a reason for the return'
+      ok = false
+    }
+    for (const id of selectedIds) {
+      const item = items.find((i) => i.id === id)
+      const maxPesewas = itemMaxPesewas(id)
+      const result = validateReturnForm({
+        reason,
+        requestedAmount: amounts[id] ?? '',
+        quantity: 1,
+        itemQuantity: 1,
+        maxPesewas,
+        maxRefundAmount: item?.maxRefundAmount ?? '0',
+      })
+      if (!result.ok) {
+        ok = false
+        if (result.fieldErrors.amount) {
+          fieldErrors.amount = `${item?.name ?? id}: ${result.fieldErrors.amount}`
+        }
+        if (result.fieldErrors.reason && !fieldErrors.reason) {
+          fieldErrors.reason = result.fieldErrors.reason
+        }
+      }
+    }
+    setFieldErrors(fieldErrors)
+    return ok
+  }, [selectedIds, reason, amounts, items, itemMaxPesewas])
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -95,7 +132,7 @@ export function MultiReturnRequestForm({
       const body: any = {
         orderItemIds: Array.from(selectedIds),
         reason,
-        requestedAmount,
+        amounts,
       }
       const response = await fetch('/api/returns', {
         method: 'POST',
@@ -122,6 +159,10 @@ export function MultiReturnRequestForm({
       }
       if (response.status === 400 && code === 'INVALID_AMOUNT') {
         setFieldErrors({ amount: 'The requested amount is invalid.' })
+        return
+      }
+      if (response.status === 400 && code === 'PAYMENT_CAP_EXCEEDED') {
+        setFieldErrors({ amount: 'The total claimed exceeds what was paid for this order.' })
         return
       }
       setServerError(apiErrorToCopy(response.status, code))
@@ -235,6 +276,17 @@ export function MultiReturnRequestForm({
                     Max refundable: {formatGhs(item.maxRefundAmount)}
                   </p>
                 </div>
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">Refund amount</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={amounts[item.id] ?? item.maxRefundAmount}
+                    onChange={(e) => setAmounts({ ...amounts, [item.id]: e.target.value })}
+                    className="block w-full rounded border border-slate-200 bg-white/80 px-2 py-1.5 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-royal-blue"
+                    disabled={sending}
+                  />
+                </div>
               </div>
             )
           })}
@@ -242,25 +294,14 @@ export function MultiReturnRequestForm({
       </div>
 
       <div>
-        <label htmlFor="return-amount" className="block text-sm font-medium text-slate-700">
-          Requested refund amount (per item)
+        <label className="block text-sm font-medium text-slate-700 mb-2">
+          Each case holds that item&rsquo;s money until the return is resolved. The total you claim can never exceed
+          what you paid for this order.
         </label>
-        <p className="text-xs text-slate-500 mb-2">
-          Maximum refundable per selected item: {formatGhs(defaultAmount())}. You can request a partial refund.
+        <p className="text-xs text-slate-500">
+          Most you can claim for the selected items: {formatGhs(defaultAmount())} per item at most (each item capped at
+          its own share of what was paid).
         </p>
-        <input
-          id="return-amount"
-          type="text"
-          inputMode="decimal"
-          defaultValue={defaultAmount()}
-          onChange={(e) => setRequestedAmount(e.target.value)}
-          className="block w-full rounded-2xl border border-slate-200 bg-white/80 px-6 py-4 text-base text-slate-900 focus:outline-none focus:ring-2 focus:ring-royal-blue/50 focus:border-royal-blue disabled:bg-slate-50 disabled:text-slate-400 cursor-not-allowed"
-          disabled={sending}
-          aria-describedby={amountError ? 'amount-error' : undefined}
-        />
-        {amountError && (
-          <p id="amount-error" className="text-sm text-rose-600 mt-1" role="alert">{amountError}</p>
-        )}
       </div>
 
       <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">

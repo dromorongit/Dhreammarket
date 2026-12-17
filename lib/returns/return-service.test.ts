@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
   openReturn,
+  openReturns,
   vendorRespond,
   adminDecide,
   escalate,
@@ -199,6 +200,154 @@ function buildClient({ item, existingRequests = [], txLockedStatus = null, seq }
   return { client, events, requests, calls: client.calls }
 }
 
+function buildMultiClient({ existingRequests = [], txLockedStatus = null }: any = {}) {
+  const order = {
+    id: ORDER,
+    userId: CUSTOMER,
+    status: 'DELIVERED',
+    paymentStatus: 'PAID',
+    total: 100,
+    createdAt: new Date('2026-10-20T10:00:00.000Z'),
+    completedAt: undefined,
+    customerRegion: undefined,
+    payment: { id: 'pay_1', amount: 100 },
+    items: [
+      { id: 'i1', price: 60, quantity: 1 },
+      { id: 'i2', price: 40, quantity: 1 },
+    ],
+    refunds: [],
+  }
+  const baseItems = [
+    { id: 'i1', price: 60, quantity: 1, deliveredAt: new Date('2026-10-20T10:00:00.000Z'), productId: 'p_1', orderId: ORDER, product: { id: 'p_1', isReturnable: true }, order },
+    { id: 'i2', price: 40, quantity: 1, deliveredAt: new Date('2026-10-20T10:00:00.000Z'), productId: 'p_2', orderId: ORDER, product: { id: 'p_2', isReturnable: true }, order },
+  ]
+  const byId = new Map<string, any>(baseItems.map((b) => [b.id, b]))
+  const requests: any[] = existingRequests.map((r: any) => ({ ...r }))
+  const events: any[] = []
+  const fullRequest = (r: any) => {
+    const base = byId.get(r.orderItemId)
+    return {
+      ...r,
+      orderItem: {
+        id: base.id,
+        orderId: base.orderId,
+        price: base.price,
+        quantity: base.quantity,
+        deliveredAt: base.deliveredAt,
+        order,
+        product: base.product,
+      },
+    }
+  }
+  const client: any = {
+    calls: [] as string[],
+    orderItem: {
+      findUnique: vi.fn(async (args: any) => {
+        client.calls.push('orderItem.findUnique')
+        const base = byId.get(args?.where?.id)
+        if (!base) return null
+        return { ...base, returnRequests: requests.filter((rr) => rr.orderItemId === base.id) }
+      }),
+      findMany: vi.fn(async (args: any) => {
+        client.calls.push('orderItem.findMany')
+        const wanted = args?.where?.id?.in ?? baseItems.map((b) => b.id)
+        return baseItems
+          .filter((base) => wanted.includes(base.id))
+          .map((base) => ({ ...base, returnRequests: requests.filter((rr) => rr.orderItemId === base.id) }))
+      }),
+    },
+    returnRequest: {
+      findMany: vi.fn(async (args: any) => {
+        client.calls.push('returnRequest.findMany')
+        const where = args?.where ?? {}
+        return requests.filter((r) => (where.orderItemId !== undefined ? r.orderItemId === where.orderItemId : true))
+      }),
+      findUnique: vi.fn(async (args: any) => {
+        client.calls.push('returnRequest.findUnique')
+        const found = requests.find((r) => r.id === args?.where?.id)
+        return found ? fullRequest(found) : null
+      }),
+      findFirst: vi.fn(async (args: any) => {
+        client.calls.push('returnRequest.findFirst')
+        const where = args?.where ?? {}
+        return (
+          requests.find((r) => {
+            if (where.orderItemId !== undefined && r.orderItemId !== where.orderItemId) return false
+            if (where.status?.in !== undefined && !where.status.in.includes(r.status)) return false
+            return true
+          }) ?? null
+        )
+      }),
+      create: vi.fn(async (args: any) => {
+        client.calls.push('returnRequest.create')
+        const id = 'rr_' + (requests.length + 1)
+        const r = { id, ...args.data, status: args.data.status }
+        requests.push(r)
+        return r
+      }),
+      update: vi.fn(async (args: any) => {
+        client.calls.push('returnRequest.update')
+        const idx = requests.findIndex((r) => r.id === args.where.id)
+        if (idx === -1) return null
+        requests[idx] = { ...requests[idx], ...args.data }
+        return requests[idx]
+      }),
+    },
+    returnRequestEvent: {
+      create: vi.fn(async (args: any) => {
+        client.calls.push('returnRequestEvent.create')
+        events.push(args.data)
+        return args.data
+      }),
+    },
+    returnRequestAttachment: {
+      create: vi.fn(async (args: any) => {
+        client.calls.push('returnRequestAttachment.create')
+        return args.data
+      }),
+    },
+    refund: {
+      findFirst: vi.fn(async () => null),
+    },
+    $queryRaw: vi.fn(async () => []),
+    $transaction: vi.fn(async (callback: any) => {
+      const tx: any = {
+        returnRequest: {
+          findFirst: vi.fn(async (args: any) => {
+            const where = args?.where ?? {}
+            const base = txLockedStatus ?? 'PENDING'
+            const r = requests.find((rr) => rr.orderItemId === where.orderItemId && where.status?.in.includes(rr.status))
+            if (!r) return null
+            return { ...fullRequest(r), status: base }
+          }),
+          findUnique: vi.fn(async (args: any) => {
+            const r = requests.find((rr) => rr.id === args?.where?.id)
+            if (!r) return null
+            return { ...fullRequest(r), status: txLockedStatus ?? r.status }
+          }),
+          create: vi.fn(async (args: any) => {
+            const id = 'rr_' + (requests.length + 1)
+            const r = { id, ...args.data }
+            requests.push(r)
+            return r
+          }),
+          update: vi.fn(async (args: any) => {
+            const idx = requests.findIndex((r) => r.id === args.where.id)
+            requests[idx] = { ...requests[idx], ...args.data }
+            return requests[idx]
+          }),
+        },
+        returnRequestEvent: { create: vi.fn(async (args: any) => { events.push(args.data); return args.data }) },
+        returnRequestAttachment: { create: vi.fn(async (args: any) => args.data) },
+        refund: { findFirst: vi.fn(async () => null) },
+        $queryRaw: vi.fn(async () => []),
+      }
+      return callback(tx)
+    }),
+  }
+  return { client, events, requests, calls: client.calls }
+}
+
 function refundCalls() {
   return createRefundMock.mock.calls.map((args: any) => args[0])
 }
@@ -303,6 +452,102 @@ describe('return-service', () => {
       } finally {
         delete process.env.LOCATION_RETURN_WINDOW_ENABLED
       }
+    })
+  })
+
+  describe('openReturns', () => {
+    const baseInput = {
+      customerId: CUSTOMER,
+      orderItemIds: ['i1', 'i2'],
+      reason: 'NOT_AS_DESCRIBED',
+      quantity: 1,
+      windowDays: 7,
+      vendorResponseHours: 72,
+      now: NOW,
+    }
+
+    it('opens one case per item, each with its own amount, in a single transaction', async () => {
+      const { client, events, requests } = buildMultiClient()
+      const results: any[] = await openReturns(client, { ...baseInput, amounts: { i1: '20.00', i2: 10 } })
+      expect(results).toHaveLength(2)
+      expect(results.map((r) => r.status).every((s) => s === 'PENDING')).toBe(true)
+      expect(results.map((r) => r.orderItemId)).toEqual(['i1', 'i2'])
+      expect(requests).toHaveLength(2)
+      const opened = events.filter((e) => e.eventType === 'RETURN_OPENED')
+      expect(opened).toHaveLength(2)
+      const [snap1, snap2] = requests.map((r) => r.policySnapshot as any)
+      expect(snap1.requestedAmount).toBe('20.00')
+      expect(snap2.requestedAmount).toBe('10.00')
+      expect(client.$transaction).toHaveBeenCalledTimes(1)
+      expect(createRefundMock).not.toHaveBeenCalled()
+    })
+
+    it('defaults each item to its share of what was paid when no amount is given', async () => {
+      const { client, requests } = buildMultiClient()
+      // i1 is 60% of a 100 payment, i2 is 40%
+      await openReturns(client, { ...baseInput })
+      const [snap1, snap2] = requests.map((r) => r.policySnapshot as any)
+      expect(snap1.requestedAmount).toBe('60.00')
+      expect(snap2.requestedAmount).toBe('40.00')
+      expect(requests).toHaveLength(2)
+    })
+
+    it('rejects an item amount above its share of what was paid', async () => {
+      const { client, requests } = buildMultiClient()
+      await expect(openReturns(client, { ...baseInput, amounts: { i1: 999 } })).rejects.toMatchObject({
+        status: 400,
+        code: 'ITEM_CAP_EXCEEDED',
+      })
+      expect(requests).toHaveLength(0)
+      expect(createRefundMock).not.toHaveBeenCalled()
+    })
+
+    it('rejects zero, negative and three-decimal item amounts', async () => {
+      const { client, requests } = buildMultiClient()
+      for (const amounts of [{ i1: 0 }, { i2: -5 }, { i1: 10.123 }, { i2: '20.001' }] as Record<string, number | string>[]) {
+        await expect(openReturns(client, { ...baseInput, amounts })).rejects.toMatchObject({ status: 400 })
+      }
+      expect(requests).toHaveLength(0)
+    })
+
+    it('total claims must not exceed what the buyer paid', async () => {
+      const { client, requests } = buildMultiClient()
+      // i1 is 60 of the 100 paid and i2 is 40: claiming both in full equals the amount paid, allowed.
+      await openReturns(client, { ...baseInput, amounts: { i1: 60, i2: 40 } })
+      expect(requests).toHaveLength(2)
+
+      const { client: c2, requests: r2 } = buildMultiClient()
+      // i2's own cap is 40: claiming more is rejected, so the total can never creep past what was paid.
+      await expect(openReturns(c2, { ...baseInput, amounts: { i1: 60, i2: 40.01 } })).rejects.toMatchObject({
+        status: 400,
+        code: 'ITEM_CAP_EXCEEDED',
+      })
+      expect(r2).toHaveLength(0)
+    })
+
+    it('is all-or-nothing: one blocked item aborts the whole batch', async () => {
+      const existing = [{ id: 'rr_existing', status: 'PENDING', orderItemId: 'i2' }]
+      const { client, requests } = buildMultiClient({ existingRequests: existing })
+      await expect(openReturns(client, { ...baseInput, amounts: { i1: 20, i2: 10 } })).rejects.toMatchObject({
+        status: 409,
+        code: 'OPEN_REQUEST_EXISTS',
+      })
+      // The pre-existing request stays, nothing new was created
+      expect(requests).toHaveLength(1)
+      expect(requests[0].orderItemId).toBe('i2')
+      expect(createRefundMock).not.toHaveBeenCalled()
+    })
+
+    it('resubmitting an open item creates no duplicate', async () => {
+      const { client, requests } = buildMultiClient()
+      await openReturns(client, { ...baseInput, orderItemIds: ['i1'], amounts: { i1: 20 } })
+      expect(requests).toHaveLength(1)
+      await expect(openReturns(client, { ...baseInput, orderItemIds: ['i1'], amounts: { i1: 20 } })).rejects.toMatchObject({
+        status: 409,
+        code: 'OPEN_REQUEST_EXISTS',
+      })
+      expect(requests).toHaveLength(1)
+      expect(createRefundMock).not.toHaveBeenCalled()
     })
   })
 
@@ -511,6 +756,29 @@ describe('return-service', () => {
         adminDecide(client, { returnRequestId: rr.id, decision: 'APPROVE', amount: 999, actorId: ADMIN, now: NOW })
       ).rejects.toMatchObject({ status: 400 })
       expect(createRefundMock).not.toHaveBeenCalled()
+    })
+
+    it('admin approving several cases cannot refund more than the order total', async () => {
+      const { client } = buildMultiClient()
+      // Two items: i1 = 60 of the 100 paid, i2 = 40. Caps sum to the order total.
+      const rr1 = await openReturn(client, { customerId: CUSTOMER, orderItemId: 'i1', reason: 'DAMAGED', windowDays: 7, vendorResponseHours: 72, now: NOW })
+      await vendorRespond(client, { returnRequestId: rr1.id, decision: 'DENY', note: 'no', vendorId: VENDOR, now: NOW })
+      await adminDecide(client, { returnRequestId: rr1.id, decision: 'APPROVE', amount: 60, actorId: ADMIN, now: NOW })
+      expect(createRefundMock.mock.calls[createRefundMock.mock.calls.length - 1][0].items[0].amount).toBe(60)
+
+      const rr2 = await openReturn(client, { customerId: CUSTOMER, orderItemId: 'i2', reason: 'DAMAGED', windowDays: 7, vendorResponseHours: 72, now: NOW })
+      await vendorRespond(client, { returnRequestId: rr2.id, decision: 'DENY', note: 'no', vendorId: VENDOR, now: NOW })
+      // i2's own cap is 40: approving more is rejected even though the order total allows it
+      await expect(
+        adminDecide(client, { returnRequestId: rr2.id, decision: 'APPROVE', amount: 50, actorId: ADMIN, now: NOW })
+      ).rejects.toMatchObject({ status: 400, code: 'ITEM_CAP_EXCEEDED' })
+      await adminDecide(client, { returnRequestId: rr2.id, decision: 'APPROVE', amount: 40, actorId: ADMIN, now: NOW })
+      expect(createRefundMock.mock.calls[createRefundMock.mock.calls.length - 1][0].items[0].amount).toBe(40)
+
+      // The two approvals refund exactly the order total (100), never more.
+      const amounts = createRefundMock.mock.calls.map((c: any) => c[0].items[0].amount)
+      expect(amounts).toEqual([60, 40])
+      expect(amounts.reduce((a: number, b: number) => a + b, 0)).toBe(100)
     })
 
     it('zero, negative and three-decimal approved amounts are rejected', async () => {
