@@ -404,6 +404,7 @@ model ProductVariant {
   reservedQuantity Int         @default(0)
   active           Boolean     @default(true)
   costPrice        Float?
+  lowStockAlertedAt DateTime?
   createdAt        DateTime    @default(now())
   updatedAt        DateTime    @updatedAt
   cartItems        CartItem[]

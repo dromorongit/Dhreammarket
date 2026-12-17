@@ -143,6 +143,15 @@ export async function POST(
       return NextResponse.json({ error: 'Empty body' }, { status: 400 })
     }
 
+    // Verify the Paystack signature over the RAW body for ALL events.
+    // Rejecting here - before parsing and routing - means no handler ever sees
+    // an unsigned or tampered event, whatever its reference prefix
+    // (refund.*, DHV-, VER-, SUB-, ADV-, MAN-).
+    if (!verifyWebhookSignature(body, signature ?? undefined)) {
+      console.error('[Paystack Webhook] Invalid signature - rejecting webhook')
+      return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
+    }
+
     let parsedBody: any
     try {
       parsedBody = JSON.parse(body)
@@ -154,13 +163,10 @@ export async function POST(
 
     // Refund lifecycle events carry the transaction in
     // data.transaction_reference or data.transaction.reference rather than
-    // data.reference, so they are routed ahead of the prefix logic and are the
-    // only events whose signature this route checks itself.
+    // data.reference, so they are routed ahead of the prefix logic. The
+    // signature has already been verified above; handleRefundWebhook verifies
+    // it again (defence in depth).
     if (isRefundEvent(parsedBody?.event)) {
-      if (!verifyWebhookSignature(body, signature ?? undefined)) {
-        console.error('[Paystack Webhook] Invalid signature on refund event - rejecting webhook')
-        return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
-      }
       return await handleRefundWebhook(body, signature ?? undefined)
     }
 

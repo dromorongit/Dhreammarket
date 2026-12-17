@@ -56,7 +56,7 @@ describe('Paystack webhook dispatcher', () => {
   })
 
   // ---------------------------------------------------------------------
-  // Refund.* events: the ONLY events this route verifies itself.
+  // All events: the route verifies the signature itself for every event.
   // ---------------------------------------------------------------------
 
   it('rejects an invalid signature on a refund.* event with 401 and calls no handler', async () => {
@@ -121,10 +121,10 @@ describe('Paystack webhook dispatcher', () => {
   })
 
   // ---------------------------------------------------------------------
-  // DHV- / VER- / SUB- / ADV- events: NOT verified by this route.
+  // DHV- / VER- / SUB- / ADV- events: verified by this route before routing.
   // ---------------------------------------------------------------------
 
-  describe('DHV-/VER-/SUB-/ADV- events keep their own in-handler verification', () => {
+  describe('DHV-/VER-/SUB-/ADV- events are verified at the route, then handed to their handler', () => {
     const cases = [
       ['DHV-', 'handleOrderWebhook'],
       ['VER-', 'handleVerificationWebhook'],
@@ -147,51 +147,48 @@ describe('Paystack webhook dispatcher', () => {
           if (otherName !== handlerName) expect(other).not.toHaveBeenCalled()
         }
       })
+      it(`rejects an invalid signature for a ${prefix} event with 401 and calls no handler`, async () => {
+        const body = JSON.stringify({ event: 'charge.success', data: { reference: `${prefix}ABC123` } })
+
+        const response = await POST(buildRequest(body, 'deadbeef'))
+
+        expect(response.status).toBe(401)
+        expect((await response.json()).error).toBe('Invalid signature')
+        for (const handler of Object.values(handlers)) {
+          expect(handler).not.toHaveBeenCalled()
+        }
+      })
+
+      it(`rejects a missing signature for a ${prefix} event with 401 and calls no handler`, async () => {
+        const body = JSON.stringify({ event: 'charge.success', data: { reference: `${prefix}ABC123` } })
+
+        const response = await POST(buildRequest(body, undefined))
+
+        expect(response.status).toBe(401)
+        expect((await response.json()).error).toBe('Invalid signature')
+        for (const handler of Object.values(handlers)) {
+          expect(handler).not.toHaveBeenCalled()
+        }
+      })
+
+      it(`rejects a signature made with a different key for a ${prefix} event with 401`, async () => {
+        // The route verifies with its own PAYSTACK_SECRET_KEY (SECRET). A
+        // signature made with any other key is rejected at the route before
+        // any handler runs.
+        const body = JSON.stringify({ event: 'charge.success', data: { reference: `${prefix}ABC123` } })
+        const signature = sign(body, OTHER_SECRET)
+
+        const response = await POST(buildRequest(body, signature))
+
+        expect(response.status).toBe(401)
+        expect((await response.json()).error).toBe('Invalid signature')
+        for (const handler of Object.values(handlers)) {
+          expect(handler).not.toHaveBeenCalled()
+        }
+      })
     }
 
-    it('does not verify the signature for a DHV- event, so the order handler still owns that decision', async () => {
-      // An invalid signature is passed straight through: the handler returns 401
-      // itself, which is where it was before this route was changed.
-      handlers.handleOrderWebhook.mockResolvedValue(
-        NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
-      )
-      const body = JSON.stringify({ event: 'charge.success', data: { reference: 'DHV-ABC123' } })
-
-      const response = await POST(buildRequest(body, 'deadbeef'))
-
-      expect(response.status).toBe(401)
-      expect(handlers.handleOrderWebhook).toHaveBeenCalledWith(body, 'deadbeef')
-      expect(handlers.handleRefundWebhook).not.toHaveBeenCalled()
-    })
-
-    it('does not 401 a valid event for a handler that uses a different secret', async () => {
-      // The route's own PAYSTACK_SECRET_KEY is SECRET; this event is signed with
-      // OTHER_SECRET, which is what the target handler is configured with.
-      // Verifying at route level would wrongly reject it with a 401.
-      const body = JSON.stringify({ event: 'charge.success', data: { reference: 'DHV-ABC123' } })
-      const signature = sign(body, OTHER_SECRET)
-
-      const response = await POST(buildRequest(body, signature))
-
-      expect(response.status).toBe(200)
-      expect(handlers.handleOrderWebhook).toHaveBeenCalledWith(body, signature)
-    })
-
-    it('forwards a VER- event with no signature at all, as the verification handler did before', async () => {
-      // handleVerificationWebhook returns 400 for a missing signature; the route
-      // must not turn that into a 401 before the handler ever ran.
-      handlers.handleVerificationWebhook.mockResolvedValue(
-        NextResponse.json({ error: 'Missing signature' }, { status: 400 })
-      )
-      const body = JSON.stringify({ event: 'charge.success', data: { reference: 'VER-XYZ' } })
-
-      const response = await POST(buildRequest(body, undefined))
-
-      expect(response.status).toBe(400)
-      expect(handlers.handleVerificationWebhook).toHaveBeenCalledWith(body, undefined)
-    })
-
-    it('forwards the exact raw body, including insignificant whitespace', async () => {
+    it('forwards the exact raw body, including insignificant whitespace, to the handler', async () => {
       // Re-serialising the parsed body would break every handler's HMAC check,
       // so the dispatcher must hand over the original bytes.
       const body = JSON.stringify({ event: 'charge.success', data: { reference: 'SUB-XYZ' } }, null, 2)
@@ -216,12 +213,26 @@ describe('Paystack webhook dispatcher', () => {
     }
   })
 
-  it('does not verify the signature for an unknown reference either', async () => {
+  it('rejects an invalid signature for an unknown reference with 401', async () => {
     const body = JSON.stringify({ event: 'charge.success', data: { reference: 'ZZZ-1' } })
 
     const response = await POST(buildRequest(body, 'deadbeef'))
 
+    expect(response.status).toBe(401)
+    expect((await response.json()).error).toBe('Invalid signature')
+  })
+
+  it('acknowledges a valid unknown reference without calling a handler', async () => {
+    const body = JSON.stringify({ event: 'charge.success', data: { reference: 'ZZZ-1' } })
+
+    const response = await POST(buildRequest(body, sign(body)))
+    const json = await response.json()
+
     expect(response.status).toBe(200)
+    expect(json.warning ?? json.message).toBeDefined()
+    for (const handler of Object.values(handlers)) {
+      expect(handler).not.toHaveBeenCalled()
+    }
   })
 
   it('returns 400 when the body is not JSON', async () => {
@@ -354,7 +365,7 @@ describe('Paystack webhook dispatcher', () => {
         data: { reference: 'ZZZ-UNKNOWN12345', amount: 1000 },
       })
 
-      await POST(buildRequest(body))
+      await POST(buildRequest(body, sign(body)))
 
       expect(logSpy).toHaveBeenCalledTimes(1)
       expect(logSpy.mock.calls[0][0]).toBe(
