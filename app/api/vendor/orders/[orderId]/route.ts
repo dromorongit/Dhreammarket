@@ -667,23 +667,29 @@ export async function PATCH(
         user: {
           select: { id: true, email: true, profile: true },
         },
-        // The first item of the order is preselected on the return form when
-        // the buyer follows the "I didn't receive this" link.
-        items: { take: 1, select: { id: true } },
+        // All of this vendor's items are preselected on the return form when
+        // the buyer follows the "I didn't receive this" link. Only this seller's
+        // items are included, never another seller's.
+        items: {
+          where: {
+            productId: { in: productIds },
+          },
+          select: { id: true },
+        },
       },
     })
 
     if (orderWithUser?.user) {
       const customerName = orderWithUser.user.profile?.firstName || orderWithUser.user.email.split('@')[0] || 'Customer'
       const statusToUpdate = status || updatedOrder!.status
-      const orderItemId = orderWithUser.items?.[0]?.id
+      const orderItemIds = (orderWithUser.items ?? []).map((i: any) => i.id)
 
       // In-app notification when the seller marks the order delivered, with the
       // auto-confirm deadline so the buyer knows how long they have to report
       // "I didn't receive this" before the order auto-confirms and the seller is paid.
       if (deliveryDeadline && statusToUpdate === 'DELIVERED') {
-        const reportUrl = orderItemId
-          ? `${SITE_URL}/dashboard/customer/returns/new?orderItemId=${encodeURIComponent(orderItemId)}&reason=${encodeURIComponent('NOT_RECEIVED')}`
+        const reportUrl = orderItemIds.length > 0
+          ? `${SITE_URL}/dashboard/customer/returns/new?${orderItemIds.map(id => `orderItemId=${encodeURIComponent(id)}`).join('&')}&reason=${encodeURIComponent('NOT_RECEIVED')}`
           : `${SITE_URL}/dashboard/customer/returns`
         await createNotification(
           orderWithUser.user.id,
@@ -694,7 +700,7 @@ export async function PATCH(
       }
 
       if (await canSendCustomerEmail(orderWithUser.user.id)) {
-        sendOrderStatusUpdateEmail(orderWithUser.user.email, customerName, orderId, statusToUpdate, deliveryDeadline, orderItemId).catch(err => {
+        sendOrderStatusUpdateEmail(orderWithUser.user.email, customerName, orderId, statusToUpdate, deliveryDeadline, orderItemIds).catch(err => {
           console.error('Failed to send order status update email:', err)
         })
       }

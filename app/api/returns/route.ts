@@ -36,27 +36,39 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
   }
 
-  const allowed = new Set(['orderItemId', 'reason', 'quantity', 'requestedAmount', 'attachments'])
+  const allowed = new Set(['orderItemId', 'orderItemIds', 'reason', 'quantity', 'requestedAmount', 'attachments'])
   for (const key of Object.keys(body)) {
     if (!allowed.has(key)) {
       return NextResponse.json({ error: `Unknown field: ${key}` }, { status: 400 })
     }
   }
 
-  const orderItemId = typeof body.orderItemId === 'string' ? body.orderItemId.trim() : ''
-  if (!orderItemId) return NextResponse.json({ error: 'orderItemId is required' }, { status: 400 })
+  const rawIds = body.orderItemIds
+  if (Array.isArray(rawIds) && rawIds.length > 0) {
+    var orderItemIds = rawIds.filter((id: unknown) => typeof id === 'string').map((id: string) => id.trim())
+  } else if (typeof body.orderItemId === 'string' && body.orderItemId.trim()) {
+    var orderItemIds = [body.orderItemId.trim()]
+  } else {
+    return NextResponse.json({ error: 'orderItemId is required' }, { status: 400 })
+  }
 
   const reason = typeof body.reason === 'string' ? body.reason.trim().toUpperCase() : 'OTHER'
   if (!ALLOWED_REASONS.has(reason)) {
     return NextResponse.json({ error: 'Invalid reason' }, { status: 400 })
   }
 
-  // ownership check
-  const item = await getPrisma().orderItem.findUnique({
-    where: { id: orderItemId },
-    select: { order: { select: { userId: true } } },
+  // Validate every item belongs to the logged-in buyer before opening any case.
+  const items = await getPrisma().orderItem.findMany({
+    where: { id: { in: orderItemIds } },
+    select: { id: true, order: { select: { userId: true } } },
   })
-  if (!item || item.order?.userId !== payload.userId) {
+  const foundIds = new Set(items.map((i: any) => i.id))
+  const missing = orderItemIds.filter((id: string) => !foundIds.has(id))
+  if (missing.length > 0) {
+    return NextResponse.json({ error: 'Order item not found or access denied' }, { status: 404 })
+  }
+  const notOwned = items.filter((i: any) => i.order?.userId !== payload.userId)
+  if (notOwned.length > 0) {
     return NextResponse.json({ error: 'Order item not found or access denied' }, { status: 404 })
   }
 
@@ -68,15 +80,17 @@ export async function POST(request: NextRequest) {
   const requestedAmount = body.requestedAmount
 
   try {
-    const result = await openReturn(getPrisma(), {
-      customerId: payload.userId,
-      orderItemId,
-      reason,
-      quantity,
-      requestedAmount: requestedAmount as any,
-      attachments: Array.isArray(body.attachments) ? (body.attachments as any) : undefined,
-    })
-    return NextResponse.json({ returnRequest: result }, { status: 201 })
+    const results = await Promise.all(orderItemIds.map((orderItemId) =>
+      openReturn(getPrisma(), {
+        customerId: payload.userId,
+        orderItemId,
+        reason,
+        quantity,
+        requestedAmount: requestedAmount as any,
+        attachments: Array.isArray(body.attachments) ? (body.attachments as any) : undefined,
+      })
+    ))
+    return NextResponse.json({ returnRequests: results }, { status: 201 })
   } catch (error: any) {
     if (error && typeof error.status === 'number') {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status })

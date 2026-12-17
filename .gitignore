@@ -75,6 +75,15 @@ Dhreamarket.zip
 
 test_output.txt
 
+# scratch outputs from payout/returns work (never commit)
+vitest-*.txt
+lint-*.txt
+tsc-*.txt
+typecheck-*.txt
+counts_backup.csv
+recovery-output/
+docs/RESTORE_REHEARSAL.md
+
 # env files
 .env
 .env.*

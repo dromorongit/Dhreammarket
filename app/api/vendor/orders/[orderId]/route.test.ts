@@ -839,8 +839,70 @@ describe('PATCH /api/vendor/orders/[orderId] - delivery stamping', () => {
       'order_1',
       'DELIVERED',
       expect.any(Date),
-      'item_1'
+      ['item_1']
     )
+  })
+
+  it('includes all of the delivering seller\'s items (not just the first) in the email link for a multi-item order', async () => {
+    mockExistingOrder({ status: 'SHIPPED', fulfillmentStatus: 'SHIPPED' })
+    mockDeliveredTransaction()
+    prismaMock.order.findUnique.mockResolvedValue({
+      id: 'order_1',
+      userId: 'buyer_1',
+      items: [
+        { id: 'item_a' },
+        { id: 'item_b' },
+        { id: 'item_c' },
+      ],
+      user: { id: 'buyer_1', email: 'buyer@example.invalid', profile: { firstName: 'Fake', lastName: 'Buyer' } },
+    })
+
+    const response = await PATCH(buildRequest({ status: 'DELIVERED' }), PARAMS)
+
+    expect(response.status).toBe(200)
+    expect(sendOrderStatusUpdateEmailMock).toHaveBeenCalledWith(
+      'buyer@example.invalid',
+      'Fake',
+      'order_1',
+      'DELIVERED',
+      expect.any(Date),
+      ['item_a', 'item_b', 'item_c']
+    )
+    const message = createNotificationMock.mock.calls[0][3]
+    expect(message).toContain('orderItemId=item_a')
+    expect(message).toContain('orderItemId=item_b')
+    expect(message).toContain('orderItemId=item_c')
+  })
+
+  it('includes only the delivering seller\'s items in a two-seller order, never the other seller\'s', async () => {
+    mockExistingOrder({ status: 'SHIPPED', fulfillmentStatus: 'SHIPPED' })
+    mockDeliveredTransaction()
+    prismaMock.order.findUnique.mockResolvedValue({
+      id: 'order_1',
+      userId: 'buyer_1',
+      items: [
+        { id: 'item_a' }, // this vendor's item
+        { id: 'item_b' }, // this vendor's item
+        // item_c belongs to another vendor and is filtered out by the productId where clause
+      ],
+      user: { id: 'buyer_1', email: 'buyer@example.invalid', profile: { firstName: 'Fake', lastName: 'Buyer' } },
+    })
+
+    const response = await PATCH(buildRequest({ status: 'DELIVERED' }), PARAMS)
+
+    expect(response.status).toBe(200)
+    expect(sendOrderStatusUpdateEmailMock).toHaveBeenCalledWith(
+      'buyer@example.invalid',
+      'Fake',
+      'order_1',
+      'DELIVERED',
+      expect.any(Date),
+      ['item_a', 'item_b']
+    )
+    const message = createNotificationMock.mock.calls[0][3]
+    expect(message).toContain('orderItemId=item_a')
+    expect(message).toContain('orderItemId=item_b')
+    expect(message).not.toContain('item_c')
   })
 
   it('does not send a delivery-deadline notification for COMPLETED alone', async () => {
@@ -1022,7 +1084,7 @@ describe('PATCH /api/vendor/orders/[orderId] - delivery stamping', () => {
       id: 'order_1',
       userId: 'buyer_1',
       user: { email: 'buyer@example.invalid', profile: { firstName: 'Fake', lastName: 'Buyer' } },
-      items: [{ product: { name: 'Test Product' } }],
+      items: [{ id: 'item_1', product: { name: 'Test Product' } }],
     })
 
     const response = await PATCH(buildRequest({ status: 'PROCESSING' }), PARAMS)
@@ -1038,7 +1100,7 @@ describe('PATCH /api/vendor/orders/[orderId] - delivery stamping', () => {
       'order_1',
       'PROCESSING',
       null,
-      undefined
+      ['item_1']
     )
     // Fulfillment event should be recorded
     expect(recordFulfillmentEventMock).toHaveBeenCalledWith(

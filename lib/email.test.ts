@@ -201,7 +201,7 @@ describe('sendOrderStatusUpdateEmail delivery button', () => {
       return new Response('{}', { status: 200 })
     }) as unknown as typeof global.fetch)
 
-    await sendOrderStatusUpdateEmail('customer@example.test', 'Ada', 'order_1', 'DELIVERED', new Date('2026-10-25T12:00:00.000Z'), 'item_1')
+    await sendOrderStatusUpdateEmail('customer@example.test', 'Ada', 'order_1', 'DELIVERED', new Date('2026-10-25T12:00:00.000Z'), ['item_1'])
 
     expect(captured).toBeDefined()
     expect(captured.htmlContent).toContain("I didn't receive this")

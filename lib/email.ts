@@ -330,7 +330,7 @@ export async function sendOrderStatusUpdateEmail(
   orderId: string,
   newStatus: string,
   deadline?: Date | null,
-  orderItemId?: string
+  orderItemIds?: string[]
 ) {
   const statusMessages: Record<string, string> = {
     PROCESSING: 'Your order is being prepared by the vendor.',
@@ -341,12 +341,12 @@ export async function sendOrderStatusUpdateEmail(
   }
   
   let statusMessage = statusMessages[newStatus] || 'Your order status has been updated.'
-  let deadlineHtml = ''
-  if (newStatus === 'DELIVERED' && deadline) {
-    const deadlineStr = new Date(deadline).toISOString()
-    const reportUrl = orderItemId
-      ? `${SITE_URL}/dashboard/customer/returns/new?orderItemId=${encodeURIComponent(orderItemId)}&reason=${encodeURIComponent('NOT_RECEIVED')}`
-      : `${SITE_URL}/dashboard/customer/returns`
+    let deadlineHtml = ''
+    if (newStatus === 'DELIVERED' && deadline) {
+      const deadlineStr = new Date(deadline).toISOString()
+      const reportUrl = orderItemIds && orderItemIds.length > 0
+        ? `${SITE_URL}/dashboard/customer/returns/new?${orderItemIds.map(id => `orderItemId=${encodeURIComponent(id)}`).join('&')}&reason=${encodeURIComponent('NOT_RECEIVED')}`
+        : `${SITE_URL}/dashboard/customer/returns`
     deadlineHtml = `
       <p style="margin: 0 0 16px 0; font-size: 14px; color: #6b7280;">You can confirm delivery or report "I didn't receive this" before <strong>${deadlineStr}</strong>. After that the order auto-confirms and the seller is paid.</p>
       <p style="margin: 0 0 24px 0;">
