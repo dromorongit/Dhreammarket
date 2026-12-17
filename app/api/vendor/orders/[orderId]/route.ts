@@ -7,6 +7,8 @@ import { isVendorOnboarded } from '@/lib/onboarding'
 import { recordFulfillmentEvent, FulfillmentEventType } from '@/lib/fulfillment-events'
 import { consumeInventory, releaseStock, restoreManualSaleStock } from '@/lib/stock-reservation'
 import { createNotification } from '@/lib/notifications'
+import { getPolicy } from '@/lib/delivery'
+import { SITE_URL } from '@/lib/site-config'
 import { creditInfluencerOrderCashback, reverseInfluencerOrderCashback } from '@/lib/influencer/order-cashback'
 import { createAuditLog } from '@/lib/audit-log'
 import { notifySuperAdminsRefundRequested } from '@/lib/refunds/admin-notify'
@@ -569,6 +571,23 @@ export async function PATCH(
       // COMPLETED alone stamps nothing else (but may have already stamped deliveredAt via transition)
     })
 
+    // When the seller marks the order delivered, compute the auto-confirm
+    // deadline so the buyer can be told how long they have to report "I didn't
+    // receive this" before the order auto-confirms and the seller is paid. The
+    // deadline is based on the server clock (the just-stamped deliveredAt), not
+    // on any client-supplied timestamp.
+    let deliveryDeadline: Date | null = null
+    if ((statusChanged && newStatus === 'DELIVERED') || (fulfillmentStatusChanged && newFulfillmentStatus === 'DELIVERED')) {
+      let autoConfirmDays = 3
+      try {
+        const policy = await getPolicy()
+        autoConfirmDays = policy.autoConfirmDeliveryDays ?? 3
+      } catch {
+        // fall back to the default auto-confirm window
+      }
+      deliveryDeadline = new Date(now.getTime() + autoConfirmDays * 24 * 60 * 60 * 1000)
+    }
+
     // The status of the online order changed, so what the vendor sees in the
     // money view changed with it. The cached summaries are dropped.
     invalidateSalesSummaryCache(store.id)
@@ -648,14 +667,34 @@ export async function PATCH(
         user: {
           select: { id: true, email: true, profile: true },
         },
+        // The first item of the order is preselected on the return form when
+        // the buyer follows the "I didn't receive this" link.
+        items: { take: 1, select: { id: true } },
       },
     })
 
     if (orderWithUser?.user) {
       const customerName = orderWithUser.user.profile?.firstName || orderWithUser.user.email.split('@')[0] || 'Customer'
       const statusToUpdate = status || updatedOrder!.status
+      const orderItemId = orderWithUser.items?.[0]?.id
+
+      // In-app notification when the seller marks the order delivered, with the
+      // auto-confirm deadline so the buyer knows how long they have to report
+      // "I didn't receive this" before the order auto-confirms and the seller is paid.
+      if (deliveryDeadline && statusToUpdate === 'DELIVERED') {
+        const reportUrl = orderItemId
+          ? `${SITE_URL}/dashboard/customer/returns/new?orderItemId=${encodeURIComponent(orderItemId)}&reason=${encodeURIComponent('NOT_RECEIVED')}`
+          : `${SITE_URL}/dashboard/customer/returns`
+        await createNotification(
+          orderWithUser.user.id,
+          'ORDER_STATUS_UPDATED',
+          'Order Delivered',
+          `Your order #${orderId.slice(-8).toUpperCase()} has been marked delivered by the seller. You can confirm delivery or report "I didn't receive this" before ${deliveryDeadline.toISOString()}; after that the order auto-confirms and the seller is paid. Report it here: ${reportUrl}`
+        ).catch(err => console.error('Failed to create delivery notification:', err))
+      }
+
       if (await canSendCustomerEmail(orderWithUser.user.id)) {
-        sendOrderStatusUpdateEmail(orderWithUser.user.email, customerName, orderId, statusToUpdate).catch(err => {
+        sendOrderStatusUpdateEmail(orderWithUser.user.email, customerName, orderId, statusToUpdate, deliveryDeadline, orderItemId).catch(err => {
           console.error('Failed to send order status update email:', err)
         })
       }

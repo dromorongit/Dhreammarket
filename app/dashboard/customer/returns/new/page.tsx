@@ -7,6 +7,7 @@ import { isReturnsFlowEnabled } from '@/lib/feature-flags'
 import { getCustomerSession } from '@/lib/returns/ui/server'
 import { getOrderItemEligibility } from '@/lib/returns/ui/eligibility'
 import { NotFoundError } from '@/lib/returns/ui/server'
+import { REASON_ORDER, type ReturnReason } from '@/lib/returns/ui/reasons'
 import { ReturnRequestForm } from '@/components/returns/ReturnRequestForm'
 import { eligibilityReasonToCopy } from '@/lib/returns/ui/errors'
 import { formatGhs } from '@/lib/returns/ui/amount'
@@ -17,7 +18,7 @@ export const dynamic = 'force-dynamic'
 export default async function NewReturnPage({
   searchParams,
 }: {
-  searchParams: { orderItemId?: string }
+  searchParams: { orderItemId?: string; reason?: string }
 }) {
   if (!isReturnsFlowEnabled()) {
     notFound()
@@ -25,7 +26,9 @@ export default async function NewReturnPage({
 
   const session = await getCustomerSession()
   if (!session) {
-    redirect('/login?redirect=' + encodeURIComponent('/dashboard/customer/returns/new'))
+    const reason = searchParams.reason ?? 'NOT_RECEIVED'
+    const returnUrl = `/dashboard/customer/returns/new?orderItemId=${encodeURIComponent(searchParams.orderItemId ?? '')}&reason=${encodeURIComponent(reason)}`
+    redirect('/login?redirect=' + encodeURIComponent(returnUrl))
   }
 
   const orderItemId = searchParams.orderItemId
@@ -44,6 +47,10 @@ export default async function NewReturnPage({
   }
 
   const { item, order, windowDays, eligibility: elig } = eligibility
+
+  const defaultReason = searchParams.reason && REASON_ORDER.includes(searchParams.reason as ReturnReason)
+    ? (searchParams.reason as ReturnReason)
+    : undefined
 
   if (!elig.eligible) {
     const copy = eligibilityReasonToCopy(elig.reason)
@@ -107,14 +114,15 @@ export default async function NewReturnPage({
               <p className="text-sm text-slate-500 mb-4">
                 Return window: {windowDays} days from delivery.
               </p>
-              <ReturnRequestForm
-                orderItemId={item.id}
-                itemName={item.name}
-                itemQuantity={item.quantity}
-                maxRefundAmount={elig.maxRefundAmount.toString()}
-                windowDays={windowDays}
-                vendorResponseHours={72}
-              />
+            <ReturnRequestForm
+              orderItemId={item.id}
+              itemName={item.name}
+              itemQuantity={item.quantity}
+              maxRefundAmount={elig.maxRefundAmount.toString()}
+              windowDays={windowDays}
+              vendorResponseHours={72}
+              defaultReason={defaultReason}
+            />
             </div>
           </div>
         </Card>

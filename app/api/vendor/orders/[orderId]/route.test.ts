@@ -770,6 +770,98 @@ describe('PATCH /api/vendor/orders/[orderId] - delivery stamping', () => {
     expect(stampOrderItemsMock).not.toHaveBeenCalled()
   })
 
+  function mockDeliveredTransaction() {
+    prismaMock.$transaction.mockImplementation(async (cb: any) => {
+      const tx = {
+        order: {
+          update: vi.fn().mockResolvedValue({
+            id: 'order_1',
+            status: 'DELIVERED',
+            fulfillmentStatus: 'DELIVERED',
+            vendorAccepted: false,
+            vendorRejected: false,
+            vendorRejectionReason: null,
+            updatedAt: new Date('2026-01-15T10:00:00.000Z'),
+          }),
+        },
+        orderItem: {
+          count: vi.fn().mockResolvedValue(0),
+          findMany: vi.fn().mockResolvedValue([]),
+          updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+        },
+      }
+      return cb(tx)
+    })
+  }
+
+  it('notifies the buyer in-app with the auto-confirm deadline when status transitions to DELIVERED', async () => {
+    mockExistingOrder({ status: 'SHIPPED', fulfillmentStatus: 'SHIPPED' })
+    mockDeliveredTransaction()
+    prismaMock.order.findUnique.mockResolvedValue({
+      id: 'order_1',
+      userId: 'buyer_1',
+      items: [{ id: 'item_1' }],
+      user: { id: 'buyer_1', email: 'buyer@example.invalid', profile: { firstName: 'Fake', lastName: 'Buyer' } },
+    })
+
+    const response = await PATCH(buildRequest({ status: 'DELIVERED' }), PARAMS)
+
+    expect(response.status).toBe(200)
+    expect(createNotificationMock).toHaveBeenCalledWith(
+      'buyer_1',
+      'ORDER_STATUS_UPDATED',
+      'Order Delivered',
+      expect.stringContaining('I didn\'t receive this')
+    )
+    const message = createNotificationMock.mock.calls[0][3]
+    expect(message).toContain('auto-confirms')
+    expect(message).toContain('before ')
+    expect(message).toContain('/dashboard/customer/returns/new?orderItemId=item_1&reason=NOT_RECEIVED')
+  })
+
+  it('sends the buyer an email with the auto-confirm deadline when status transitions to DELIVERED', async () => {
+    mockExistingOrder({ status: 'SHIPPED', fulfillmentStatus: 'SHIPPED' })
+    mockDeliveredTransaction()
+    prismaMock.order.findUnique.mockResolvedValue({
+      id: 'order_1',
+      userId: 'buyer_1',
+      items: [{ id: 'item_1' }],
+      user: { id: 'buyer_1', email: 'buyer@example.invalid', profile: { firstName: 'Fake', lastName: 'Buyer' } },
+    })
+
+    const response = await PATCH(buildRequest({ status: 'DELIVERED' }), PARAMS)
+
+    expect(response.status).toBe(200)
+    expect(canSendCustomerEmailMock).toHaveBeenCalledWith('buyer_1')
+    expect(sendOrderStatusUpdateEmailMock).toHaveBeenCalledWith(
+      'buyer@example.invalid',
+      'Fake',
+      'order_1',
+      'DELIVERED',
+      expect.any(Date),
+      'item_1'
+    )
+  })
+
+  it('does not send a delivery-deadline notification for COMPLETED alone', async () => {
+    mockExistingOrder({ status: 'DELIVERED', fulfillmentStatus: 'DELIVERED' })
+    prismaMock.order.findUnique.mockResolvedValue({
+      id: 'order_1',
+      userId: 'buyer_1',
+      user: { email: 'buyer@example.invalid', profile: { firstName: 'Fake', lastName: 'Buyer' } },
+    })
+
+    const response = await PATCH(buildRequest({ status: 'COMPLETED' }), PARAMS)
+
+    expect(response.status).toBe(200)
+    expect(createNotificationMock).not.toHaveBeenCalledWith(
+      'buyer_1',
+      'ORDER_STATUS_UPDATED',
+      'Order Delivered',
+      expect.anything()
+    )
+  })
+
   it('does not stamp for multi-store orders', async () => {
     // Override $transaction to return count > 0 for other stores
     prismaMock.$transaction.mockImplementation(async (cb: any) => {
@@ -944,7 +1036,9 @@ describe('PATCH /api/vendor/orders/[orderId] - delivery stamping', () => {
       'buyer@example.invalid',
       'Fake',
       'order_1',
-      'PROCESSING'
+      'PROCESSING',
+      null,
+      undefined
     )
     // Fulfillment event should be recorded
     expect(recordFulfillmentEventMock).toHaveBeenCalledWith(

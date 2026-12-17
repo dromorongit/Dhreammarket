@@ -36,7 +36,9 @@ function buildMockPrisma(eligibleEarnings: number) {
     },
     orderItem: {
       aggregate: vi.fn().mockResolvedValue({ _sum: { vendorEarnings: eligibleEarnings } }),
+      findMany: vi.fn().mockResolvedValue([{ id: 'i1', storeId: 'store-1', vendorEarnings: eligibleEarnings, deliveredAt: new Date(Date.now() - 20 * 86400000), deliveryConfirmedAt: null }]),
     },
+    vendorBalanceAdjustment: { findMany: vi.fn().mockResolvedValue([]) },
     vendorPayout: {
       findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn().mockResolvedValue({ id: 'payout-1' }),

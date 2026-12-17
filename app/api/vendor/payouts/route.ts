@@ -5,7 +5,7 @@ import { requireAdmin, requireSuperAdmin } from '@/lib/adminAuth'
 import { createAuditLog } from '@/lib/audit-log'
 import { getPayoutLedgerMode } from '@/lib/ledger/payout-config'
 import { computeStoreBalance } from '@/lib/ledger/payout-eligibility'
-import { createPayoutWithinLedger } from '@/lib/ledger/payout-create'
+import { createPayoutWithinLedger, type CreatePayoutResult } from '@/lib/ledger/payout-create'
 
 export const dynamic = 'force-dynamic'
 
@@ -139,13 +139,22 @@ export async function POST(request: NextRequest) {
     const mode = getPayoutLedgerMode()
 
     if (mode === 'enforce') {
-      const result = await createPayoutWithinLedger(getPrisma(), {
-        vendorId,
-        storeId: store.id,
-        amount,
-        reference,
-        note,
-      })
+      let result: CreatePayoutResult
+      try {
+        result = await createPayoutWithinLedger(getPrisma(), {
+          vendorId,
+          storeId: store.id,
+          amount,
+          reference,
+          note,
+        })
+      } catch (error) {
+        console.error('computeStoreBalance failed while creating vendor payout:', error)
+        return NextResponse.json(
+          { error: 'Unable to compute available earnings. Payout not created.' },
+          { status: 500 }
+        )
+      }
 
       if (!result.ok) {
         if (result.reason === 'INVALID_AMOUNT') {
@@ -179,16 +188,34 @@ export async function POST(request: NextRequest) {
 
     const eligibleEarnings = await getVendorUnpaidEligibleEarnings(vendorId)
 
+    // The confirmation/dispute rule is a hard safety gate in every ledger
+    // mode: only earnings whose delivery is confirmed and that are not under
+    // an open return dispute are payable. `computeStoreBalance` already
+    // excludes unconfirmed items (effectiveConfirmation is null) and disputed
+    // items (open return requests), so cap the payout by it regardless of
+    // whether the ledger is in off, compare, or enforce mode.
+    let confirmedAvailable: number
+    try {
+      const balance = await computeStoreBalance(getPrisma(), { storeId: store.id })
+      confirmedAvailable = Number(balance.available.toString())
+    } catch (error) {
+      console.error('computeStoreBalance failed while creating vendor payout:', error)
+      return NextResponse.json(
+        { error: 'Unable to compute available earnings. Payout not created.' },
+        { status: 500 }
+      )
+    }
+
+    const payableEarnings = Math.min(eligibleEarnings, confirmedAvailable)
+
     if (mode === 'compare') {
       try {
-        const newBalance = await computeStoreBalance(getPrisma(), { storeId: store.id })
-        const newAvailable = Number(newBalance.available.toString())
-        if (newAvailable !== eligibleEarnings) {
+        if (confirmedAvailable !== eligibleEarnings) {
           console.log({
             storeId: store.id,
             oldAvailable: eligibleEarnings,
-            newAvailable,
-            delta: newAvailable - eligibleEarnings,
+            newAvailable: confirmedAvailable,
+            delta: confirmedAvailable - eligibleEarnings,
           })
         }
       } catch {
@@ -196,12 +223,12 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    if (amount > eligibleEarnings) {
+    if (amount > payableEarnings) {
       return NextResponse.json(
         {
           error:
             'Amount exceeds vendor available unpaid eligible earnings',
-          availableEarnings: eligibleEarnings,
+          availableEarnings: payableEarnings,
         },
         { status: 400 }
       )

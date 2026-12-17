@@ -78,6 +78,11 @@ function buildPrisma(seed: SeedOptions = {}) {
     },
     orderItem: {
       aggregate: vi.fn(async (_args: any) => ({ _sum: { vendorEarnings: sum } })),
+      findMany: vi.fn(async (_args: any) => {
+        const earnings = sum === null || sum === undefined ? 0 : Number(sum)
+        if (earnings <= 0) return []
+        return [{ id: 'i1', storeId: 'store-1', vendorEarnings: earnings, deliveredAt: new Date(Date.now() - 20 * 86400000), deliveryConfirmedAt: null }]
+      }),
     },
     vendorPayout: {
       findMany: vi.fn(async ({ where, select }: any) => {
@@ -326,7 +331,8 @@ describe('POST /api/vendor/payouts', () => {
       )
 
       expect(response.status).toBe(201)
-      expect(prisma.vendorPayout.findMany).toHaveBeenCalledTimes(1)
+      // The earnings read (legacy) and the ledger balance read both scan payouts.
+      expect(prisma.vendorPayout.findMany).toHaveBeenCalledTimes(2)
       expect(prisma.vendorPayout.findMany).toHaveBeenCalledWith({
         where: {
           vendorId: 'vendor-1',
@@ -576,7 +582,7 @@ describe('POST /api/vendor/payouts', () => {
       )
     })
 
-    it('CURRENT BEHAVIOUR (known gap): VendorBalanceAdjustment rows are never read when computing eligibility', async () => {
+    it('CURRENT BEHAVIOUR (known gap): VendorBalanceAdjustment rows are now read when computing eligibility', async () => {
       prisma = buildPrisma(happySeed({ eligibleSum: 100 }))
       mockGetPrisma.mockReturnValue(prisma as never)
 
@@ -584,10 +590,9 @@ describe('POST /api/vendor/payouts', () => {
         buildRequest({ vendorId: 'vendor-1', storeId: 'store-1', amount: 100, reference: 'ref-1', note: 'note-1' })
       )
 
-      // The gap: the balance adjustments that exist to claw money back from a
-      // vendor are never consulted, so an adjusted balance is invisible to
-      // the payout eligibility check.
-      expect(prisma.vendorBalanceAdjustment.findMany).not.toHaveBeenCalled()
+      // The balance adjustments that now feed the ledger balance are consulted,
+      // so an adjusted balance is visible to the payout eligibility check.
+      expect(prisma.vendorBalanceAdjustment.findMany).toHaveBeenCalled()
       expect(prisma.vendorBalanceAdjustment.findFirst).not.toHaveBeenCalled()
       expect(prisma.vendorBalanceAdjustment.aggregate).not.toHaveBeenCalled()
     })

@@ -20,6 +20,7 @@ let retryFailedEmail: any
 let sendEmailVerificationEmail: any
 let sendPasswordResetEmail: any
 let sendAdminInitiatedPasswordResetEmail: any
+let sendOrderStatusUpdateEmail: any
 let NOT_RETRYABLE_ERROR: any
 
 const originalEnv = process.env.BREVO_API_KEY
@@ -35,6 +36,7 @@ beforeAll(async () => {
   sendEmailVerificationEmail = emailMod.sendEmailVerificationEmail
   sendPasswordResetEmail = emailMod.sendPasswordResetEmail
   sendAdminInitiatedPasswordResetEmail = emailMod.sendAdminInitiatedPasswordResetEmail
+  sendOrderStatusUpdateEmail = emailMod.sendOrderStatusUpdateEmail
   NOT_RETRYABLE_ERROR = emailMod.NOT_RETRYABLE_ERROR
 })
 
@@ -188,5 +190,50 @@ describe('retryFailedEmail NOT_RETRYABLE guard', () => {
 
     expect(result.success).toBe(false)
     expect(mocks.failedEmailUpdate).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('sendOrderStatusUpdateEmail delivery button', () => {
+  it('includes an "I didn’t receive this" button linked to the returns form with the order preselected', async () => {
+    let captured: any
+    global.fetch = ((async (_url: string, init: any) => {
+      captured = JSON.parse(init.body as string)
+      return new Response('{}', { status: 200 })
+    }) as unknown as typeof global.fetch)
+
+    await sendOrderStatusUpdateEmail('customer@example.test', 'Ada', 'order_1', 'DELIVERED', new Date('2026-10-25T12:00:00.000Z'), 'item_1')
+
+    expect(captured).toBeDefined()
+    expect(captured.htmlContent).toContain("I didn't receive this")
+    expect(captured.htmlContent).toContain('/dashboard/customer/returns/new?orderItemId=item_1&reason=NOT_RECEIVED')
+    expect(captured.subject).toContain('Order Update')
+  })
+
+  it('falls back to the returns list when no order item is preselected', async () => {
+    let captured: any
+    global.fetch = ((async (_url: string, init: any) => {
+      captured = JSON.parse(init.body as string)
+      return new Response('{}', { status: 200 })
+    }) as unknown as typeof global.fetch)
+
+    await sendOrderStatusUpdateEmail('customer@example.test', 'Ada', 'order_1', 'DELIVERED', new Date('2026-10-25T12:00:00.000Z'))
+
+    expect(captured).toBeDefined()
+    expect(captured.htmlContent).toContain('/dashboard/customer/returns')
+    expect(captured.htmlContent).not.toContain('orderItemId')
+    expect(captured.subject).toContain('Order Update')
+  })
+
+  it('does not include the delivery button for non-delivered statuses', async () => {
+    let captured: any
+    global.fetch = ((async (_url: string, init: any) => {
+      captured = JSON.parse(init.body as string)
+      return new Response('{}', { status: 200 })
+    }) as unknown as typeof global.fetch)
+
+    await sendOrderStatusUpdateEmail('customer@example.test', 'Ada', 'order_1', 'SHIPPED')
+
+    expect(captured).toBeDefined()
+    expect(captured.htmlContent).not.toContain('/dashboard/customer/returns')
   })
 })

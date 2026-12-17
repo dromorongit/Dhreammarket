@@ -21,7 +21,8 @@ function buildPrisma(store: any) {
   return {
     store: { findUnique: vi.fn().mockResolvedValue(store) },
     user: { findUnique: vi.fn().mockResolvedValue({ id: 'vendor-1', role: 'VENDOR' }) },
-    orderItem: { aggregate: vi.fn().mockResolvedValue({ _sum: { vendorEarnings: 100 } }) },
+    orderItem: { aggregate: vi.fn().mockResolvedValue({ _sum: { vendorEarnings: 100 } }), findMany: vi.fn().mockResolvedValue([{ id: 'i1', storeId: 'store-1', vendorEarnings: 100, deliveredAt: new Date(Date.now() - 20 * 86400000), deliveryConfirmedAt: null }]) },
+    vendorBalanceAdjustment: { findMany: vi.fn().mockResolvedValue([]) },
     vendorPayout: { findMany: vi.fn().mockResolvedValue([]), create: vi.fn().mockResolvedValue({ id: 'payout-1' }) },
   } as any
 }

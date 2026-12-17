@@ -328,7 +328,9 @@ export async function sendOrderStatusUpdateEmail(
   customerEmail: string,
   customerName: string,
   orderId: string,
-  newStatus: string
+  newStatus: string,
+  deadline?: Date | null,
+  orderItemId?: string
 ) {
   const statusMessages: Record<string, string> = {
     PROCESSING: 'Your order is being prepared by the vendor.',
@@ -336,6 +338,22 @@ export async function sendOrderStatusUpdateEmail(
     DELIVERED: 'Your order has been delivered.',
     COMPLETED: 'Your order is complete. Thank you for shopping with us!',
     CANCELLED: 'Your order has been cancelled. Refunds follow the cancellation policy: free within 1 hour of payment confirmation if the order has not shipped; after the first hour and before shipment a GHS 5 fee applies; no cancellation once the vendor ships; Paystack\'s processing fee is not refunded.'
+  }
+  
+  let statusMessage = statusMessages[newStatus] || 'Your order status has been updated.'
+  let deadlineHtml = ''
+  if (newStatus === 'DELIVERED' && deadline) {
+    const deadlineStr = new Date(deadline).toISOString()
+    const reportUrl = orderItemId
+      ? `${SITE_URL}/dashboard/customer/returns/new?orderItemId=${encodeURIComponent(orderItemId)}&reason=${encodeURIComponent('NOT_RECEIVED')}`
+      : `${SITE_URL}/dashboard/customer/returns`
+    deadlineHtml = `
+      <p style="margin: 0 0 16px 0; font-size: 14px; color: #6b7280;">You can confirm delivery or report "I didn't receive this" before <strong>${deadlineStr}</strong>. After that the order auto-confirms and the seller is paid.</p>
+      <p style="margin: 0 0 24px 0;">
+        <a href="${reportUrl}" style="background:#0891b2;color:#ffffff;padding:12px 20px;border-radius:6px;text-decoration:none;font-weight:600;font-size:14px;display:inline-block;">Report “I didn’t receive this”</a>
+      </p>
+    `
+    statusMessage = statusMessage + ' You have until ' + deadlineStr + ' to report "I didn\'t receive this" before the order auto-confirms.'
   }
   
   const statusColors: Record<string, string> = {
@@ -358,7 +376,8 @@ export async function sendOrderStatusUpdateEmail(
   const content = `
     <h2 style="margin: 0 0 16px 0; font-size: 20px; font-weight: 600; color: #1a1a2e;">Order Status Update</h2>
     <p style="margin: 0 0 16px 0; font-size: 16px; color: #374151;">Dear ${customerName},</p>
-    <p style="margin: 0 0 24px 0; font-size: 16px; color: #374151;">${statusMessages[newStatus] || 'Your order status has been updated.'}</p>
+    <p style="margin: 0 0 24px 0; font-size: 16px; color: #374151;">${statusMessage}</p>
+    ${deadlineHtml}
     <table style="width: 100%; border-collapse: collapse; margin: 0 0 24px 0;">
       <tr>
         <td style="padding: 12px; border: 1px solid #e5e7eb; background-color: #f9fafb; font-weight: 600; color: #374151;">Order ID</td>

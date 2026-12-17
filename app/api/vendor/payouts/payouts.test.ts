@@ -103,6 +103,7 @@ function buildMockPrisma() {
           .reduce((acc: number, item: any) => acc + (item.vendorEarnings || 0), 0)
         return { _sum: { vendorEarnings: sum } }
       }),
+      findMany: vi.fn(async () => []),
     },
   }
 

@@ -15,6 +15,7 @@ interface ReturnRequestFormProps {
   maxRefundAmount: string
   windowDays: number
   vendorResponseHours: number
+  defaultReason?: ReturnReason
 }
 
 export function ReturnRequestForm({
@@ -24,8 +25,9 @@ export function ReturnRequestForm({
   maxRefundAmount,
   windowDays,
   vendorResponseHours,
+  defaultReason,
 }: ReturnRequestFormProps) {
-  const [reason, setReason] = useState(REASON_ORDER[0])
+  const [reason, setReason] = useState(defaultReason ?? REASON_ORDER[0])
   const [requestedAmount, setRequestedAmount] = useState(maxRefundAmount)
   const [quantity, setQuantity] = useState(1)
   const [sending, setSending] = useState(false)
