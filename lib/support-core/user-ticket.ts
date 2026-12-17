@@ -1,5 +1,4 @@
 import { PrismaClient } from '@prisma/client'
-import { getPrisma } from '@/lib/prisma'
 import { createNotification } from '@/lib/notifications'
 import { sanitizeUserContent } from '@/lib/sanitize'
 import { randomBytes } from 'crypto'
@@ -87,7 +86,7 @@ export async function createUserTicket(
   const { userId, subject, message, type, escalationReason } = input
 
   const result = await prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('user-ticket:' || ${userId}))`
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('user-ticket:' || ${userId}))`
 
     const existing = await findOpenUserConversation(tx, userId)
     if (existing) {
@@ -226,8 +225,8 @@ export async function appendUserMessage(
       },
     })
 
-    await tx.supportConversation.update({
-      where: { id: conversationId },
+    const conversationUpdate = await tx.supportConversation.updateMany({
+      where: { id: conversationId, ticketId },
       data: {
         lastMessageAt: new Date(),
         isReadByAdmin: false,
@@ -235,6 +234,10 @@ export async function appendUserMessage(
         status: nextStatus,
       },
     })
+
+    if (conversationUpdate.count !== 1) {
+      throw new Error('forbidden')
+    }
 
     await tx.supportTicket.update({
       where: { id: ticketId },
@@ -250,10 +253,16 @@ export async function appendUserMessage(
   })
 
   if (result._notifyAdmins) {
-    const adminUsers = await prisma.user.findMany({
-      where: { role: { in: ['ADMIN', 'SUPER_ADMIN'] } },
-      select: { id: true },
-    })
+    let adminUsers: { id: string }[]
+    try {
+      adminUsers = await prisma.user.findMany({
+        where: { role: { in: ['ADMIN', 'SUPER_ADMIN'] } },
+        select: { id: true },
+      })
+    } catch (error) {
+      console.error(`Failed to load admins for ticket ${ticketId}`)
+      adminUsers = []
+    }
     const displaySubject = ticketSubject || 'Support ticket'
     for (const admin of adminUsers) {
       try {

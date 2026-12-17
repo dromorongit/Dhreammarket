@@ -5,7 +5,6 @@ import {
   appendUserMessage,
 } from './user-ticket'
 import { getPrisma } from '@/lib/prisma'
-import { randomBytes } from 'crypto'
 
 vi.mock('@/lib/prisma', () => ({ getPrisma: vi.fn() }))
 vi.mock('@/lib/notifications', () => ({ createNotification: vi.fn() }))
@@ -47,6 +46,7 @@ const mockPrisma = vi.hoisted(() => ({
   supportConversation: {
     create: vi.fn(),
     update: vi.fn(),
+    updateMany: vi.fn(),
     findFirst: vi.fn(),
   },
   supportMessage: {
@@ -58,7 +58,7 @@ const mockPrisma = vi.hoisted(() => ({
     findMany: vi.fn(),
   },
   $transaction: vi.fn(),
-  $queryRaw: vi.fn(),
+  $executeRaw: vi.fn(),
 }))
 
 describe('lib/support-core/user-ticket', () => {
@@ -89,6 +89,7 @@ describe('lib/support-core/user-ticket', () => {
     })
     mockPrisma.supportMessage.create.mockResolvedValue({ id: 'msg-1' })
     mockPrisma.supportConversation.update.mockResolvedValue({})
+    mockPrisma.supportConversation.updateMany.mockResolvedValue({ count: 1 })
     mockPrisma.supportTicket.update.mockResolvedValue({})
     mockPrisma.user.findMany.mockResolvedValue([{ id: 'admin-1' }, { id: 'super-admin-1' }])
     mockCreateNotification.mockResolvedValue({ id: 'notif-1' })
@@ -147,11 +148,11 @@ describe('lib/support-core/user-ticket', () => {
         type: 'GENERAL',
       })
 
-      expect(mockPrisma.$queryRaw).toHaveBeenCalledTimes(1)
-      expect(mockPrisma.$queryRaw.mock.calls[0][0].toString()).toContain(
+      expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(1)
+      expect(mockPrisma.$executeRaw.mock.calls[0][0].toString()).toContain(
         'pg_advisory_xact_lock',
       )
-      expect(mockPrisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(mockPrisma.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
         mockPrisma.supportTicket.create.mock.invocationCallOrder[0],
       )
       expect(mockPrisma.supportTicket.create).toHaveBeenCalledWith({
@@ -221,7 +222,7 @@ describe('lib/support-core/user-ticket', () => {
         type: 'PAYMENT',
       })
 
-      expect(mockPrisma.$queryRaw).toHaveBeenCalledTimes(1)
+      expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(1)
       expect(mockPrisma.supportTicket.create).not.toHaveBeenCalled()
       expect(mockPrisma.supportConversation.create).not.toHaveBeenCalled()
       expect(result).toEqual({
@@ -286,8 +287,35 @@ describe('lib/support-core/user-ticket', () => {
       ).rejects.toThrow('forbidden')
 
       expect(mockPrisma.supportMessage.create).not.toHaveBeenCalled()
-      expect(mockPrisma.supportConversation.update).not.toHaveBeenCalled()
+      expect(mockPrisma.supportConversation.updateMany).not.toHaveBeenCalled()
       expect(mockPrisma.supportTicket.update).not.toHaveBeenCalled()
+    })
+
+    it('throws forbidden when the conversation does not belong to the ticket', async () => {
+      mockPrisma.supportTicket.findUnique.mockResolvedValue({
+        id: 'ticket-1',
+        userId: 'user-1',
+        status: 'OPEN',
+      })
+      mockPrisma.supportMessage.count.mockResolvedValue(0)
+      mockPrisma.supportMessage.findFirst.mockResolvedValue(null)
+      mockPrisma.supportConversation.updateMany.mockResolvedValue({ count: 0 })
+
+      await expect(
+        appendUserMessage(mockPrisma, {
+          userId: 'user-1',
+          ticketId: 'ticket-1',
+          conversationId: 'conv-other',
+          message: 'hi',
+          ticketSubject: 'Subj',
+          allowReopen: false,
+        }),
+      ).rejects.toThrow('forbidden')
+
+      expect(mockPrisma.supportConversation.updateMany).toHaveBeenCalledWith({
+        where: { id: 'conv-other', ticketId: 'ticket-1' },
+        data: expect.any(Object),
+      })
     })
 
     it('throws TicketClosedError when ticket is CLOSED', async () => {
@@ -358,8 +386,8 @@ describe('lib/support-core/user-ticket', () => {
         where: { id: 'ticket-1' },
         data: { status: 'OPEN', updatedAt: expect.any(Date) },
       })
-      expect(mockPrisma.supportConversation.update).toHaveBeenCalledWith({
-        where: { id: 'conv-1' },
+      expect(mockPrisma.supportConversation.updateMany).toHaveBeenCalledWith({
+        where: { id: 'conv-1', ticketId: 'ticket-1' },
         data: {
           lastMessageAt: expect.any(Date),
           isReadByAdmin: false,
@@ -392,8 +420,8 @@ describe('lib/support-core/user-ticket', () => {
           where: { id: 'ticket-1' },
           data: { status, updatedAt: expect.any(Date) },
         })
-        expect(mockPrisma.supportConversation.update).toHaveBeenCalledWith({
-          where: { id: 'conv-1' },
+        expect(mockPrisma.supportConversation.updateMany).toHaveBeenCalledWith({
+          where: { id: 'conv-1', ticketId: 'ticket-1' },
           data: {
             lastMessageAt: expect.any(Date),
             isReadByAdmin: false,
@@ -534,6 +562,40 @@ describe('lib/support-core/user-ticket', () => {
 
       expect(result.appended).toBe(true)
       expect(mockCreateNotification).toHaveBeenCalledTimes(2)
+    })
+
+    it('admin lookup failure still returns appended true and logs only the ticket id', async () => {
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {})
+      mockPrisma.supportTicket.findUnique.mockResolvedValue({
+        id: 'ticket-1',
+        userId: 'user-1',
+        status: 'OPEN',
+      })
+      mockPrisma.supportMessage.count.mockResolvedValue(0)
+      mockPrisma.supportMessage.findFirst.mockResolvedValue({ senderType: 'ADMIN' })
+      mockPrisma.supportConversation.updateMany.mockResolvedValue({ count: 1 })
+      mockPrisma.user.findMany.mockRejectedValueOnce(new Error('admin lookup failed'))
+
+      const result = await appendUserMessage(mockPrisma, {
+        userId: 'user-1',
+        ticketId: 'ticket-1',
+        conversationId: 'conv-1',
+        message: 'hi',
+        ticketSubject: 'Subj',
+        allowReopen: false,
+      })
+
+      expect(result.appended).toBe(true)
+      expect(mockCreateNotification).not.toHaveBeenCalled()
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('ticket-1'),
+      )
+      expect(consoleErrorSpy).not.toHaveBeenCalledWith(
+        expect.stringContaining('Subj'),
+      )
+      consoleErrorSpy.mockRestore()
     })
   })
 })
