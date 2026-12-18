@@ -15,7 +15,7 @@ import {
   type ThreadMessage,
   type TypingStatus,
 } from '@/components/support-chloe/chloe-api'
-import { handleKeyDown, shouldOpenThreadOnLoad, shouldOpenThreadOnOpen, shouldShowOfflineBanner } from '@/components/support-chloe/chloe-decisions'
+import { handleKeyDown, shouldOpenThreadOnLoad, shouldOpenThreadOnOpen, shouldShowOfflineBanner, computeKeyboardOffset } from '@/components/support-chloe/chloe-decisions'
 import { SUPPORT_CONTACTS } from '@/lib/support-core/contacts'
 import { OfflineBanner } from './offline-banner'
 import styles from './chloe-widget.module.css'
@@ -74,7 +74,7 @@ function threadItem(msg: ThreadMessage): ThreadItem {
 
 export function WelcomeView({ connecting, onStart }: { connecting: boolean; onStart: () => void }) {
   return (
-    <div className="flex flex-col items-center justify-center p-6 text-center border border-slate-200 rounded-3xl shadow-xl bg-white">
+    <div className="flex-1 min-h-0 flex flex-col items-center justify-center p-6 text-center border border-slate-200 rounded-3xl shadow-xl bg-white">
       <img
         src={CHLOE_FULL}
         alt="Chloe welcome illustration"
@@ -116,28 +116,28 @@ export function ChatView({
   onFeedback: (messageId: string, helpful: boolean) => void
   feedbackSending: Set<string>
   onClose: () => void
-  onViewThread: () => void
-  viewRequestMessageId: string | null
-}) {
-  const messageListRef = useRef<HTMLDivElement>(null)
-  const [atMessageBottom, setAtMessageBottom] = useState(true)
+      onViewThread: () => void
+      viewRequestMessageId: string | null
+    }) {
+      const messageListRef = useRef<HTMLDivElement>(null)
+      const [atMessageBottom, setAtMessageBottom] = useState(true)
 
-  useEffect(() => {
-    if (atMessageBottom) {
-      const list = messageListRef.current
-      if (list) list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' })
-    }
-  }, [messages, atMessageBottom])
+      useEffect(() => {
+        if (atMessageBottom) {
+          const list = messageListRef.current
+          if (list) list.scrollTop = list.scrollHeight
+        }
+      }, [messages, atMessageBottom])
 
-  const handleMessageScroll = useCallback(() => {
-    const list = messageListRef.current
-    if (!list) return
-    setAtMessageBottom(list.scrollHeight - list.scrollTop <= list.clientHeight + 8)
-  }, [])
+      const handleMessageScroll = useCallback(() => {
+        const list = messageListRef.current
+        if (!list) return
+        setAtMessageBottom(list.scrollHeight - list.scrollTop <= list.clientHeight + 8)
+      }, [])
 
-  return (
-    <div className="flex flex-col h-full">
-      <div className="bg-gradient-to-r from-deep-navy to-royal-blue text-white p-3 rounded-t-3xl flex items-center justify-between">
+      return (
+        <div className="flex flex-col flex-1 min-h-0">
+          <div className="bg-gradient-to-r from-deep-navy to-royal-blue text-white p-3 rounded-t-3xl flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2">
           <img src={CHLOE_HEAD_256} alt="Chloe" className="w-8 h-8 rounded-full object-cover" />
           <div>
@@ -157,7 +157,7 @@ export function ChatView({
         </button>
       </div>
 
-      <div className="bg-slate-50 border-b border-slate-200">
+      <div className="bg-slate-50 border-b border-slate-200 shrink-0">
         <button
           onClick={onHandoff}
           aria-label="Talk to human support"
@@ -170,7 +170,7 @@ export function ChatView({
       <div
         ref={messageListRef}
         onScroll={handleMessageScroll}
-        className="flex-1 overflow-y-auto p-4 space-y-3 min-h-0"
+        className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-3 min-h-0"
       >
         {messages.length === 0 && (
           <div className="text-center py-8 text-slate-500 text-sm">
@@ -247,9 +247,9 @@ export function ChatView({
         {error && <p className="text-xs text-rose-600">{error}</p>}
       </div>
 
-      <div className="p-3 border-t border-slate-200">
+      <div className="p-3 border-t border-slate-200 shrink-0">
         <p className="text-[10px] text-slate-500 w-full mb-2 leading-relaxed">{PRIVACY_NOTICE}</p>
-        <form onSubmit={onSend} className="flex gap-2 flex-1 min-w-0">
+        <form onSubmit={onSend} className="flex gap-2 flex-1 min-w-0 shrink-0">
           <input
             autoFocus
             type="text"
@@ -284,8 +284,8 @@ export function ContactsView({
 }) {
   const whatsappHref = `https://wa.me/${contacts.whatsapp.replace(/\D/g, '')}`
   return (
-    <div className="flex flex-col h-full">
-      <div className="bg-gradient-to-r from-deep-navy to-royal-blue text-white p-3 rounded-t-3xl flex items-center justify-between">
+    <div className="flex flex-col flex-1 min-h-0">
+      <div className="bg-gradient-to-r from-deep-navy to-royal-blue text-white p-3 rounded-t-3xl flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2">
           <img src={CHLOE_HEAD_256} alt="Chloe" className="w-8 h-8 rounded-full object-cover" />
           <div>
@@ -314,7 +314,7 @@ export function ContactsView({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-0">
+      <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-0 overscroll-contain">
         {ticketRef && (
           <p className="mt-1 text-xs text-slate-500">Your reference: {ticketRef}</p>
         )}
@@ -387,22 +387,22 @@ function ThreadView({
     </p>
   ) : null
 
-  useEffect(() => {
-    if (atThreadBottom) {
-      const list = threadListRef.current
-      if (list) list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' })
-    }
-  }, [thread.items, atThreadBottom])
+      useEffect(() => {
+        if (atThreadBottom) {
+          const list = threadListRef.current
+          if (list) list.scrollTop = list.scrollHeight
+        }
+      }, [thread.items, atThreadBottom])
 
-  const handleThreadScroll = useCallback(() => {
-    const list = threadListRef.current
-    if (!list) return
-    setAtThreadBottom(list.scrollHeight - list.scrollTop <= list.clientHeight + 8)
-  }, [])
+      const handleThreadScroll = useCallback(() => {
+        const list = threadListRef.current
+        if (!list) return
+        setAtThreadBottom(list.scrollHeight - list.scrollTop <= list.clientHeight + 8)
+      }, [])
 
-  return (
-    <div className="flex flex-col h-full">
-      <div className="bg-gradient-to-r from-deep-navy to-royal-blue text-white p-3 rounded-t-3xl flex items-center justify-between">
+      return (
+        <div className="flex flex-col flex-1 min-h-0">
+          <div className="bg-gradient-to-r from-deep-navy to-royal-blue text-white p-3 rounded-t-3xl flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2">
           <img src={CHLOE_HEAD_256} alt="Chloe" className="w-8 h-8 rounded-full object-cover" />
           <div>
@@ -434,7 +434,7 @@ function ThreadView({
       <div
         ref={threadListRef}
         onScroll={handleThreadScroll}
-        className="flex-1 overflow-y-auto p-4 space-y-3 min-h-0"
+        className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-3 min-h-0"
       >
         {thread.items.length === 0 && (
           <div className="text-center py-8 text-slate-500 text-sm">
@@ -465,13 +465,13 @@ function ThreadView({
         {error && <p className="text-xs text-rose-600">{error}</p>}
       </div>
 
-      <p className="text-[10px] text-slate-500 text-center px-2">
+      <p className="text-[10px] text-slate-500 text-center px-2 shrink-0">
         Hours: {HOURS_TEXT} · {RETURN_NOTICE}
       </p>
       <button
         onClick={() => setContactsExpanded((expanded) => !expanded)}
         aria-expanded={contactsExpanded}
-        className="w-full text-[10px] font-semibold text-deep-navy underline underline-offset-4 hover:text-gold transition-colors py-1"
+        className="w-full text-[10px] font-semibold text-deep-navy underline underline-offset-4 hover:text-gold transition-colors py-1 shrink-0"
       >
         {contactsExpanded ? 'Hide contacts' : 'Contact us'}
       </button>
@@ -502,12 +502,12 @@ function ThreadView({
         </div>
       )}
       {!open && thread.status === 'RESOLVED' && (
-        <p className="text-[10px] text-slate-500 text-center px-2 mt-2">
+        <p className="text-[10px] text-slate-500 text-center px-2 mt-2 shrink-0">
           Replying reopens it so our team can get back to you.
         </p>
       )}
       {thread.status === 'CLOSED' ? (
-        <div className="p-2 border-t border-slate-200 flex flex-col gap-2">
+        <div className="p-2 border-t border-slate-200 flex flex-col gap-2 shrink-0">
           <p className="text-[10px] text-slate-500 text-center px-2">
             This request has been closed. To get help again, start a new request.
           </p>
@@ -516,8 +516,8 @@ function ThreadView({
           </Button>
         </div>
       ) : (
-        <div className="p-2 border-t border-slate-200 flex gap-2">
-          <form onSubmit={onSendReply} className="flex gap-2 flex-1 min-w-0">
+        <div className="p-2 border-t border-slate-200 flex gap-2 shrink-0">
+          <form onSubmit={onSendReply} className="flex gap-2 flex-1 min-w-0 shrink-0">
             <input
               autoFocus
               type="text"
@@ -754,6 +754,71 @@ export function ChloeWidget({ enabled }: { enabled: boolean }) {
       cancelled = true
     }
   }, [enabled])
+
+  /* Body scroll lock on mobile while the widget is open. */
+  useEffect(() => {
+    if (view === 'closed') return
+    if (typeof window === 'undefined' || typeof document === 'undefined') return
+    if (!window.matchMedia) return
+
+    const mediaQuery = window.matchMedia('(max-width: 639px)')
+    if (!mediaQuery.matches) return
+
+    const prevBodyOverflow = document.body.style.overflow
+    const prevHtmlOverscroll = document.documentElement.style.overscrollBehavior
+    document.body.style.overflow = 'hidden'
+    document.documentElement.style.overscrollBehavior = 'none'
+
+    const onChange = (e: MediaQueryListEvent) => {
+      if (!e.matches) {
+        document.body.style.overflow = prevBodyOverflow
+        document.documentElement.style.overscrollBehavior = prevHtmlOverscroll
+      } else {
+        document.body.style.overflow = 'hidden'
+        document.documentElement.style.overscrollBehavior = 'none'
+      }
+    }
+    mediaQuery.addEventListener('change', onChange)
+
+    return () => {
+      mediaQuery.removeEventListener('change', onChange)
+      document.body.style.overflow = prevBodyOverflow
+      document.documentElement.style.overscrollBehavior = prevHtmlOverscroll
+    }
+  }, [view])
+
+  /* Keyboard offset for the phone panel via visualViewport. */
+  useEffect(() => {
+    if (view === 'closed') return
+    if (typeof window === 'undefined' || typeof document === 'undefined') return
+    const viewport = window.visualViewport
+    if (!viewport) return
+
+    const panel = document.querySelector('[data-testid="chloe-panel"]') as HTMLElement | null
+    if (!panel) return
+
+    const mediaQuery = window.matchMedia('(max-width: 639px)')
+    if (!mediaQuery.matches) return
+
+    const updateOffset = () => {
+      const offset = computeKeyboardOffset({
+        layoutHeight: window.innerHeight,
+        visualHeight: viewport.height,
+        visualOffsetTop: viewport.offsetTop,
+      })
+      panel.style.setProperty('--chloe-kb', `${offset}px`)
+    }
+
+    updateOffset()
+    viewport.addEventListener('resize', updateOffset)
+    viewport.addEventListener('scroll', updateOffset)
+
+    return () => {
+      viewport.removeEventListener('resize', updateOffset)
+      viewport.removeEventListener('scroll', updateOffset)
+      panel.style.setProperty('--chloe-kb', '0px')
+    }
+  }, [view])
 
   const addBotMessage = useCallback((content: string, escalated = false): string => {
     const id = `bot_${Date.now()}`

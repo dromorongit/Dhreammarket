@@ -203,8 +203,8 @@ describe('chloe-widget render', () => {
   })
 
   it('renders the panel as a phone bottom sheet below sm', () => {
-    expect(CSS_SOURCE).toContain('min(72dvh, 640px)')
-    expect(CSS_SOURCE).toContain('max-height: 72dvh')
+    expect(CSS_SOURCE).toContain('min(72dvh, calc(100dvh - 16px - var(--chloe-kb, 0px)))')
+    expect(CSS_SOURCE).toContain('max-height: min(72dvh, calc(100dvh - 16px - var(--chloe-kb, 0px)))')
     expect(CSS_SOURCE).toContain('safe-area-inset-bottom')
     expect(CSS_SOURCE).toContain('left: 8px')
     expect(CSS_SOURCE).toContain('right: 8px')

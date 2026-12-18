@@ -50,3 +50,23 @@ export function shouldOpenThreadOnOpen({
   if (threadStatus === 'CLOSED') return false
   return true
 }
+
+export function computeKeyboardOffset({
+  layoutHeight,
+  visualHeight,
+  visualOffsetTop,
+}: {
+  layoutHeight: number
+  visualHeight: number
+  visualOffsetTop: number
+}): number {
+  if (
+    !Number.isFinite(layoutHeight) ||
+    !Number.isFinite(visualHeight) ||
+    !Number.isFinite(visualOffsetTop)
+  ) {
+    return 0
+  }
+  const offset = Math.round(layoutHeight - visualHeight - visualOffsetTop)
+  return Math.max(0, offset)
+}

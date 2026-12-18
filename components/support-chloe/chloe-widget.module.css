@@ -124,6 +124,12 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Ensure smooth momentum scrolling on iOS for all scrollable children */
+.panel > div[class*="overflow-y-auto"] {
+  -webkit-overflow-scrolling: touch;
 }
 
 @media (max-width: 639px) {
@@ -131,9 +137,9 @@
     left: 8px;
     right: 8px;
     top: auto;
-    bottom: calc(8px + env(safe-area-inset-bottom));
-    height: min(72dvh, 640px);
-    max-height: 72dvh;
+    bottom: calc(8px + env(safe-area-inset-bottom) + var(--chloe-kb, 0px));
+    height: min(72dvh, calc(100dvh - 16px - var(--chloe-kb, 0px)));
+    max-height: min(72dvh, calc(100dvh - 16px - var(--chloe-kb, 0px)));
     width: auto;
     max-width: none;
     border-radius: 1rem;

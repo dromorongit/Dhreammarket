@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { shouldShowChloe, handleKeyDown, shouldOpenThreadOnLoad, shouldOpenThreadOnOpen, shouldShowOfflineBanner } from './chloe-decisions'
+import { shouldShowChloe, handleKeyDown, shouldOpenThreadOnLoad, shouldOpenThreadOnOpen, shouldShowOfflineBanner, computeKeyboardOffset } from './chloe-decisions'
 
 describe('shouldShowChloe', () => {
   it('flag off keeps the old widget', () => {
@@ -123,5 +123,41 @@ describe('shouldShowOfflineBanner', () => {
     expect(shouldShowOfflineBanner(mondayNoon, 'closed')).toBe(false)
     expect(shouldShowOfflineBanner(mondayEight, 'closed')).toBe(false)
     expect(shouldShowOfflineBanner(saturdayNoon, 'closed')).toBe(false)
+  })
+})
+
+describe('computeKeyboardOffset', () => {
+  it('returns 0 when no keyboard (layoutHeight === visualHeight, offsetTop === 0)', () => {
+    expect(computeKeyboardOffset({ layoutHeight: 600, visualHeight: 600, visualOffsetTop: 0 })).toBe(0)
+  })
+
+  it('returns keyboard height when visualHeight is reduced by keyboard', () => {
+    expect(computeKeyboardOffset({ layoutHeight: 600, visualHeight: 300, visualOffsetTop: 0 })).toBe(300)
+  })
+
+  it('clamps negative results to 0', () => {
+    expect(computeKeyboardOffset({ layoutHeight: 300, visualHeight: 600, visualOffsetTop: 0 })).toBe(0)
+  })
+
+  it('subtracts visualOffsetTop from the offset', () => {
+    expect(computeKeyboardOffset({ layoutHeight: 600, visualHeight: 400, visualOffsetTop: 50 })).toBe(150)
+  })
+
+  it('returns 0 for NaN inputs', () => {
+    expect(computeKeyboardOffset({ layoutHeight: NaN, visualHeight: 600, visualOffsetTop: 0 })).toBe(0)
+    expect(computeKeyboardOffset({ layoutHeight: 600, visualHeight: NaN, visualOffsetTop: 0 })).toBe(0)
+    expect(computeKeyboardOffset({ layoutHeight: 600, visualHeight: 600, visualOffsetTop: NaN })).toBe(0)
+  })
+
+  it('returns 0 for Infinity inputs', () => {
+    expect(computeKeyboardOffset({ layoutHeight: Infinity, visualHeight: 600, visualOffsetTop: 0 })).toBe(0)
+    expect(computeKeyboardOffset({ layoutHeight: 600, visualHeight: Infinity, visualOffsetTop: 0 })).toBe(0)
+    expect(computeKeyboardOffset({ layoutHeight: 600, visualHeight: 600, visualOffsetTop: Infinity })).toBe(0)
+  })
+
+  it('returns 0 for undefined inputs', () => {
+    expect(computeKeyboardOffset({ layoutHeight: undefined as any, visualHeight: 600, visualOffsetTop: 0 })).toBe(0)
+    expect(computeKeyboardOffset({ layoutHeight: 600, visualHeight: undefined as any, visualOffsetTop: 0 })).toBe(0)
+    expect(computeKeyboardOffset({ layoutHeight: 600, visualHeight: 600, visualOffsetTop: undefined as any })).toBe(0)
   })
 })
