@@ -16,11 +16,12 @@ import {
   SUPPORT_CORE_PATHS,
   safeError,
 } from '@/lib/support-core/proxy'
-import { resolveSupportIdentity } from '@/lib/support-core/identity'
+import { resolveSupportIdentity, supportIdentityKey } from '@/lib/support-core/identity'
 import { SUPPORT_CONTACTS } from '@/lib/support-core/contacts'
 import { isWithinSupportHours, SUPPORT_HOURS_TEXT } from '@/lib/support-core/support-hours'
 import { findOpenGuestTicket, appendGuestMessage, EmptyMessageError, TicketClosedError } from '@/lib/support-core/guest-message'
 import { createGuestTicket, notifyAdminsNewGuestTicket } from '@/lib/support-core/guest-ticket-create'
+import { findOpenUserConversation, appendUserMessage, createUserTicket } from '@/lib/support-core/user-ticket'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -35,6 +36,13 @@ const OFFLINE_SUFFIX = ` Our team is offline right now (${SUPPORT_HOURS_TEXT}). 
 
 // Max new tickets per client IP per 24 hours (same as handoff).
 const MAX_HANDOFFS_PER_IP_PER_DAY = 10
+
+// Per-user chat rate limit: 30 requests per 60 seconds.
+const USER_CHAT_RATE_LIMIT_CONFIG = { windowMs: 60 * 1000, maxRequests: 30 }
+
+// Per-user daily escalation cap: 5 new tickets per 24 hours.
+const MAX_USER_ESCALATIONS_PER_DAY = 5
+const USER_ESCALATION_DAILY_CONFIG = { windowMs: 24 * 60 * 60 * 1000, maxRequests: MAX_USER_ESCALATIONS_PER_DAY }
 
 function generateTraceId(): string {
   return createHash('sha256').update(`${Date.now()}-${Math.random()}`).digest('hex').slice(0, 32)
@@ -74,6 +82,25 @@ export async function POST(request: NextRequest) {
   const ip = getGuaranteedClientIp(request.headers)
   const rateLimit = supportCoreRateLimit(ip, 'chat')
   if (rateLimit.success !== true) return rateLimit.response
+
+  // Per-user rate limit for logged-in users: check before any database call.
+  if (identity.kind === 'user') {
+    const userKey = supportIdentityKey(identity)
+    if (userKey) {
+      const userRateLimit = checkRateLimit(`${userKey}:chat`, USER_CHAT_RATE_LIMIT_CONFIG)
+      if (!userRateLimit.success) {
+        const response = NextResponse.json(
+          { error: 'Too many requests. Please try again later.' },
+          { status: 429 }
+        )
+        response.headers.set('X-RateLimit-Limit', String(userRateLimit.limit))
+        response.headers.set('X-RateLimit-Remaining', '0')
+        response.headers.set('X-RateLimit-Reset', String(userRateLimit.resetTime))
+        response.headers.set('Retry-After', String(Math.ceil((userRateLimit.resetTime! - Date.now()) / 1000)))
+        return response
+      }
+    }
+  }
 
   const bodyResult = await readJsonBody(request)
   if (!bodyResult.ok) return bodyResult.response
@@ -154,6 +181,63 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  // User identity: open-ticket gate using findOpenUserConversation + appendUserMessage.
+  if (identity.kind === 'user') {
+    try {
+      const openConversation = await findOpenUserConversation(getPrisma(), identity.userId)
+      if (openConversation) {
+        const result = await appendUserMessage(getPrisma(), {
+          userId: identity.userId,
+          ticketId: openConversation.ticketId,
+          conversationId: openConversation.conversationId,
+          message: body.message,
+          ticketSubject: openConversation.ticketSubject,
+          allowReopen: false,
+        })
+
+        // A skipped (not open) ticket falls through to the normal backend forward.
+        if (result.skipped === 'not_open') {
+          gateResponse = null
+        } else if (!result.appended) {
+          gateResponse = NextResponse.json({
+            message: ALREADY_WITH_TEAM_TEXT,
+            action: 'ANSWER',
+            reasonCode: 'ANSWERED',
+            traceId: generateTraceId(),
+            gated: true,
+          })
+        } else {
+          let replyText: string
+          if (result.priorCustomerMessageCount !== undefined && result.priorCustomerMessageCount <= 1) {
+            replyText = isWithinSupportHours(new Date())
+              ? FIRST_FOLLOWUP_TEXT
+              : FIRST_FOLLOWUP_TEXT + OFFLINE_SUFFIX
+          } else {
+            replyText = ALREADY_WITH_TEAM_TEXT
+          }
+          gateResponse = NextResponse.json({
+            message: replyText,
+            action: 'ANSWER',
+            reasonCode: 'ANSWERED',
+            traceId: generateTraceId(),
+            gated: true,
+          })
+        }
+      }
+    } catch (error) {
+      if (error instanceof EmptyMessageError) {
+        return NextResponse.json({ error: 'Message must not be empty' }, { status: 400 })
+      }
+      // A closed ticket is terminal: fall through to the backend forward,
+      // same as a skipped (not open) ticket.
+      if (error instanceof TicketClosedError) {
+        gateResponse = null
+      } else {
+        return safeError('Upstream unavailable. Please try again later.', 502)
+      }
+    }
+  }
+
   if (gateResponse) return gateResponse
 
   const sessionToken = getSessionTokenFromRequest(request)
@@ -189,9 +273,9 @@ export async function POST(request: NextRequest) {
   }
 
   // Handle ESCALATE action: create a site ticket server-side.
-  // Guest identity only: a logged-in user skips ticket creation entirely;
-  // the owner will add the user escalation path here in a later task.
-  if (identity.kind === 'guest' && res.ok && backendJson.action === 'ESCALATE') {
+  // Guest identity: creates a guest ticket with cookie.
+  // User identity: creates a user ticket (no cookie), with a daily cap of 5.
+  if (res.ok && backendJson.action === 'ESCALATE') {
     const traceId = typeof backendJson.traceId === 'string' ? backendJson.traceId : 'unknown'
     const tag = typeof backendJson.escalationTag === 'string' ? backendJson.escalationTag : 'unknown'
     const sanitizedTag = sanitizeTagOrTraceId(tag)
@@ -201,83 +285,130 @@ export async function POST(request: NextRequest) {
     const escalationReason = `chloe:${sanitizedTag}`
     const escalationMessage = `[Automated] Chloe escalated this chat for human help (reason: ${sanitizedTag}). Trace: ${sanitizedTraceId}.`
 
-    // Determine the guest token for the new ticket.
-    // Reuse the cookie token only if it has no existing ticket; otherwise mint a fresh one.
-    let ticketGuestToken: string
-    let shouldSetCookie = false
-    if (guestToken) {
-      const tokenHasTicket = await hasAnyTicketForToken(guestToken)
-      if (tokenHasTicket) {
+    // Guest identity: existing guest ticket creation with cookie.
+    if (identity.kind === 'guest') {
+      // Determine the guest token for the new ticket.
+      // Reuse the cookie token only if it has no existing ticket; otherwise mint a fresh one.
+      let ticketGuestToken: string
+      let shouldSetCookie = false
+      if (guestToken) {
+        const tokenHasTicket = await hasAnyTicketForToken(guestToken)
+        if (tokenHasTicket) {
+          ticketGuestToken = randomBytes(32).toString('hex')
+          shouldSetCookie = true
+        } else {
+          ticketGuestToken = guestToken
+        }
+      } else {
         ticketGuestToken = randomBytes(32).toString('hex')
         shouldSetCookie = true
-      } else {
-        ticketGuestToken = guestToken
       }
-    } else {
-      ticketGuestToken = randomBytes(32).toString('hex')
-      shouldSetCookie = true
-    }
 
-    // Apply per-IP daily cap (same as handoff). Null IP is never capped.
-    let capHit = false
-    if (ip) {
-      const ipCap = checkRateLimit(`${ip}:handoff:ip-daily`, {
-        windowMs: 24 * 60 * 60 * 1000,
-        maxRequests: MAX_HANDOFFS_PER_IP_PER_DAY,
-      })
-      if (!ipCap.success) {
-        capHit = true
-        console.log(`TICKET_CAP traceId=${sanitizedTraceId}`)
-      }
-    }
-
-    let ticketCreated = false
-    let createdTicketId: string | null = null
-    if (!capHit) {
-      try {
-        const prisma = getPrisma()
-        const result = await createGuestTicket(prisma, {
-          guestToken: ticketGuestToken,
-          subject: escalationSubject,
-          message: escalationMessage,
-          type: 'GENERAL',
-          escalationReason,
+      // Apply per-IP daily cap (same as handoff). Null IP is never capped.
+      let capHit = false
+      if (ip) {
+        const ipCap = checkRateLimit(`${ip}:handoff:ip-daily`, {
+          windowMs: 24 * 60 * 60 * 1000,
+          maxRequests: MAX_HANDOFFS_PER_IP_PER_DAY,
         })
-        createdTicketId = result.ticket.id
-        ticketCreated = true
-
-        try {
-          await notifyAdminsNewGuestTicket(prisma, {
-            ticketId: result.ticket.id,
-            subject: escalationSubject,
-            kind: 'escalation',
-            escalationTag: sanitizedTag,
-          })
-        } catch (notifyError) {
-          console.error(`ESCALATE_NOTIFY_FAILED traceId=${sanitizedTraceId} ticketId=${result.ticket.id}`, notifyError)
+        if (!ipCap.success) {
+          capHit = true
+          console.log(`TICKET_CAP traceId=${sanitizedTraceId}`)
         }
-      } catch (error) {
-        console.error(`ESCALATE_TICKET_CREATE_FAILED traceId=${sanitizedTraceId}`, error)
       }
+
+      let ticketCreated = false
+      let createdTicketId: string | null = null
+      if (!capHit) {
+        try {
+          const prisma = getPrisma()
+          const result = await createGuestTicket(prisma, {
+            guestToken: ticketGuestToken,
+            subject: escalationSubject,
+            message: escalationMessage,
+            type: 'GENERAL',
+            escalationReason,
+          })
+          createdTicketId = result.ticket.id
+          ticketCreated = true
+
+          try {
+            await notifyAdminsNewGuestTicket(prisma, {
+              ticketId: result.ticket.id,
+              subject: escalationSubject,
+              kind: 'escalation',
+              escalationTag: sanitizedTag,
+            })
+          } catch (notifyError) {
+            console.error(`ESCALATE_NOTIFY_FAILED traceId=${sanitizedTraceId} ticketId=${result.ticket.id}`, notifyError)
+          }
+        } catch (error) {
+          console.error(`ESCALATE_TICKET_CREATE_FAILED traceId=${sanitizedTraceId}`, error)
+        }
+      }
+
+      // Only set cookie if ticket was actually created successfully.
+      const finalShouldSetCookie = shouldSetCookie && ticketCreated
+
+      // Relay the original backend response, attaching the cookie if needed.
+      return relayBackendResponse(res, {
+        setCookie: finalShouldSetCookie
+          ? (response: NextResponse) => {
+              response.cookies.set('support_guest_token', ticketGuestToken, {
+                httpOnly: true,
+                secure: process.env.NODE_ENV === 'production',
+                sameSite: 'lax',
+                maxAge: 60 * 60 * 24 * 365,
+                path: '/',
+              })
+            }
+          : undefined,
+      })
     }
 
-    // Only set cookie if ticket was actually created successfully.
-    const finalShouldSetCookie = shouldSetCookie && ticketCreated
+    // User identity: create a user ticket (no cookie) with a per-user daily cap of 5.
+    if (identity.kind === 'user') {
+      const userKey = supportIdentityKey(identity)
+      let capHit = false
+      if (userKey) {
+        const userCap = checkRateLimit(`${userKey}:chloe-escalation-daily`, USER_ESCALATION_DAILY_CONFIG)
+        if (!userCap.success) {
+          capHit = true
+          console.log(`TICKET_CAP traceId=${sanitizedTraceId}`)
+        }
+      }
 
-    // Relay the original backend response, attaching the cookie if needed.
-    return relayBackendResponse(res, {
-      setCookie: finalShouldSetCookie
-        ? (response: NextResponse) => {
-            response.cookies.set('support_guest_token', ticketGuestToken, {
-              httpOnly: true,
-              secure: process.env.NODE_ENV === 'production',
-              sameSite: 'lax',
-              maxAge: 60 * 60 * 24 * 365,
-              path: '/',
-            })
+      if (!capHit && userKey) {
+        try {
+          const prisma = getPrisma()
+          const result = await createUserTicket(prisma, {
+            userId: identity.userId,
+            subject: escalationSubject,
+            message: escalationMessage,
+            type: 'GENERAL',
+            escalationReason,
+          })
+
+          if (result.created && result.ticketId) {
+            try {
+              await notifyAdminsNewGuestTicket(prisma, {
+                ticketId: result.ticketId,
+                subject: escalationSubject,
+                kind: 'escalation',
+                escalationTag: sanitizedTag,
+              })
+            } catch (notifyError) {
+              console.error(`ESCALATE_NOTIFY_FAILED traceId=${sanitizedTraceId} ticketId=${result.ticketId}`, notifyError)
+            }
           }
-        : undefined,
-    })
+        } catch (error) {
+          console.error(`ESCALATE_TICKET_CREATE_FAILED traceId=${sanitizedTraceId}`, error)
+        }
+      }
+
+      // No cookie for users. Relay the original backend response unchanged.
+      return relayBackendResponse(res)
+    }
   }
 
   return relayBackendResponse(res)

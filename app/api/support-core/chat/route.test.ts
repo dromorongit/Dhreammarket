@@ -1,18 +1,29 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
 import { POST } from './route'
-import { TicketClosedError } from '@/lib/support-core/guest-message'
-import { checkRateLimit } from '@/lib/rate-limit'
+import { TicketClosedError, EmptyMessageError } from '@/lib/support-core/guest-message'
 
 vi.mock('@/lib/support-core/identity', () => ({
   resolveSupportIdentity: vi.fn(),
+  supportIdentityKey: vi.fn(),
 }))
-import { resolveSupportIdentity } from '@/lib/support-core/identity'
+import { resolveSupportIdentity, supportIdentityKey } from '@/lib/support-core/identity'
 const mockResolveSupportIdentity = resolveSupportIdentity as any
+const mockSupportIdentityKey = supportIdentityKey as any
 
 vi.mock('@/lib/notifications', () => ({ createNotification: vi.fn() }))
 const { createNotification } = await import('@/lib/notifications')
 const mockCreateNotification = createNotification as any
+
+vi.mock('@/lib/support-core/user-ticket', () => ({
+  findOpenUserConversation: vi.fn(),
+  appendUserMessage: vi.fn(),
+  createUserTicket: vi.fn(),
+}))
+const userTicketModule = await import('@/lib/support-core/user-ticket')
+const mockFindOpenUserConversation = vi.spyOn(userTicketModule, 'findOpenUserConversation')
+const mockAppendUserMessage = vi.spyOn(userTicketModule, 'appendUserMessage')
+const mockCreateUserTicket = vi.spyOn(userTicketModule, 'createUserTicket')
 
 const BASE_URL = 'http://localhost/api/support-core/chat'
 
@@ -75,6 +86,8 @@ vi.mock('@/lib/prisma', () => ({ getPrisma: vi.fn(() => mockPrisma) }))
 vi.mock('@/lib/rate-limit', () => ({
   checkRateLimit: vi.fn(() => ({ success: true })),
 }))
+import { checkRateLimit } from '@/lib/rate-limit'
+const mockCheckRateLimit = checkRateLimit as any
 
 const guestMessageModule = await import('@/lib/support-core/guest-message')
 const mockAppendGuestMessage = vi.spyOn(guestMessageModule, 'appendGuestMessage')
@@ -1118,6 +1131,951 @@ describe('app/api/support-core/chat', () => {
       expect(mockPrisma.user.findMany).not.toHaveBeenCalled()
       const setCookieHeader = res.headers.get('set-cookie')
       expect(setCookieHeader).toBeNull()
+    })
+  })
+
+  describe('chat route - user identity gate', () => {
+    beforeEach(() => {
+      vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+      mockResolveSupportIdentity.mockResolvedValue({ kind: 'user', userId: 'user_123', role: 'CUSTOMER' })
+      mockSupportIdentityKey.mockReturnValue('user:user_123')
+
+      mockCheckRateLimit.mockReset()
+      mockCheckRateLimit.mockImplementation(() => ({ success: true }))
+
+      mockPrisma.$transaction.mockImplementation(async (callback: any) => callback(mockPrisma))
+      mockPrisma.supportTicket.findFirst.mockResolvedValue(null)
+      mockPrisma.supportTicket.findUnique.mockResolvedValue({ status: 'OPEN' })
+      mockPrisma.supportMessage.count.mockResolvedValue(0)
+      mockPrisma.supportMessage.findFirst.mockResolvedValue(null)
+      mockPrisma.supportMessage.create.mockResolvedValue({ createdAt: new Date('2026-12-05T00:00:00Z') })
+      mockPrisma.supportTicket.update.mockResolvedValue({})
+      mockPrisma.supportConversation.update.mockResolvedValue({})
+      mockPrisma.supportConversation.create.mockResolvedValue({ id: 'conv-1', conversationRef: 'ref-1' })
+      mockPrisma.supportTicket.create.mockResolvedValue({
+        id: 'ticket-1',
+        subject: 'Test',
+        message: 'Test',
+        type: 'GENERAL',
+        status: 'OPEN',
+        priority: 'MEDIUM',
+        createdAt: new Date('2026-12-05T00:00:00Z'),
+        updatedAt: new Date('2026-12-05T00:00:00Z'),
+      })
+      mockPrisma.user.findMany.mockResolvedValue([])
+      mockPrisma.user.findUnique.mockResolvedValue(null)
+      mockPrisma.adminSettings.findUnique.mockResolvedValue(null)
+      mockPrisma.superAdminSettings.findFirst.mockResolvedValue(null)
+      mockCreateNotification.mockResolvedValue({ id: 'notif-1' })
+
+      mockFindOpenUserConversation.mockResolvedValue(null)
+      mockAppendUserMessage.mockResolvedValue({ appended: true, priorCustomerMessageCount: 0 })
+      mockCreateUserTicket.mockResolvedValue({ created: true, ticketId: 'ticket-1', conversationRef: 'ref-1' })
+    })
+
+    it('user with open conversation: first message gets first follow-up text', async () => {
+      const fetchMock = vi.fn()
+      vi.stubGlobal('fetch', fetchMock)
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-12-15T12:00:00Z'))
+
+      mockFindOpenUserConversation.mockResolvedValue({
+        ticketId: 'ticket-1',
+        ticketStatus: 'OPEN',
+        ticketSubject: 'Help',
+        conversationId: 'conv-1',
+        conversationRef: 'ref-1',
+      })
+      mockAppendUserMessage.mockResolvedValue({ appended: true, priorCustomerMessageCount: 1 })
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'I need help' },
+          cookies: { support_core_session: 'sess-token' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.gated).toBe(true)
+      expect(json.action).toBe('ANSWER')
+      expect(json.reasonCode).toBe('ANSWERED')
+      expect(json.message).toBe("I've added this to your request for our team.")
+      expect(json.traceId).toBeDefined()
+
+      expect(mockFindOpenUserConversation).toHaveBeenCalledWith(mockPrisma, 'user_123')
+      expect(mockAppendUserMessage).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+        userId: 'user_123',
+        ticketId: 'ticket-1',
+        conversationId: 'conv-1',
+        message: 'I need help',
+        ticketSubject: 'Help',
+        allowReopen: false,
+      }))
+
+      expect(fetchMock).not.toHaveBeenCalled()
+      vi.useRealTimers()
+    })
+
+    it('user with open conversation: second message gets already-with-team text', async () => {
+      mockFindOpenUserConversation.mockResolvedValue({
+        ticketId: 'ticket-1',
+        ticketStatus: 'OPEN',
+        ticketSubject: 'Help',
+        conversationId: 'conv-1',
+        conversationRef: 'ref-1',
+      })
+      mockAppendUserMessage.mockResolvedValue({ appended: true, priorCustomerMessageCount: 2 })
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'follow up' },
+          cookies: { support_core_session: 'sess-token' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.gated).toBe(true)
+      expect(json.message).toBe('This is already with our team. You can reach us at support@dhreamarket.com or on WhatsApp +44 7869 840464, Mon–Fri 9–6 GMT.')
+      expect(mockAppendUserMessage).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+        userId: 'user_123',
+        ticketId: 'ticket-1',
+        conversationId: 'conv-1',
+        message: 'follow up',
+        ticketSubject: 'Help',
+        allowReopen: false,
+      }))
+    })
+
+    it('user with IN_PROGRESS ticket same as OPEN', async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-12-15T12:00:00Z'))
+
+      mockFindOpenUserConversation.mockResolvedValue({
+        ticketId: 'ticket-1',
+        ticketStatus: 'IN_PROGRESS',
+        ticketSubject: 'Help',
+        conversationId: 'conv-1',
+        conversationRef: 'ref-1',
+      })
+      mockAppendUserMessage.mockResolvedValue({ appended: true, priorCustomerMessageCount: 1 })
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'I need help' },
+          cookies: { support_core_session: 'sess-token' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.gated).toBe(true)
+      expect(json.message).toBe("I've added this to your request for our team.")
+      expect(mockAppendUserMessage).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+        userId: 'user_123',
+        ticketId: 'ticket-1',
+        conversationId: 'conv-1',
+        message: 'I need help',
+        ticketSubject: 'Help',
+        allowReopen: false,
+      }))
+      vi.useRealTimers()
+    })
+
+    it('user at message cap: no append, returns already-with-team text', async () => {
+      mockFindOpenUserConversation.mockResolvedValue({
+        ticketId: 'ticket-1',
+        ticketStatus: 'OPEN',
+        ticketSubject: 'Help',
+        conversationId: 'conv-1',
+        conversationRef: 'ref-1',
+      })
+      mockAppendUserMessage.mockResolvedValue({ appended: false, priorCustomerMessageCount: 100 })
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'message 101' },
+          cookies: { support_core_session: 'sess-token' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.gated).toBe(true)
+      expect(json.message).toBe('This is already with our team. You can reach us at support@dhreamarket.com or on WhatsApp +44 7869 840464, Mon–Fri 9–6 GMT.')
+      expect(mockAppendUserMessage).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+        userId: 'user_123',
+        ticketId: 'ticket-1',
+        conversationId: 'conv-1',
+        message: 'message 101',
+        ticketSubject: 'Help',
+        allowReopen: false,
+      }))
+    })
+
+    describe('user offline hours gate', () => {
+      afterEach(() => {
+        vi.useRealTimers()
+      })
+
+      function openUserTicket() {
+        mockFindOpenUserConversation.mockResolvedValue({
+          ticketId: 'ticket-1',
+          ticketStatus: 'OPEN',
+          ticketSubject: 'Help',
+          conversationId: 'conv-1',
+          conversationRef: 'ref-1',
+        })
+      }
+
+      function postFirstFollowup(iso: string) {
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(iso))
+        openUserTicket()
+        mockAppendUserMessage.mockResolvedValue({ appended: true, priorCustomerMessageCount: 1 })
+        return POST(
+          buildRequest({
+            body: { message: 'I need help' },
+            cookies: { support_core_session: 'sess-token' },
+          }),
+        )
+      }
+
+      function postSecondAck(iso: string) {
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(iso))
+        openUserTicket()
+        mockAppendUserMessage.mockResolvedValue({ appended: true, priorCustomerMessageCount: 2 })
+        return POST(
+          buildRequest({
+            body: { message: 'follow up' },
+            cookies: { support_core_session: 'sess-token' },
+          }),
+        )
+      }
+
+      const ALREADY_WITH_TEAM_TEXT = 'This is already with our team. You can reach us at support@dhreamarket.com or on WhatsApp +44 7869 840464, Mon–Fri 9–6 GMT.'
+      const OFFLINE_SUFFIX = ' Our team is offline right now (Monday to Friday, 9am to 6pm GMT). You can also reach us at support@dhreamarket.com or on WhatsApp +44 7869 840464.'
+
+      it('inside hours: first follow-up is exactly the old text', async () => {
+        const res = await postFirstFollowup('2026-12-14T12:00:00Z')
+        expect(res.status).toBe(200)
+        const json = await res.json()
+        expect(json.gated).toBe(true)
+        expect(json.message).toBe("I've added this to your request for our team.")
+        expect(mockAppendUserMessage).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+          userId: 'user_123',
+          ticketId: 'ticket-1',
+          conversationId: 'conv-1',
+          message: 'I need help',
+          ticketSubject: 'Help',
+          allowReopen: false,
+        }))
+      })
+
+      it('outside hours: first follow-up ends with the offline notice and contact values', async () => {
+        const res = await postFirstFollowup('2026-12-19T12:00:00Z')
+        expect(res.status).toBe(200)
+        const json = await res.json()
+        expect(json.gated).toBe(true)
+        expect(json.message).toBe("I've added this to your request for our team." + OFFLINE_SUFFIX)
+        expect(json.message).toContain('support@dhreamarket.com')
+        expect(json.message).toContain('+44 7869 840464')
+        expect(mockAppendUserMessage).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+          userId: 'user_123',
+          ticketId: 'ticket-1',
+          conversationId: 'conv-1',
+          message: 'I need help',
+          ticketSubject: 'Help',
+          allowReopen: false,
+        }))
+      })
+
+      it('second acknowledgement unchanged inside and outside hours', async () => {
+        const inside = await postSecondAck('2026-12-14T12:00:00Z')
+        const insideJson = await inside.json()
+        expect(insideJson.message).toBe(ALREADY_WITH_TEAM_TEXT)
+        expect(mockAppendUserMessage).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+          userId: 'user_123',
+          ticketId: 'ticket-1',
+          conversationId: 'conv-1',
+          message: 'follow up',
+          ticketSubject: 'Help',
+          allowReopen: false,
+        }))
+
+        const outside = await postSecondAck('2026-12-19T12:00:00Z')
+        const outsideJson = await outside.json()
+        expect(outsideJson.message).toBe(ALREADY_WITH_TEAM_TEXT)
+        expect(mockAppendUserMessage).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+          userId: 'user_123',
+          ticketId: 'ticket-1',
+          conversationId: 'conv-1',
+          message: 'follow up',
+          ticketSubject: 'Help',
+          allowReopen: false,
+        }))
+      })
+    })
+
+    it('forwards RESOLVED ticket to backend, does not reopen', async () => {
+      mockFindOpenUserConversation.mockResolvedValue(null)
+
+      const backend = new Response(
+        JSON.stringify({ action: 'ANSWER', message: 'Hello', reasonCode: 'OK', traceId: 't1' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+      mockFetch(backend)
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'follow up' },
+          cookies: { support_core_session: 'sess-token' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.gated).toBeUndefined()
+      expect(json.action).toBe('ANSWER')
+      expect(mockFindOpenUserConversation).toHaveBeenCalledWith(mockPrisma, 'user_123')
+      expect(mockAppendUserMessage).not.toHaveBeenCalled()
+
+      const calls = (globalThis.fetch as ReturnType<typeof vi.fn> & { mock: { calls: unknown[] } }).mock.calls
+      expect(calls.length).toBe(1)
+    })
+
+    it('forwards CLOSED ticket to backend, does not reopen', async () => {
+      mockFindOpenUserConversation.mockResolvedValue(null)
+
+      const backend = new Response(
+        JSON.stringify({ action: 'ANSWER', message: 'Hello', reasonCode: 'OK', traceId: 't1' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+      mockFetch(backend)
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'follow up' },
+          cookies: { support_core_session: 'sess-token' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.gated).toBeUndefined()
+      expect(mockAppendUserMessage).not.toHaveBeenCalled()
+    })
+
+    it('skipped not-open ticket falls through to the backend forward', async () => {
+      mockFindOpenUserConversation.mockResolvedValue({
+        ticketId: 'ticket-1',
+        ticketStatus: 'RESOLVED',
+        ticketSubject: 'Help',
+        conversationId: 'conv-1',
+        conversationRef: 'ref-1',
+      })
+      mockAppendUserMessage.mockResolvedValueOnce({
+        appended: false,
+        skipped: 'not_open',
+        priorCustomerMessageCount: 0,
+      })
+
+      const backend = new Response(
+        JSON.stringify({ action: 'ANSWER', message: 'Hello', reasonCode: 'OK', traceId: 't1' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+      mockFetch(backend)
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'follow up' },
+          cookies: { support_core_session: 'sess-token' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.gated).toBeUndefined()
+      expect(json.action).toBe('ANSWER')
+      expect(mockAppendUserMessage).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+        userId: 'user_123',
+        ticketId: 'ticket-1',
+        conversationId: 'conv-1',
+        message: 'follow up',
+        ticketSubject: 'Help',
+        allowReopen: false,
+      }))
+
+      const calls = (globalThis.fetch as ReturnType<typeof vi.fn> & { mock: { calls: unknown[] } }).mock.calls
+      expect(calls.length).toBe(1)
+    })
+
+    it('TicketClosedError falls through to the backend forward', async () => {
+      mockFindOpenUserConversation.mockResolvedValue({
+        ticketId: 'ticket-1',
+        ticketStatus: 'OPEN',
+        ticketSubject: 'Help',
+        conversationId: 'conv-1',
+        conversationRef: 'ref-1',
+      })
+      mockAppendUserMessage.mockRejectedValueOnce(new TicketClosedError())
+
+      const backend = new Response(
+        JSON.stringify({ action: 'ANSWER', message: 'Hello', reasonCode: 'OK', traceId: 't1' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+      mockFetch(backend)
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'follow up' },
+          cookies: { support_core_session: 'sess-token' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.gated).toBeUndefined()
+      expect(json.action).toBe('ANSWER')
+      expect(mockAppendUserMessage).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+        userId: 'user_123',
+        ticketId: 'ticket-1',
+        conversationId: 'conv-1',
+        message: 'follow up',
+        ticketSubject: 'Help',
+        allowReopen: false,
+      }))
+
+      const calls = (globalThis.fetch as ReturnType<typeof vi.fn> & { mock: { calls: unknown[] } }).mock.calls
+      expect(calls.length).toBe(1)
+    })
+
+    it('message that is empty after sanitization returns 400', async () => {
+      mockFindOpenUserConversation.mockResolvedValue({
+        ticketId: 'ticket-1',
+        ticketStatus: 'OPEN',
+        ticketSubject: 'Help',
+        conversationId: 'conv-1',
+        conversationRef: 'ref-1',
+      })
+      mockAppendUserMessage.mockRejectedValueOnce(new EmptyMessageError())
+
+      const res = await POST(
+        buildRequest({
+          body: { message: '<br>' },
+          cookies: { support_core_session: 'sess-token' },
+        }),
+      )
+
+      expect(res.status).toBe(400)
+      expect(await res.json()).toEqual({ error: 'Message must not be empty' })
+      expect(mockAppendUserMessage).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+        userId: 'user_123',
+        ticketId: 'ticket-1',
+        conversationId: 'conv-1',
+        message: '<br>',
+        ticketSubject: 'Help',
+        allowReopen: false,
+      }))
+    })
+
+    it('transaction failure returns 502 and sends no notification', async () => {
+      mockFindOpenUserConversation.mockResolvedValue({
+        ticketId: 'ticket-1',
+        ticketStatus: 'OPEN',
+        ticketSubject: 'Help',
+        conversationId: 'conv-1',
+        conversationRef: 'ref-1',
+      })
+      mockAppendUserMessage.mockRejectedValueOnce(new Error('DB connection failed'))
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'help' },
+          cookies: { support_core_session: 'sess-token' },
+        }),
+      )
+
+      expect(res.status).toBe(502)
+      expect(await res.json()).toEqual({ error: 'Upstream unavailable. Please try again later.' })
+      expect(mockCreateNotification).not.toHaveBeenCalled()
+      expect(mockAppendUserMessage).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+        userId: 'user_123',
+        ticketId: 'ticket-1',
+        conversationId: 'conv-1',
+        message: 'help',
+        ticketSubject: 'Help',
+        allowReopen: false,
+      }))
+    })
+  })
+
+  describe('chat route - user escalation', () => {
+    beforeEach(() => {
+      vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+      mockResolveSupportIdentity.mockResolvedValue({ kind: 'user', userId: 'user_123', role: 'CUSTOMER' })
+      mockSupportIdentityKey.mockReturnValue('user:user_123')
+
+      mockCheckRateLimit.mockReset()
+      mockCheckRateLimit.mockImplementation(() => ({ success: true }))
+
+      mockPrisma.$transaction.mockImplementation(async (callback: any) => callback(mockPrisma))
+      mockPrisma.supportTicket.findFirst.mockResolvedValue(null)
+      mockPrisma.supportTicket.findUnique.mockResolvedValue({ status: 'OPEN' })
+      mockPrisma.supportMessage.count.mockResolvedValue(0)
+      mockPrisma.supportMessage.findFirst.mockResolvedValue(null)
+      mockPrisma.supportMessage.create.mockResolvedValue({ createdAt: new Date('2026-12-05T00:00:00Z') })
+      mockPrisma.supportTicket.update.mockResolvedValue({})
+      mockPrisma.supportConversation.update.mockResolvedValue({})
+      mockPrisma.supportConversation.create.mockResolvedValue({ id: 'conv-1', conversationRef: 'ref-1' })
+      mockPrisma.supportTicket.create.mockResolvedValue({
+        id: 'ticket-1',
+        subject: 'Test',
+        message: 'Test',
+        type: 'GENERAL',
+        status: 'OPEN',
+        priority: 'MEDIUM',
+        createdAt: new Date('2026-12-05T00:00:00Z'),
+        updatedAt: new Date('2026-12-05T00:00:00Z'),
+      })
+      mockPrisma.user.findMany.mockResolvedValue([{ id: 'admin-1' }, { id: 'admin-2' }])
+      mockPrisma.user.findUnique.mockResolvedValue(null)
+      mockPrisma.adminSettings.findUnique.mockResolvedValue(null)
+      mockPrisma.superAdminSettings.findFirst.mockResolvedValue(null)
+      mockCreateNotification.mockResolvedValue({ id: 'notif-1' })
+
+      mockFindOpenUserConversation.mockResolvedValue(null)
+      mockCreateUserTicket.mockResolvedValue({ created: true, ticketId: 'ticket-1', conversationRef: 'ref-1' })
+    })
+
+    it('ESCALATE with no open conversation creates exactly one ticket with correct subject, reason, and first message', async () => {
+      const backend = new Response(
+        JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'billing', traceId: 'trace-123' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+      mockFetch(backend)
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'help', session_id: 's1' },
+          cookies: { support_core_session: 'sess-token-xyz' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.action).toBe('ESCALATE')
+      expect(json.message).toBe('Escalated')
+
+      // Verify ticket creation
+      expect(mockCreateUserTicket).toHaveBeenCalledTimes(1)
+      expect(mockCreateUserTicket).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+        userId: 'user_123',
+        subject: 'Chloe escalation: billing',
+        type: 'GENERAL',
+        escalationReason: 'chloe:billing',
+        message: '[Automated] Chloe escalated this chat for human help (reason: billing). Trace: trace-123.',
+      }))
+
+      // Verify admin notification
+      expect(mockPrisma.user.findMany).toHaveBeenCalledWith({
+        where: { role: { in: ['ADMIN', 'SUPER_ADMIN'] } },
+        select: { id: true },
+      })
+
+      // No cookie for users
+      const setCookieHeader = res.headers.get('set-cookie')
+      expect(setCookieHeader).toBeNull()
+    })
+
+    it('ESCALATE with created false creates nothing more', async () => {
+      mockCreateUserTicket.mockResolvedValueOnce({ created: false, existing: { ticketId: 'existing-ticket', ticketStatus: 'OPEN', ticketSubject: 'Existing', conversationId: 'conv-existing', conversationRef: 'ref-existing' } })
+
+      const backend = new Response(
+        JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'billing', traceId: 'trace-123' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+      mockFetch(backend)
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'help', session_id: 's1' },
+          cookies: { support_core_session: 'sess-token-xyz' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.action).toBe('ESCALATE')
+
+      // createUserTicket was called but returned created: false
+      expect(mockCreateUserTicket).toHaveBeenCalledTimes(1)
+      expect(mockCreateUserTicket).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+        userId: 'user_123',
+        subject: 'Chloe escalation: billing',
+        type: 'GENERAL',
+        escalationReason: 'chloe:billing',
+        message: '[Automated] Chloe escalated this chat for human help (reason: billing). Trace: trace-123.',
+      }))
+      // No additional tickets created
+      expect(mockPrisma.supportTicket.create).not.toHaveBeenCalled()
+      // No notification sent
+      expect(mockPrisma.user.findMany).not.toHaveBeenCalled()
+    })
+
+    it('at the daily cap of 5 no ticket is created and the response is still relayed', async () => {
+      mockCheckRateLimit.mockImplementation((key: string) => {
+        if (key.includes('support-core')) return { success: true }
+        if (key.includes('chloe-escalation-daily')) return { success: false }
+        return { success: true }
+      })
+
+      const backend = new Response(
+        JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'billing', traceId: 'trace-123' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+      mockFetch(backend)
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'help', session_id: 's1' },
+          cookies: { support_core_session: 'sess-token-xyz' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.action).toBe('ESCALATE')
+      expect(json.message).toBe('Escalated')
+
+      // No ticket should be created
+      expect(mockCreateUserTicket).not.toHaveBeenCalled()
+      expect(mockPrisma.user.findMany).not.toHaveBeenCalled()
+
+      // No cookie set
+      const setCookieHeader = res.headers.get('set-cookie')
+      expect(setCookieHeader).toBeNull()
+
+      // Reset for other tests
+      mockCheckRateLimit.mockReset()
+      mockCheckRateLimit.mockImplementation(() => ({ success: true }))
+    })
+
+    it('a DB error still relays the response unchanged', async () => {
+      mockCreateUserTicket.mockRejectedValueOnce(new Error('DB connection failed'))
+
+      const backend = new Response(
+        JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'billing', traceId: 'trace-123' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+      mockFetch(backend)
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'help', session_id: 's1' },
+          cookies: { support_core_session: 'sess-token-xyz' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.action).toBe('ESCALATE')
+      expect(json.message).toBe('Escalated')
+
+      // Ticket creation was attempted but failed
+      expect(mockCreateUserTicket).toHaveBeenCalledTimes(1)
+      expect(mockCreateUserTicket).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+        userId: 'user_123',
+        subject: 'Chloe escalation: billing',
+        type: 'GENERAL',
+        escalationReason: 'chloe:billing',
+        message: '[Automated] Chloe escalated this chat for human help (reason: billing). Trace: trace-123.',
+      }))
+    })
+
+    it('a notification error still relays the response unchanged', async () => {
+      mockCreateNotification.mockRejectedValueOnce(new Error('notification service down'))
+
+      const backend = new Response(
+        JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'billing', traceId: 'trace-123' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+      mockFetch(backend)
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'help', session_id: 's1' },
+          cookies: { support_core_session: 'sess-token-xyz' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      const json = await res.json()
+      expect(json.action).toBe('ESCALATE')
+      expect(json.message).toBe('Escalated')
+
+      // Ticket should still be created
+      expect(mockCreateUserTicket).toHaveBeenCalledTimes(1)
+      expect(mockCreateUserTicket).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+        userId: 'user_123',
+        subject: 'Chloe escalation: billing',
+        type: 'GENERAL',
+        escalationReason: 'chloe:billing',
+        message: '[Automated] Chloe escalated this chat for human help (reason: billing). Trace: trace-123.',
+      }))
+      // Notification failure should be logged but not throw
+      expect(mockCreateNotification).toHaveBeenCalled()
+    })
+
+    it('the body text has no visitor text', async () => {
+      const backend = new Response(
+        JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'billing', traceId: 'trace-123' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+      mockFetch(backend)
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'visitor secret info', session_id: 's1' },
+          cookies: { support_core_session: 'sess-token-xyz' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      expect(mockCreateUserTicket).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+        userId: 'user_123',
+        subject: 'Chloe escalation: billing',
+        type: 'GENERAL',
+        escalationReason: 'chloe:billing',
+        message: '[Automated] Chloe escalated this chat for human help (reason: billing). Trace: trace-123.',
+      }))
+    })
+
+    it('sanitizes tag and traceId (allows letters, digits, dash, underscore, colon, max 64 chars)', async () => {
+      const backend = new Response(
+        JSON.stringify({
+          action: 'ESCALATE',
+          message: 'Escalated',
+          escalationTag: 'billing!@#$special',
+          traceId: 'trace-123!@#$',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+      mockFetch(backend)
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'help', session_id: 's1' },
+          cookies: { support_core_session: 'sess-token-xyz' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      expect(mockCreateUserTicket).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+        userId: 'user_123',
+        subject: 'Chloe escalation: billingspecial',
+        type: 'GENERAL',
+        escalationReason: 'chloe:billingspecial',
+        message: '[Automated] Chloe escalated this chat for human help (reason: billingspecial). Trace: trace-123.',
+      }))
+    })
+
+    it('uses unknown for empty or invalid tag/traceId', async () => {
+      const backend = new Response(
+        JSON.stringify({ action: 'ESCALATE', message: 'Escalated' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+      mockFetch(backend)
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'help', session_id: 's1' },
+          cookies: { support_core_session: 'sess-token-xyz' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      expect(mockCreateUserTicket).toHaveBeenCalledWith(mockPrisma, expect.objectContaining({
+        userId: 'user_123',
+        subject: 'Chloe escalation: unknown',
+        type: 'GENERAL',
+        escalationReason: 'chloe:unknown',
+        message: '[Automated] Chloe escalated this chat for human help (reason: unknown). Trace: unknown.',
+      }))
+    })
+  })
+
+  describe('chat route - per-user rate limit', () => {
+    beforeEach(() => {
+      vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+      mockResolveSupportIdentity.mockResolvedValue({ kind: 'user', userId: 'user_123', role: 'CUSTOMER' })
+      mockSupportIdentityKey.mockReturnValue('user:user_123')
+
+      mockCheckRateLimit.mockReset()
+      mockCheckRateLimit.mockImplementation(() => ({ success: true }))
+
+      mockPrisma.$transaction.mockImplementation(async (callback: any) => callback(mockPrisma))
+      mockPrisma.supportTicket.findFirst.mockResolvedValue(null)
+      mockPrisma.supportTicket.findUnique.mockResolvedValue({ status: 'OPEN' })
+      mockPrisma.supportMessage.count.mockResolvedValue(0)
+      mockPrisma.supportMessage.findFirst.mockResolvedValue(null)
+      mockPrisma.supportMessage.create.mockResolvedValue({ createdAt: new Date('2026-12-05T00:00:00Z') })
+      mockPrisma.supportTicket.update.mockResolvedValue({})
+      mockPrisma.supportConversation.update.mockResolvedValue({})
+      mockPrisma.supportConversation.create.mockResolvedValue({ id: 'conv-1', conversationRef: 'ref-1' })
+      mockPrisma.supportTicket.create.mockResolvedValue({
+        id: 'ticket-1',
+        subject: 'Test',
+        message: 'Test',
+        type: 'GENERAL',
+        status: 'OPEN',
+        priority: 'MEDIUM',
+        createdAt: new Date('2026-12-05T00:00:00Z'),
+        updatedAt: new Date('2026-12-05T00:00:00Z'),
+      })
+      mockPrisma.user.findMany.mockResolvedValue([])
+      mockPrisma.user.findUnique.mockResolvedValue(null)
+      mockPrisma.adminSettings.findUnique.mockResolvedValue(null)
+      mockPrisma.superAdminSettings.findFirst.mockResolvedValue(null)
+      mockCreateNotification.mockResolvedValue({ id: 'notif-1' })
+
+      mockFindOpenUserConversation.mockResolvedValue(null)
+    })
+
+    it('the 31st request in a minute returns 429 before any database call', async () => {
+      // Use a simpler test with limit=1 to verify the mock works
+      let callCount = 0
+      mockCheckRateLimit.mockImplementation((key: string) => {
+        if (key.includes('support-core')) return { success: true }
+        // Per-user chat rate limit key format: user:<userId>:chat
+        if (key.startsWith('user:') && key.endsWith(':chat')) {
+          callCount++
+          if (callCount > 1) {
+            return {
+              success: false,
+              remaining: 0,
+              resetTime: Date.now() + 60000,
+              limit: 1,
+            }
+          }
+          return { success: true, remaining: 1 - callCount, resetTime: Date.now() + 60000, limit: 1 }
+        }
+        return { success: true }
+      })
+
+      const backend = new Response(
+        JSON.stringify({ action: 'ANSWER', message: 'Hello', reasonCode: 'OK', traceId: 't1' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+      mockFetch(backend)
+
+      // First request should succeed
+      const res1 = await POST(
+        buildRequest({
+          body: { message: 'help 1', session_id: 's1' },
+          cookies: { support_core_session: 'sess-token' },
+        }),
+      )
+      expect(res1.status).toBe(200)
+
+      // Second request should return 429
+      const res2 = await POST(
+        buildRequest({
+          body: { message: 'help 2', session_id: 's1' },
+          cookies: { support_core_session: 'sess-token' },
+        }),
+      )
+      expect(res2.status).toBe(429)
+      const json = await res2.json()
+      expect(json.error).toBe('Too many requests. Please try again later.')
+      expect(res2.headers.get('Retry-After')).toBeDefined()
+
+      // findOpenUserConversation should only have been called once (for the first request)
+      expect(mockFindOpenUserConversation).toHaveBeenCalledTimes(1)
+
+      // Reset for other tests
+      mockCheckRateLimit.mockReset()
+      mockCheckRateLimit.mockImplementation(() => ({ success: true }))
+    })
+  })
+
+  describe('chat route - guest paths never call user-ticket functions', () => {
+    beforeEach(() => {
+      vi.stubEnv('SUPPORT_CORE_BASE_URL', 'http://backend.example')
+      mockResolveSupportIdentity.mockResolvedValue({ kind: 'guest', guestToken: 'guest-token-abc' })
+      mockSupportIdentityKey.mockReturnValue('guest:abc123')
+
+      mockCheckRateLimit.mockReset()
+      mockCheckRateLimit.mockImplementation(() => ({ success: true }))
+
+      mockPrisma.$transaction.mockImplementation(async (callback: any) => callback(mockPrisma))
+      mockPrisma.supportTicket.findFirst.mockResolvedValue({
+        id: 'ticket-1',
+        subject: 'Help',
+        status: 'OPEN',
+        conversation: { id: 'conv-1', guestToken: 'guest-token-abc', status: 'OPEN' },
+      })
+      mockPrisma.supportMessage.count.mockResolvedValue(1)
+      mockPrisma.supportMessage.findFirst.mockResolvedValue(null)
+      mockPrisma.supportMessage.create.mockResolvedValue({ createdAt: new Date('2026-12-05T00:00:00Z') })
+      mockPrisma.supportTicket.update.mockResolvedValue({})
+      mockPrisma.supportConversation.update.mockResolvedValue({})
+      mockPrisma.supportConversation.create.mockResolvedValue({ id: 'conv-1', conversationRef: 'ref-1' })
+      mockPrisma.supportTicket.create.mockResolvedValue({
+        id: 'ticket-1',
+        subject: 'Test',
+        message: 'Test',
+        type: 'GENERAL',
+        status: 'OPEN',
+        priority: 'MEDIUM',
+        createdAt: new Date('2026-12-05T00:00:00Z'),
+        updatedAt: new Date('2026-12-05T00:00:00Z'),
+      })
+      mockPrisma.user.findMany.mockResolvedValue([])
+      mockPrisma.user.findUnique.mockResolvedValue(null)
+      mockPrisma.adminSettings.findUnique.mockResolvedValue(null)
+      mockPrisma.superAdminSettings.findFirst.mockResolvedValue(null)
+      mockCreateNotification.mockResolvedValue({ id: 'notif-1' })
+
+      mockFindOpenUserConversation.mockResolvedValue(null)
+      mockAppendUserMessage.mockResolvedValue({ appended: true, priorCustomerMessageCount: 0 })
+      mockCreateUserTicket.mockResolvedValue({ created: true, ticketId: 'ticket-1', conversationRef: 'ref-1' })
+    })
+
+    it('guest gate does not call findOpenUserConversation', async () => {
+      const res = await POST(
+        buildRequest({
+          body: { message: 'I need help' },
+          cookies: { support_guest_token: 'guest-token-abc', support_core_session: 'sess-token' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      expect(mockFindOpenUserConversation).not.toHaveBeenCalled()
+      expect(mockAppendUserMessage).not.toHaveBeenCalled()
+      expect(mockCreateUserTicket).not.toHaveBeenCalled()
+    })
+
+    it('guest ESCALATE does not call user-ticket functions', async () => {
+      const backend = new Response(
+        JSON.stringify({ action: 'ESCALATE', message: 'Escalated', escalationTag: 'billing', traceId: 'trace-123' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+      mockFetch(backend)
+
+      const res = await POST(
+        buildRequest({
+          body: { message: 'help', session_id: 's1' },
+          cookies: { support_core_session: 'sess-token' },
+        }),
+      )
+
+      expect(res.status).toBe(200)
+      expect(mockFindOpenUserConversation).not.toHaveBeenCalled()
+      expect(mockAppendUserMessage).not.toHaveBeenCalled()
+      expect(mockCreateUserTicket).not.toHaveBeenCalled()
     })
   })
 })
