@@ -156,6 +156,21 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
 
     const followerCount = await getPrisma().vendorFollow.count({ where: { vendorId: actualStoreId } })
 
+    const reliability = await getPrisma().vendorReliability.findUnique({
+      where: { storeId: actualStoreId },
+      select: {
+        acceptanceRate: true,
+        onTimeRate: true,
+        completionRate: true,
+        noShowRate: true,
+        cancellationRate: true,
+        medianResponseMins: true,
+        repeatClientRate: true,
+        sampleSize: true,
+        updatedAt: true,
+      },
+    })
+
     const ratingsValue = trustProfile?.ratings.value
     const cancellationSignal = trustProfile?.cancellation
 
@@ -177,6 +192,18 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
       rating: Math.round((ratingsValue?.average ?? 0) * 10) / 10,
       totalReviews: ratingsValue?.count ?? 0,
       followerCount,
+      reliability: {
+        acceptanceRate: reliability?.acceptanceRate ?? null,
+        onTimeRate: reliability?.onTimeRate ?? null,
+        completionRate: reliability?.completionRate ?? null,
+        noShowRate: reliability?.noShowRate ?? null,
+        cancellationRate: reliability?.cancellationRate ?? null,
+        medianResponseMins: reliability?.medianResponseMins ?? null,
+        repeatClientRate: reliability?.repeatClientRate ?? null,
+        sampleSize: reliability?.sampleSize ?? 0,
+        newProvider: reliability ? reliability.sampleSize < 5 : true,
+        updatedAt: reliability?.updatedAt ?? null,
+      },
       createdAt: store.createdAt,
       memberSince: store.createdAt,
       completedOrders: trustProfile?.orders.completed ?? 0,

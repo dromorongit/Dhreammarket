@@ -133,3 +133,35 @@ export function isOverdueOrdersEnabled(): boolean {
   if (value === undefined || value === null) return false
   return value.trim().toLowerCase() === 'true'
 }
+
+let disputeWindowHoursWarned = false
+
+export function getDisputeWindowHours(): number {
+  const value = process.env.DISPUTE_WINDOW_HOURS
+  if (value === undefined || value === null || value.trim() === '') return 48
+  const parsed = Number(value.trim())
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1 || parsed > 720) {
+    if (!disputeWindowHoursWarned) {
+      disputeWindowHoursWarned = true
+      console.warn(`DISPUTE_WINDOW_HOURS invalid ("${value}"); falling back to 48`)
+    }
+    return 48
+  }
+  return parsed
+}
+
+let disputeResponseHoursWarned = false
+
+export function getDisputeResponseHours(): number {
+  const value = process.env.DISPUTE_RESPONSE_HOURS
+  if (value === undefined || value === null || value.trim() === '') return 48
+  const parsed = Number(value.trim())
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1 || parsed > 720) {
+    if (!disputeResponseHoursWarned) {
+      disputeResponseHoursWarned = true
+      console.warn(`DISPUTE_RESPONSE_HOURS invalid ("${value}"); falling back to 48`)
+    }
+    return 48
+  }
+  return parsed
+}

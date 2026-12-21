@@ -1,0 +1,611 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
+import { Prisma } from '@prisma/client'
+import { getPrisma } from '@/lib/prisma'
+import {
+  confirmBooking,
+  cancelBooking,
+  completeBooking,
+  markNoShow,
+  rescheduleBooking,
+  disputeBooking,
+  refundBooking,
+  createBooking,
+} from './bookings'
+
+const isIntegrationEnabled = !!process.env.DATABASE_URL || !!process.env.ALLOW_DB_TESTS
+
+const describeIntegration = isIntegrationEnabled ? describe : describe.skip
+
+describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
+  let prisma!: ReturnType<typeof getPrisma>
+
+  beforeAll(async () => {
+    if (!isIntegrationEnabled) return
+    prisma = getPrisma()
+  })
+
+  afterAll(async () => {
+    if (!isIntegrationEnabled) return
+    await prisma.$disconnect()
+  })
+
+  describeIntegration('service → slot → booking → payment → cancel flow', () => {
+    it('creates a vendor, store, service, slot, books it, pays, and cancels', async () => {
+      if (!isIntegrationEnabled) return
+
+      // Create vendor user
+      const vendorUser = await prisma.user.create({
+        data: {
+          email: `vendor_${Date.now()}@test.com`,
+          password: 'password123',
+          role: 'VENDOR',
+        },
+      })
+
+      // Create profile for vendor
+      await prisma.profile.create({
+        data: {
+          userId: vendorUser.id,
+          firstName: 'Test',
+          lastName: 'Vendor',
+        },
+      })
+
+      // Create store for vendor
+      const store = await prisma.store.create({
+        data: {
+          userId: vendorUser.id,
+          name: 'Test Store',
+          slug: `test-store-${Date.now()}`,
+        },
+      })
+
+      // Create service
+      const service = await prisma.service.create({
+        data: {
+          vendorId: vendorUser.id,
+          categoryId: 'cat_placeholder',
+          title: 'Test Service',
+          slug: `test-service-${Date.now()}`,
+          startingPrice: new Prisma.Decimal('50.00'),
+          pricingType: 'FIXED_PRICE',
+          deliveryType: 'ONLINE',
+          availabilityStatus: 'AVAILABLE',
+          isActive: true,
+          status: 'PUBLISHED',
+          durationMins: 60,
+          bookingMode: 'INSTANT',
+        },
+      })
+
+      // Create booking slot
+      const startAt = new Date(Date.now() + 24 * 60 * 60 * 1000) // tomorrow
+      const endAt = new Date(startAt.getTime() + 60 * 60 * 1000) // 1 hour later
+      const slot = await prisma.bookingSlot.create({
+        data: {
+          serviceId: service.id,
+          vendorId: vendorUser.id,
+          storeId: store.id,
+          startAt,
+          endAt,
+          capacity: 1,
+          bookedCount: 0,
+          price: new Prisma.Decimal('50.00'),
+          currency: 'GHS',
+          status: 'AVAILABLE',
+        },
+      })
+
+      // Create customer user
+      const customerUser = await prisma.user.create({
+        data: {
+          email: `customer_${Date.now()}@test.com`,
+          password: 'password123',
+          role: 'CUSTOMER',
+        },
+      })
+
+      // Create profile for customer
+      await prisma.profile.create({
+        data: {
+          userId: customerUser.id,
+          firstName: 'Test',
+          lastName: 'Customer',
+        },
+      })
+
+      // Create booking via createBooking (uses atomic bookedCount increment)
+      const bookingResult = await createBooking({
+        slotId: slot.id,
+        customerId: customerUser.id,
+        quantity: 1,
+      })
+      expect(bookingResult.error).toBeUndefined()
+      expect(bookingResult.booking.id).toBeDefined()
+      expect(bookingResult.booking.status).toBe('PENDING')
+
+      // Verify slot bookedCount was incremented atomically
+      const updatedSlot = await prisma.bookingSlot.findUnique({ where: { id: slot.id } })
+      expect(updatedSlot?.bookedCount).toBe(1)
+
+      // Create payment
+      const payment = await prisma.bookingPayment.create({
+        data: {
+          bookingId: bookingResult.booking.id,
+          type: 'DEPOSIT',
+          amount: new Prisma.Decimal('50.00'),
+          currency: 'GHS',
+          status: 'PAID',
+          reference: `PAY-${Date.now()}`,
+          paystackRef: `PS-${Date.now()}`,
+          paidAt: new Date(),
+        },
+      })
+      expect(payment.id).toBeDefined()
+      expect(payment.status).toBe('PAID')
+
+      // Update booking to confirmed
+      const confirmedBooking = await confirmBooking(bookingResult.booking.id)
+      expect(confirmedBooking.error).toBeUndefined()
+      expect(confirmedBooking.booking.status).toBe('CONFIRMED')
+
+      // Cancel the booking
+      const cancelledBooking = await cancelBooking(bookingResult.booking.id, customerUser.id, 'CUSTOMER', 'Test cancellation')
+      expect(cancelledBooking.error).toBeUndefined()
+      expect(cancelledBooking.booking.status).toBe('CANCELLED')
+
+      // Verify slot capacity was released
+      const releasedSlot = await prisma.bookingSlot.findUnique({ where: { id: slot.id } })
+      expect(releasedSlot?.bookedCount).toBe(0)
+      expect(releasedSlot?.status).toBe('AVAILABLE')
+
+      // Cleanup
+      await prisma.bookingPayment.deleteMany({ where: { bookingId: bookingResult.booking.id } })
+      await prisma.bookingStatusHistory.deleteMany({ where: { bookingId: bookingResult.booking.id } })
+      await prisma.booking.delete({ where: { id: bookingResult.booking.id } })
+      await prisma.bookingSlot.delete({ where: { id: slot.id } })
+      await prisma.service.delete({ where: { id: service.id } })
+      await prisma.store.delete({ where: { id: store.id } })
+      await prisma.profile.delete({ where: { userId: vendorUser.id } })
+      await prisma.profile.delete({ where: { userId: customerUser.id } })
+      await prisma.user.delete({ where: { id: vendorUser.id } })
+      await prisma.user.delete({ where: { id: customerUser.id } })
+    })
+  })
+
+  describeIntegration('concurrent bookings of the last slot', () => {
+    it('only one booking succeeds for the last available spot', async () => {
+      if (!isIntegrationEnabled) return
+
+      // Create vendor user
+      const vendorUser = await prisma.user.create({
+        data: {
+          email: `concurrent_vendor_${Date.now()}@test.com`,
+          password: 'password123',
+          role: 'VENDOR',
+        },
+      })
+
+      await prisma.profile.create({
+        data: {
+          userId: vendorUser.id,
+          firstName: 'Concurrent',
+          lastName: 'Vendor',
+        },
+      })
+
+      // Create store
+      const store = await prisma.store.create({
+        data: {
+          userId: vendorUser.id,
+          name: 'Concurrent Store',
+          slug: `concurrent-store-${Date.now()}`,
+        },
+      })
+
+      // Create service
+      const service = await prisma.service.create({
+        data: {
+          vendorId: vendorUser.id,
+          categoryId: 'cat_placeholder',
+          title: 'Concurrent Service',
+          slug: `concurrent-service-${Date.now()}`,
+          startingPrice: new Prisma.Decimal('30.00'),
+          pricingType: 'FIXED_PRICE',
+          deliveryType: 'ONLINE',
+          availabilityStatus: 'AVAILABLE',
+          isActive: true,
+          status: 'PUBLISHED',
+          durationMins: 30,
+          bookingMode: 'INSTANT',
+        },
+      })
+
+      // Create slot with capacity 1 (last spot)
+      const startAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
+      const endAt = new Date(startAt.getTime() + 30 * 60 * 1000)
+      const slot = await prisma.bookingSlot.create({
+        data: {
+          serviceId: service.id,
+          vendorId: vendorUser.id,
+          storeId: store.id,
+          startAt,
+          endAt,
+          capacity: 1,
+          bookedCount: 0,
+          price: new Prisma.Decimal('30.00'),
+          currency: 'GHS',
+          status: 'AVAILABLE',
+        },
+      })
+
+      // Create two customers
+      const customer1 = await prisma.user.create({
+        data: {
+          email: `cc1_${Date.now()}@test.com`,
+          password: 'password123',
+          role: 'CUSTOMER',
+        },
+      })
+      const customer2 = await prisma.user.create({
+        data: {
+          email: `cc2_${Date.now()}@test.com`,
+          password: 'password123',
+          role: 'CUSTOMER',
+        },
+      })
+
+      // Attempt concurrent bookings via createBooking (atomic increment)
+      const results = await Promise.allSettled([
+        createBooking({ slotId: slot.id, customerId: customer1.id, quantity: 1 }),
+        createBooking({ slotId: slot.id, customerId: customer2.id, quantity: 1 }),
+      ])
+
+      // Exactly one should succeed
+      const succeeded = results.filter(
+        (r) => r.status === 'fulfilled' && (r as any).value.error === undefined
+      ).length
+      expect(succeeded).toBe(1)
+
+      // Verify slot bookedCount is exactly 1
+      const finalSlot = await prisma.bookingSlot.findUnique({ where: { id: slot.id } })
+      expect(finalSlot?.bookedCount).toBe(1)
+
+      // Cleanup: delete any bookings created
+      await prisma.booking.deleteMany({ where: { slotId: slot.id } })
+      await prisma.bookingPayment.deleteMany({ where: { bookingId: { in: [] } } })
+      await prisma.bookingStatusHistory.deleteMany({ where: { bookingId: { in: [] } } })
+
+      // Cleanup slot
+      await prisma.bookingSlot.delete({ where: { id: slot.id } })
+
+      // Cleanup service
+      await prisma.service.delete({ where: { id: service.id } })
+
+      // Cleanup users and store
+      await prisma.store.delete({ where: { id: store.id } })
+      await prisma.profile.delete({ where: { userId: vendorUser.id } })
+      await prisma.profile.delete({ where: { userId: customer1.id } })
+      await prisma.profile.delete({ where: { userId: customer2.id } })
+      await prisma.user.delete({ where: { id: vendorUser.id } })
+      await prisma.user.delete({ where: { id: customer1.id } })
+      await prisma.user.delete({ where: { id: customer2.id } })
+    })
+  })
+
+  describeIntegration('status history tracking', () => {
+    let vendorUser: any
+    let store: any
+    let service: any
+    let slot: any
+    let customerUser: any
+    let bookingId!: string
+
+    beforeEach(async () => {
+      if (!isIntegrationEnabled) return
+
+      vendorUser = await prisma.user.create({
+        data: {
+          email: `hist_vendor_${Date.now()}_${Math.random()}@test.com`,
+          password: 'password123',
+          role: 'VENDOR',
+        },
+      })
+      await prisma.profile.create({ data: { userId: vendorUser.id, firstName: 'Hist', lastName: 'Vendor' } })
+      store = await prisma.store.create({ data: { userId: vendorUser.id, name: 'Hist Store', slug: `hist-store-${Date.now()}-${Math.random()}` } })
+      service = await prisma.service.create({
+        data: {
+          vendorId: vendorUser.id,
+          categoryId: 'cat_placeholder',
+          title: 'Hist Service',
+          slug: `hist-service-${Date.now()}-${Math.random()}`,
+          startingPrice: new Prisma.Decimal('50.00'),
+          pricingType: 'FIXED_PRICE',
+          deliveryType: 'ONLINE',
+          availabilityStatus: 'AVAILABLE',
+          isActive: true,
+          status: 'PUBLISHED',
+          durationMins: 60,
+          bookingMode: 'INSTANT',
+        },
+      })
+      const startAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
+      const endAt = new Date(startAt.getTime() + 60 * 60 * 1000)
+      slot = await prisma.bookingSlot.create({
+        data: { serviceId: service.id, vendorId: vendorUser.id, storeId: store.id, startAt, endAt, capacity: 1, bookedCount: 0, price: new Prisma.Decimal('50.00'), currency: 'GHS', status: 'AVAILABLE' },
+      })
+      customerUser = await prisma.user.create({ data: { email: `hist_customer_${Date.now()}_${Math.random()}@test.com`, password: 'password123', role: 'CUSTOMER' } })
+      await prisma.profile.create({ data: { userId: customerUser.id, firstName: 'Hist', lastName: 'Customer' } })
+
+      // Create booking via createBooking
+      const bookingResult = await createBooking({ slotId: slot.id, customerId: customerUser.id, quantity: 1 })
+      expect(bookingResult.error).toBeUndefined()
+      bookingId = bookingResult.booking.id
+
+      await prisma.bookingPayment.create({
+        data: {
+          bookingId,
+          type: 'DEPOSIT',
+          amount: new Prisma.Decimal('50.00'),
+          currency: 'GHS',
+          status: 'PAID',
+          reference: `PAY-${Date.now()}`,
+          paystackRef: `PS-${Date.now()}`,
+          paidAt: new Date(),
+        },
+      })
+    })
+
+    afterEach(async () => {
+      if (!isIntegrationEnabled) return
+      await prisma.bookingPayment.deleteMany({ where: { bookingId } })
+      await prisma.bookingStatusHistory.deleteMany({ where: { bookingId } })
+      await prisma.booking.deleteMany({ where: { id: bookingId } })
+      await prisma.bookingSlot.delete({ where: { id: slot.id } })
+      await prisma.service.delete({ where: { id: service.id } })
+      await prisma.store.delete({ where: { id: store.id } })
+      await prisma.profile.delete({ where: { userId: vendorUser.id } })
+      await prisma.profile.delete({ where: { userId: customerUser.id } })
+      await prisma.user.delete({ where: { id: vendorUser.id } })
+      await prisma.user.delete({ where: { id: customerUser.id } })
+    })
+
+    it('writes history row on confirm', async () => {
+      if (!isIntegrationEnabled) return
+
+      const result = await confirmBooking(bookingId)
+      expect(result.error).toBeUndefined()
+      expect(result.booking.status).toBe('CONFIRMED')
+
+      const history = await prisma.bookingStatusHistory.findMany({ where: { bookingId }, orderBy: { createdAt: 'asc' } })
+      expect(history.length).toBeGreaterThanOrEqual(2)
+      const last = history[history.length - 1]
+      expect(last.status).toBe('CONFIRMED')
+      expect(last.actorType).toBe('SYSTEM')
+    })
+
+    it('writes history row on cancel by customer', async () => {
+      if (!isIntegrationEnabled) return
+
+      // First confirm
+      await confirmBooking(bookingId)
+
+      const result = await cancelBooking(bookingId, customerUser.id, 'CUSTOMER', 'Changed mind')
+      expect(result.error).toBeUndefined()
+      expect(result.booking.status).toBe('CANCELLED')
+
+      const history = await prisma.bookingStatusHistory.findMany({ where: { bookingId }, orderBy: { createdAt: 'asc' } })
+      const cancelEntry = history.find(h => h.status === 'CANCELLED')
+      expect(cancelEntry).toBeDefined()
+      expect(cancelEntry?.actorType).toBe('CUSTOMER')
+      expect(cancelEntry?.changedBy).toBe(customerUser.id)
+      expect(cancelEntry?.notes).toContain('Changed mind')
+    })
+
+    it('writes history row on complete by vendor', async () => {
+      if (!isIntegrationEnabled) return
+
+      await confirmBooking(bookingId)
+
+      const pastSlot = await prisma.bookingSlot.update({
+        where: { id: slot.id },
+        data: { startAt: new Date(Date.now() - 2 * 60 * 60 * 1000) },
+      })
+
+      const result = await completeBooking(bookingId, vendorUser.id)
+      expect(result.error).toBeUndefined()
+      expect(result.booking.status).toBe('COMPLETED')
+
+      const history = await prisma.bookingStatusHistory.findMany({ where: { bookingId }, orderBy: { createdAt: 'asc' } })
+      const completeEntry = history.find(h => h.status === 'COMPLETED')
+      expect(completeEntry).toBeDefined()
+      expect(completeEntry?.actorType).toBe('VENDOR')
+      expect(completeEntry?.changedBy).toBe(vendorUser.id)
+    })
+
+    it('writes history row on no-show by vendor', async () => {
+      if (!isIntegrationEnabled) return
+
+      await confirmBooking(bookingId)
+
+      await prisma.bookingSlot.update({
+        where: { id: slot.id },
+        data: { startAt: new Date(Date.now() - 2 * 60 * 60 * 1000) },
+      })
+
+      const result = await markNoShow(bookingId, vendorUser.id)
+      expect(result.error).toBeUndefined()
+      expect(result.booking.status).toBe('NO_SHOW')
+
+      const history = await prisma.bookingStatusHistory.findMany({ where: { bookingId }, orderBy: { createdAt: 'asc' } })
+      const noShowEntry = history.find(h => h.status === 'NO_SHOW')
+      expect(noShowEntry).toBeDefined()
+      expect(noShowEntry?.actorType).toBe('VENDOR')
+      expect(noShowEntry?.changedBy).toBe(vendorUser.id)
+    })
+
+    it('writes history row on reschedule', async () => {
+      if (!isIntegrationEnabled) return
+
+      await confirmBooking(bookingId)
+
+      // Create second slot
+      const startAt2 = new Date(Date.now() + 48 * 60 * 60 * 1000)
+      const endAt2 = new Date(startAt2.getTime() + 60 * 60 * 1000)
+      const slot2 = await prisma.bookingSlot.create({
+        data: { serviceId: service.id, vendorId: vendorUser.id, storeId: store.id, startAt: startAt2, endAt: endAt2, capacity: 1, bookedCount: 0, price: new Prisma.Decimal('50.00'), currency: 'GHS', status: 'AVAILABLE' },
+      })
+
+      const result = await rescheduleBooking(bookingId, customerUser.id, 'CUSTOMER', slot2.id)
+      expect(result.error).toBeUndefined()
+      expect(result.booking.status).toBe('RESCHEDULED')
+
+      // Verify old slot was freed and new slot was booked
+      const oldSlot = await prisma.bookingSlot.findUnique({ where: { id: slot.id } })
+      expect(oldSlot?.bookedCount).toBe(0)
+      expect(oldSlot?.status).toBe('AVAILABLE')
+
+      const newSlot = await prisma.bookingSlot.findUnique({ where: { id: slot2.id } })
+      expect(newSlot?.bookedCount).toBe(1)
+
+      const history = await prisma.bookingStatusHistory.findMany({ where: { bookingId }, orderBy: { createdAt: 'asc' } })
+      const rescheduleEntry = history.find(h => h.status === 'RESCHEDULED')
+      expect(rescheduleEntry).toBeDefined()
+      expect(rescheduleEntry?.actorType).toBe('CUSTOMER')
+      expect(rescheduleEntry?.changedBy).toBe(customerUser.id)
+      expect(rescheduleEntry?.metadata).toEqual(expect.objectContaining({ oldSlotId: slot.id, newSlotId: slot2.id }))
+
+      await prisma.bookingSlot.delete({ where: { id: slot2.id } })
+    })
+
+    it('writes history row on dispute', async () => {
+      if (!isIntegrationEnabled) return
+
+      await confirmBooking(bookingId)
+
+      // Complete the booking first (dispute requires COMPLETED or NO_SHOW)
+      await completeBooking(bookingId, vendorUser.id)
+
+      // Move completedAt within the dispute window (default 48 hours)
+      await prisma.booking.update({
+        where: { id: bookingId },
+        data: { completedAt: new Date(Date.now() - 1 * 60 * 60 * 1000) }, // 1 hour ago
+      })
+
+      const result = await disputeBooking(bookingId, customerUser.id, 'CUSTOMER', 'Service not as described', 'Details here')
+      expect(result.error).toBeUndefined()
+      expect(result.booking.status).toBe('DISPUTED')
+
+      const history = await prisma.bookingStatusHistory.findMany({ where: { bookingId }, orderBy: { createdAt: 'asc' } })
+      const disputeEntry = history.find(h => h.status === 'DISPUTED')
+      expect(disputeEntry).toBeDefined()
+      expect(disputeEntry?.actorType).toBe('CUSTOMER')
+      expect(disputeEntry?.changedBy).toBe(customerUser.id)
+      expect(disputeEntry?.notes).toContain('Service not as described')
+    })
+
+    it('rejects dispute outside the time window', async () => {
+      if (!isIntegrationEnabled) return
+
+      await confirmBooking(bookingId)
+
+      await completeBooking(bookingId, vendorUser.id)
+
+      // Set completedAt outside the dispute window (> 48 hours ago)
+      await prisma.booking.update({
+        where: { id: bookingId },
+        data: { completedAt: new Date(Date.now() - 49 * 60 * 60 * 1000) }, // 49 hours ago
+      })
+
+      const result = await disputeBooking(bookingId, customerUser.id, 'CUSTOMER', 'Too late', 'Details here')
+      expect(result.error).toBeDefined()
+      expect(result.error).toContain('window')
+      expect(result.booking).toBeNull()
+    })
+
+    it('rejects dispute by non-customer', async () => {
+      if (!isIntegrationEnabled) return
+
+      await confirmBooking(bookingId)
+
+      await completeBooking(bookingId, vendorUser.id)
+
+      await prisma.booking.update({
+        where: { id: bookingId },
+        data: { completedAt: new Date(Date.now() - 1 * 60 * 60 * 1000) },
+      })
+
+      // Vendor cannot open a dispute
+      const result = await disputeBooking(bookingId, vendorUser.id, 'VENDOR', 'Vendor dispute', 'Details here')
+      expect(result.error).toBeDefined()
+      expect(result.error).toContain('Only customers')
+      expect(result.booking).toBeNull()
+    })
+
+    it('writes history row on refund by admin', async () => {
+      if (!isIntegrationEnabled) return
+
+      await confirmBooking(bookingId)
+
+      const adminUser = await prisma.user.create({ data: { email: `admin_${Date.now()}@test.com`, password: 'password123', role: 'ADMIN' } })
+
+      const result = await refundBooking(bookingId, adminUser.id, 'Customer satisfaction')
+      expect(result.error).toBeUndefined()
+      expect(result.booking.status).toBe('REFUNDED')
+
+      const history = await prisma.bookingStatusHistory.findMany({ where: { bookingId }, orderBy: { createdAt: 'asc' } })
+      const refundEntry = history.find(h => h.status === 'REFUNDED')
+      expect(refundEntry).toBeDefined()
+      expect(refundEntry?.actorType).toBe('ADMIN')
+      expect(refundEntry?.changedBy).toBe(adminUser.id)
+      expect(refundEntry?.notes).toContain('Customer satisfaction')
+
+      await prisma.user.delete({ where: { id: adminUser.id } })
+    })
+
+    it('duplicate vendor penalty createMany inside a transaction does not abort the transaction', async () => {
+      if (!isIntegrationEnabled) return
+
+      await prisma.$transaction(async (tx) => {
+        await tx.vendorPenalty.createMany({
+          data: [
+            {
+              storeId: store.id,
+              bookingId,
+              type: 'VENDOR_CANCEL',
+              status: 'ACTIVE',
+              note: 'first',
+            },
+          ],
+          skipDuplicates: true,
+        })
+        await tx.vendorPenalty.createMany({
+          data: [
+            {
+              storeId: store.id,
+              bookingId,
+              type: 'VENDOR_CANCEL',
+              status: 'ACTIVE',
+              note: 'duplicate',
+            },
+          ],
+          skipDuplicates: true,
+        })
+        // Transaction must still be usable after the duplicate no-op.
+        await tx.bookingSlot.update({
+          where: { id: slot.id },
+          data: { status: 'AVAILABLE' },
+        })
+      })
+
+      const penalties = await prisma.vendorPenalty.findMany({
+        where: { bookingId, type: 'VENDOR_CANCEL' },
+      })
+      expect(penalties).toHaveLength(1)
+      expect(penalties[0].note).toBe('first')
+
+      const updatedSlot = await prisma.bookingSlot.findUnique({ where: { id: slot.id } })
+      expect(updatedSlot?.status).toBe('AVAILABLE')
+    })
+  })
+})

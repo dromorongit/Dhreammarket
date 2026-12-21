@@ -28,7 +28,7 @@ export async function GET(request: NextRequest) {
 
     const user = await getPrisma().user.findUnique({
       where: { id: payload.userId },
-      include: { profile: true },
+      include: { profile: true, store: { select: { id: true, name: true, isVerified: true, slug: true } } },
       omit: { password: true, resetPasswordToken: true, resetPasswordExpires: true, registrationIpAddress: true },
     })
 

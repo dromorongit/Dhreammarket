@@ -47,6 +47,7 @@ model User {
   restockOrders                RestockOrder[]
   sentQuotations               ServiceQuotation[]
   uploadedAttachments          ServiceRequestAttachment[]
+  bookingDisputeEvidence       BookingDisputeEvidence[]
   statusHistoryEntries         ServiceRequestStatusHistory[]
   serviceRequestsAsCustomer    ServiceRequest[]               @relation("ServiceRequestAsCustomer")
   serviceRequestsAsVendor      ServiceRequest[]               @relation("ServiceRequestAsVendor")
@@ -66,6 +67,7 @@ model User {
   influencerReferrals          InfluencerReferral[]
   influencer                   Influencer?
   vendorReviews                VendorReview[]
+  serviceReviews               ServiceReview[]
   vendorSettings               VendorSettings?
   verificationApplications     VendorVerificationApplication?
   verificationAuditLogs        VerificationAuditLog[]
@@ -89,6 +91,9 @@ model User {
   supportDocumentAuthors       SupportDocument[]   @relation("SupportDocumentAuthor")
   supportDocumentReviewers     SupportDocument[]   @relation("SupportDocumentReviewer")
   supportFeedback              SupportFeedback[]   @relation("SupportFeedbackUser")
+  bookingsAsCustomer           Booking[]            @relation("BookingCustomer")
+  bookingsAsVendor             Booking[]            @relation("BookingVendor")
+  bookingSlots                 BookingSlot[]
 
   @@index([referralCode])
   @@index([registrationIpAddress])
@@ -197,11 +202,15 @@ model Store {
   payoutMethods            VendorPayoutMethod[]            @relation("VendorPayoutMethodStore")
   vendorPayouts            VendorPayout[]                  @relation("VendorPayoutStore")
   vendorReviews            VendorReview[]
+  vendorReliability        VendorReliability?
   vendorPosts              VendorPost[]                    @relation("StoreVendorPosts")
   vendorTrustBadges        VendorTrustBadge[]
   vendorFollows            VendorFollow[]
   verificationApplications VendorVerificationApplication[]
   vendorBalanceAdjustments VendorBalanceAdjustment[]
+  bookingSlots             BookingSlot[]
+  bookings                 Booking[]
+  vendorPenalties          VendorPenalty[]
 
   @@map("stores")
 }
@@ -333,7 +342,7 @@ model Service {
   slug                     String                  @unique
   description              String?
   shortDescription         String?
-  startingPrice            Decimal                 @default(0)
+  startingPrice            Decimal                 @default(0) @db.Decimal(12,2)
   pricingType              PricingType             @default(FIXED_PRICE)
   deliveryType             DeliveryType            @default(ONLINE)
   availabilityStatus       AvailabilityStatus      @default(AVAILABLE)
@@ -349,9 +358,21 @@ model Service {
   tags                     String[]                @default([])
   averageRating            Float                   @default(0)
   reviewCount              Int                     @default(0)
+  durationMins             Int                     @default(60)
+  depositAmount            Decimal                 @default(0) @db.Decimal(12,2)
+  locationType             LocationType            @default(AT_VENDOR)
+  serviceArea              String?
+  travelFee                Decimal                 @default(0) @db.Decimal(12,2)
+  bufferMins               Int                     @default(15)
+  bookingMode              BookingMode             @default(INSTANT)
   images                   ServiceImage[]
   serviceRequests          ServiceRequest[]
   advertisementCampaigns   AdvertisementCampaign[]
+  bookingSlots             BookingSlot[]
+  bookings                 Booking[]
+  serviceReviews           ServiceReview[]
+  availabilityRules        AvailabilityRule[]
+  blockedDates             BlockedDate[]
   category                 ServiceCategory         @relation(fields: [categoryId], references: [id], onDelete: Cascade)
   store                    Store                   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
   wishlistItems            WishlistItem[]
@@ -377,6 +398,7 @@ model ServiceCategory {
   metaTitle       String?
   metaDescription String?
   services        Service[]
+  policy          ServicePolicy?
 
   @@map("service_categories")
 }
@@ -390,6 +412,258 @@ model ServiceImage {
 
   @@index([serviceId])
   @@map("service_images")
+}
+
+model BookingSlot {
+  id                String            @id @default(cuid())
+  serviceId         String
+  vendorId          String
+  storeId           String
+  startAt           DateTime
+  endAt             DateTime
+  capacity          Int               @default(1)
+  bookedCount       Int               @default(0)
+  price             Decimal           @default(0) @db.Decimal(12,2)
+  currency          String            @default("GHS")
+  status            BookingSlotStatus @default(AVAILABLE)
+  recurrenceRule    String?
+  recurrenceEndAt   DateTime?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  service           Service           @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  store             Store             @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  vendor            User              @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  bookings          Booking[]
+
+  @@index([serviceId, startAt])
+  @@index([vendorId, startAt])
+  @@index([storeId, startAt])
+  @@index([status, startAt])
+  @@map("booking_slots")
+}
+
+model Booking {
+  id                 String          @id @default(cuid())
+  slotId             String
+  serviceId          String
+  customerId         String?
+  vendorId           String
+  storeId            String
+  quantity           Int             @default(1)
+  totalAmount        Decimal   @db.Decimal(12,2)
+  currency           String          @default("GHS")
+  status             BookingStatus   @default(PENDING)
+  source             BookingSource   @default(ONLINE)
+  confirmedAt        DateTime?
+  rescheduledAt      DateTime?
+  cancelledAt        DateTime?
+  cancellationReason String?
+  completedAt        DateTime?
+  noShowAt           DateTime?
+  disputedAt         DateTime?
+  refundedAt         DateTime?
+  checkedInAt        DateTime?
+  guestName          String?
+  guestPhone         String?
+  startAt            DateTime
+  endAt              DateTime
+  servicePrice       Decimal   @db.Decimal(12,2)
+  travelFee          Decimal   @default(0) @db.Decimal(12,2)
+  depositAmount      Decimal   @default(0) @db.Decimal(12,2)
+  balanceDue         Decimal   @default(0) @db.Decimal(12,2)
+  policySnapshot     Json?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+  slot               BookingSlot     @relation(fields: [slotId], references: [id], onDelete: Restrict)
+  service            Service         @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  customer           User?           @relation("BookingCustomer", fields: [customerId], references: [id], onDelete: Restrict)
+  vendor             User            @relation("BookingVendor", fields: [vendorId], references: [id], onDelete: Restrict)
+  store              Store           @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  payments           BookingPayment[]
+  statusHistory      BookingStatusHistory[]
+  dispute            BookingDispute?
+  serviceReviews     ServiceReview[]
+  vendorPenalties    VendorPenalty[]
+
+  @@index([slotId])
+  @@index([customerId, createdAt])
+  @@index([vendorId, createdAt])
+  @@index([storeId, createdAt])
+  @@index([status, createdAt])
+  @@map("bookings")
+}
+
+model AvailabilityRule {
+  id           String   @id @default(cuid())
+  serviceId    String
+  dayOfWeek    Int      // 0=Sunday, 1=Monday, ..., 6=Saturday
+  startTime    String   // HH:mm format
+  endTime      String   // HH:mm format
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  service      Service  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@unique([serviceId, dayOfWeek, startTime, endTime])
+  @@index([serviceId])
+  @@map("availability_rules")
+}
+
+model BlockedDate {
+  id           String   @id @default(cuid())
+  serviceId    String
+  date         DateTime @db.Date
+  reason       String?
+  isRecurring  Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  service      Service  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@index([serviceId, date])
+  @@map("blocked_dates")
+}
+
+model BookingStatusHistory {
+  id           String       @id @default(cuid())
+  bookingId    String
+  status       BookingStatus
+  changedBy    String?
+  actorType    ActorType
+  notes        String?
+  metadata     Json?
+  createdAt    DateTime     @default(now())
+  booking      Booking      @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  @@index([bookingId])
+  @@index([createdAt])
+  @@map("booking_status_history")
+}
+
+model ServicePolicy {
+  id                     String        @id @default(cuid())
+  categoryId             String        @unique
+  depositPct             Int           @default(0)       // 0-100
+  cancelWindowHours      Int           @default(24)      // hours before booking to cancel free
+  cancelRefundPct        Int           @default(100)     // refund percentage if cancelled within window
+  lateCancelWindowHours  Int           @default(2)       // hours before booking for late cancel
+  lateCancelRefundPct    Int           @default(50)      // refund percentage for late cancel
+  noShowRefundPct        Int           @default(0)       // refund percentage for no-show
+  providerNoShowRefundPct Int          @default(100)     // refund to customer if provider no-shows
+  lateArrivalMins        Int           @default(15)      // grace period for late arrival
+  rescheduleWindowHours  Int           @default(24)      // hours before booking to reschedule free
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+  category               ServiceCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@map("service_policies")
+}
+
+model BookingDispute {
+  id               String        @id @default(cuid())
+  bookingId        String        @unique
+  reason           String
+  description      String?
+  status           DisputeStatus @default(OPEN)
+  customerClaim    String?
+  vendorResponse   String?
+  adminNotes       String?
+  resolution       String?
+  resolvedAt       DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  booking          Booking       @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  evidence         BookingDisputeEvidence[]
+
+  @@index([status])
+  @@map("booking_disputes")
+}
+
+model BookingDisputeEvidence {
+  id        String   @id @default(cuid())
+  disputeId String
+  dispute   BookingDispute @relation(fields: [disputeId], references: [id], onDelete: Cascade)
+  uploadedById String
+  uploadedBy User     @relation(fields: [uploadedById], references: [id])
+  url       String
+  fileName  String?
+  mimeType  String?
+  sizeBytes Int?
+  createdAt DateTime @default(now())
+
+  @@index([disputeId])
+  @@index([uploadedById])
+  @@map("booking_dispute_evidence")
+}
+
+enum DisputeStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED_CUSTOMER
+  RESOLVED_VENDOR
+  RESOLVED_SPLIT
+  CLOSED
+}
+
+enum ActorType {
+  CUSTOMER
+  VENDOR
+  ADMIN
+  SYSTEM
+}
+
+enum PaymentType {
+  DEPOSIT
+  BALANCE
+  REFUND
+}
+
+enum VendorPenaltyType {
+  PROVIDER_NO_SHOW
+  VENDOR_CANCEL
+}
+
+enum VendorPenaltyStatus {
+  ACTIVE
+  WAIVED
+}
+
+model VendorPenalty {
+  id        String              @id @default(cuid())
+  storeId   String
+  bookingId String
+  type      VendorPenaltyType
+  status    VendorPenaltyStatus @default(ACTIVE)
+  note      String?
+  createdAt DateTime            @default(now())
+  store     Store               @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  booking   Booking             @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([storeId])
+  @@unique([bookingId, type])
+  @@map("vendor_penalties")
+}
+
+model BookingPayment {
+  id               String        @id @default(cuid())
+  bookingId        String
+  type             PaymentType
+  amount           Decimal       @db.Decimal(12,2)
+  currency         String        @default("GHS")
+  status           PaymentStatus @default(PENDING)
+  reference        String        @unique
+    paystackRef      String?
+    paystackRefundRef String?
+    method           String?     // payment method: e.g. 'OFFLINE' for walk-in/WhatsApp manual bookings
+    authorizationUrl String?
+    refundedAmount   Decimal       @default(0) @db.Decimal(12,2)
+  paidAt           DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  booking          Booking       @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  @@index([bookingId])
+  @@index([paystackRef])
+  @@map("booking_payments")
 }
 
 model ProductVariant {
@@ -728,6 +1002,20 @@ model Notification {
   @@map("notifications")
 }
 
+model BookingNotification {
+  id              String           @id @default(cuid())
+  bookingId       String
+  type            NotificationType
+  recipientUserId String
+  dedupeKey       String           @default("")
+  createdAt       DateTime         @default(now())
+
+  @@unique([bookingId, type, recipientUserId, dedupeKey])
+  @@index([bookingId])
+  @@index([recipientUserId])
+  @@map("booking_notifications")
+}
+
 model Feedback {
   id        String       @id @default(cuid())
   userId    String
@@ -743,18 +1031,20 @@ model Feedback {
 }
 
 model VendorPayout {
-  id                 String                    @id @default(cuid())
+  id                 String         @id @default(cuid())
   vendorId           String
   storeId            String
   amount             Float
-  status             PayoutStatus
+  status             PayoutStatus   @default(PENDING)
   reference          String?
   note               String?
+  bookingIds         String[]       @default([])
   paidAt             DateTime?
-  createdAt          DateTime                  @default(now())
-  updatedAt          DateTime                  @updatedAt
-  store              Store                     @relation("VendorPayoutStore", fields: [storeId], references: [id])
-  vendor             User                      @relation("VendorPayoutVendor", fields: [vendorId], references: [id])
+  paidBy             String?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+  store              Store          @relation("VendorPayoutStore", fields: [storeId], references: [id])
+  vendor             User           @relation("VendorPayoutVendor", fields: [vendorId], references: [id])
   payoutItems        VendorPayoutItem[]
   balanceAdjustments VendorBalanceAdjustment[]
 
@@ -1524,15 +1814,21 @@ model ServiceReview {
   userId     String
   serviceId  String
   requestId  String?
+  bookingId  String?  @unique
   isApproved Boolean  @default(true)
   isHidden   Boolean  @default(false)
+  isVerifiedPurchase Boolean @default(false)
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
+  service    Service  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  booking    Booking? @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, serviceId])
   @@index([serviceId])
   @@index([userId])
   @@index([requestId])
+  @@index([bookingId])
   @@map("service_reviews")
 }
 
@@ -1559,6 +1855,24 @@ model VendorReviewReply {
   @@index([reviewId])
   @@index([vendorId])
   @@map("vendor_review_replies")
+}
+
+model VendorReliability {
+  id                String     @id @default(cuid())
+  storeId           String     @unique
+  store             Store      @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  acceptanceRate    Float      @default(0)
+  onTimeRate        Float      @default(0)
+  completionRate    Float      @default(0)
+  noShowRate        Float      @default(0)
+  cancellationRate  Float      @default(0)
+  medianResponseMins Float     @default(0)
+  repeatClientRate  Float      @default(0)
+  sampleSize        Int        @default(0)
+  updatedAt         DateTime   @updatedAt
+
+  @@index([storeId])
+  @@map("vendor_reliability")
 }
 
 model VendorPost {
@@ -2945,6 +3259,17 @@ enum NotificationType {
   VERIFICATION_SUBMITTED
   LOW_STOCK
   DAILY_SUMMARY
+  BOOKING_CREATED
+  BOOKING_CONFIRMED
+  BOOKING_CANCELLED
+  BOOKING_COMPLETED
+  BOOKING_REMINDER
+  SLOT_AVAILABLE
+  BOOKING_DECLINED
+  BOOKING_RESCHEDULED
+  REFUND_COMPLETED
+  DISPUTE_OPENED
+  DISPUTE_RESOLVED
 }
 
 enum FeedbackType {
@@ -2958,6 +3283,7 @@ enum PayoutStatus {
   PENDING
   PROCESSING
   PAID
+  HELD
   FAILED
   CANCELLED
 }
@@ -3413,6 +3739,41 @@ enum SaleChannel {
   CALL
   WALK_IN
   OTHER
+}
+
+enum BookingSlotStatus {
+  AVAILABLE
+  FULLY_BOOKED
+  CANCELLED
+  PAST
+}
+
+enum LocationType {
+  AT_VENDOR
+  AT_CUSTOMER
+  ONLINE
+}
+
+enum BookingMode {
+  INSTANT
+  REQUEST
+}
+
+enum BookingSource {
+  ONLINE
+  WALK_IN
+  WHATSAPP
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  RESCHEDULED
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+  DISPUTED
+  REFUNDED
 }
 
 model WaitlistSignup {
