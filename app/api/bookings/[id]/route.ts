@@ -3,6 +3,7 @@ import { getPrisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth-middleware'
 import { PerformanceLogger } from '@/lib/performance'
 import { getBookingById, confirmBooking, cancelBooking, completeBooking, markNoShow } from '@/lib/booking'
+import { getAllowedActions, getActorFromRole } from '@/lib/booking/state-machine'
 import { cancelBookingSchema } from '@/lib/booking/validation'
 
 interface RouteParams {
@@ -50,9 +51,25 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
 
+    const actor = getActorFromRole(payload.role)
+    const allowedActions = getAllowedActions(
+      {
+        status: booking.status,
+        source: booking.source,
+        bookingMode: booking.service?.bookingMode,
+        startAt: booking.startAt,
+        checkedInAt: booking.checkedInAt,
+        completedAt: booking.completedAt,
+        noShowAt: booking.noShowAt,
+        payments: booking.payments,
+        slot: booking.slot ? { startAt: booking.slot.startAt } : undefined,
+      },
+      actor
+    )
+
     perf.markPrismaEnd(prismaPerfStart)
     perf.log()
-    return NextResponse.json({ booking })
+    return NextResponse.json({ booking, allowedActions })
   } catch (error) {
     perf.markPrismaEnd(prismaPerfStart)
     perf.log()

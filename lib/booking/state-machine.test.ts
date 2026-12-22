@@ -103,6 +103,7 @@ describe('State Machine - Transition Rules', () => {
       { from: 'CANCELLED', to: 'REFUNDED', actors: ['ADMIN'], hasGuard: false },
       { from: 'NO_SHOW', to: 'REFUNDED', actors: ['ADMIN'], hasGuard: false },
       { from: 'DISPUTED', to: 'REFUNDED', actors: ['ADMIN'], hasGuard: false },
+      { from: 'DISPUTED', to: 'COMPLETED', actors: ['ADMIN'], hasGuard: false },
     ]
 
     it('has all expected transitions defined', () => {
@@ -211,8 +212,10 @@ describe('State Machine - Transition Rules', () => {
       { name: 'NO_SHOW->DISPUTED by CUSTOMER within window', from: 'NO_SHOW', to: 'DISPUTED', actorRole: 'CUSTOMER', contextOverrides: { noShowAt: new Date() }, expectedValid: true },
       { name: 'NO_SHOW->DISPUTED by CUSTOMER outside window', from: 'NO_SHOW', to: 'DISPUTED', actorRole: 'CUSTOMER', contextOverrides: { noShowAt: new Date(Date.now() - 49 * 60 * 60 * 1000) }, expectedValid: false, expectedErrorContains: 'Guard condition failed' },
 
-      // DISPUTED resolution is tracked in BookingDispute model, not booking status
-      // These are not valid booking status transitions
+      // DISPUTED -> COMPLETED (admin resolves in vendor favor)
+      { name: 'DISPUTED->COMPLETED by ADMIN', from: 'DISPUTED', to: 'COMPLETED', actorRole: 'ADMIN', contextOverrides: {}, expectedValid: true },
+      { name: 'DISPUTED->COMPLETED by CUSTOMER', from: 'DISPUTED', to: 'COMPLETED', actorRole: 'CUSTOMER', contextOverrides: {}, expectedValid: false, expectedErrorContains: 'not allowed' },
+      { name: 'DISPUTED->COMPLETED by VENDOR', from: 'DISPUTED', to: 'COMPLETED', actorRole: 'VENDOR', contextOverrides: {}, expectedValid: false, expectedErrorContains: 'not allowed' },
 
       // DISPUTED -> CANCELLED
       { name: 'DISPUTED->CANCELLED by ADMIN (future slot)', from: 'DISPUTED', to: 'CANCELLED', actorRole: 'ADMIN', contextOverrides: {}, expectedValid: true },
@@ -255,7 +258,7 @@ describe('State Machine - Transition Rules', () => {
 
     it('returns allowed transitions for ADMIN from DISPUTED', () => {
       const transitions = getAllowedTransitions('DISPUTED', 'ADMIN')
-      expect(transitions.sort()).toEqual(['CANCELLED', 'REFUNDED'].sort())
+      expect(transitions.sort()).toEqual(['CANCELLED', 'COMPLETED', 'REFUNDED'].sort())
     })
 
     it('returns empty array for invalid from status', () => {

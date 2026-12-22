@@ -29,6 +29,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         startingPrice: true,
         isActive: true,
         status: true,
+        bookingEnabled: true,
         store: { select: { id: true, name: true, slug: true, isVerified: true, badgeTier: true } },
       },
     })
@@ -40,6 +41,12 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     }
 
     if (!service.isActive || service.status !== 'PUBLISHED') {
+      perf.markPrismaEnd(prismaPerfStart)
+      perf.log()
+      return NextResponse.json({ error: 'Service not available for booking' }, { status: 404 })
+    }
+
+    if (!service.bookingEnabled) {
       perf.markPrismaEnd(prismaPerfStart)
       perf.log()
       return NextResponse.json({ error: 'Service not available for booking' }, { status: 404 })

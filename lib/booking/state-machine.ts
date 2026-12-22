@@ -164,6 +164,88 @@ export function getAllowedTransitions(
   ).map((rule) => rule.to)
 }
 
+/**
+ * Action names the current actor is allowed to take on a booking, computed
+ * from the state machine transition rules (guards included). `check-in` is
+ * handled separately because it does not change the booking status.
+ *
+ * Vendors may only confirm or decline a REQUEST-mode booking that has a PAID
+ * deposit. Disputes can only be opened by the customer, so they never appear
+ * for a vendor actor.
+ */
+export function getAllowedActions(
+  booking: {
+    status: BookingStatusType
+    source: string
+    bookingMode?: string
+    startAt: Date
+    checkedInAt: Date | null
+    completedAt?: Date | null
+    noShowAt?: Date | null
+    payments?: Array<{ status: string; type?: string }>
+    slot?: { startAt: Date }
+  },
+  actor: ActorTypeValue
+): string[] {
+  const actions: string[] = []
+  const now = new Date()
+  const from = booking.status as BookingStatusType
+
+  const context: TransitionContext = {
+    booking: {
+      id: '',
+      status: from,
+      slotId: '',
+      customerId: '',
+      vendorId: '',
+      startAt: booking.startAt,
+      source: booking.source,
+      checkedInAt: booking.checkedInAt,
+      completedAt: booking.completedAt ?? null,
+      noShowAt: booking.noShowAt ?? null,
+      payments: booking.payments,
+      slot: booking.slot ? { startAt: booking.slot.startAt } : undefined,
+    },
+    actorId: '',
+    actorRole: actor,
+  }
+
+  const actionMap: Array<[string, BookingStatusType]> = [
+    ['confirm', 'CONFIRMED'],
+    ['cancel', 'CANCELLED'],
+    ['complete', 'COMPLETED'],
+    ['no-show', 'NO_SHOW'],
+    ['reschedule', 'RESCHEDULED'],
+    ['dispute', 'DISPUTED'],
+    ['decline', 'REFUNDED'],
+  ]
+
+  for (const [action, to] of actionMap) {
+    if (validateTransition(from, to, actor, context).valid) {
+      actions.push(action)
+    }
+  }
+
+  // check-in is not a status transition.
+  if (
+    (from === 'CONFIRMED' || from === 'RESCHEDULED') &&
+    (actor === 'VENDOR' || actor === 'ADMIN') &&
+    booking.startAt <= now &&
+    !booking.checkedInAt
+  ) {
+    actions.push('check-in')
+  }
+
+  // Vendor-only: confirm or decline a REQUEST booking with a PAID deposit.
+  const paidDeposit = booking.payments?.some((p) => p.status === 'PAID' && p.type === 'DEPOSIT')
+  if (actor === 'VENDOR' && from === 'PENDING' && booking.bookingMode === 'REQUEST' && paidDeposit) {
+    if (!actions.includes('confirm')) actions.push('confirm')
+    if (!actions.includes('decline')) actions.push('decline')
+  }
+
+  return actions
+}
+
 export function validateTransition(
   from: BookingStatusType,
   to: BookingStatusType,

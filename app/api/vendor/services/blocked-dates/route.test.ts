@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   blockedDateCreate: vi.fn(),
   blockedDateUpdate: vi.fn(),
   blockedDateDelete: vi.fn(),
+  bookingSlotFindMany: vi.fn(),
+  bookingSlotUpdate: vi.fn(),
   createAuditLog: vi.fn(),
 }))
 
@@ -30,6 +32,10 @@ vi.mock('@/lib/prisma', () => ({
       create: mocks.blockedDateCreate,
       update: mocks.blockedDateUpdate,
       delete: mocks.blockedDateDelete,
+    },
+    bookingSlot: {
+      findMany: mocks.bookingSlotFindMany,
+      update: mocks.bookingSlotUpdate,
     },
   }),
 }))
@@ -68,18 +74,21 @@ function mockStore(overrides: Record<string, unknown> = {}) {
 
 function mockService(overrides: Record<string, unknown> = {}) {
   return {
-    id: 'service_1',
+    id: 'cjld2cjxh0000qzrmn831i7rn',
     vendorId: 'store_1',
     ...overrides,
   }
 }
 
-function buildRequest(authHeader: string | null, url = 'http://localhost/api/vendor/services/blocked-dates'): NextRequest {
+function buildRequest(authHeader: string | null, url = 'http://localhost/api/vendor/services/blocked-dates', cookie: string | null = 'token'): NextRequest {
   const headers = new Headers()
   if (authHeader) {
     headers.set('authorization', authHeader)
   }
-  return new NextRequest(url, { headers, cookies: { get: () => ({ value: 'token' }) } })
+  if (cookie !== null) {
+    headers.set('cookie', `token=${cookie}`)
+  }
+  return new NextRequest(url, { headers })
 }
 
 describe('Blocked Dates API', () => {
@@ -88,18 +97,19 @@ describe('Blocked Dates API', () => {
     mocks.verifyToken.mockResolvedValue({ authenticated: true, ...mockPayload() })
     mocks.storeFindUnique.mockResolvedValue(mockStore())
     mocks.serviceFindUnique.mockResolvedValue(mockService())
+    mocks.bookingSlotFindMany.mockResolvedValue([])
   })
 
   describe('GET', () => {
     it('returns blocked dates for a service', async () => {
       const dates = [
-        { id: 'bd_1', serviceId: 'service_1', date: new Date('2026-12-25'), reason: 'Christmas', isRecurring: true },
-        { id: 'bd_2', serviceId: 'service_1', date: new Date('2026-12-26'), reason: 'Boxing Day', isRecurring: false },
+        { id: 'bd_1', serviceId: 'cjld2cjxh0000qzrmn831i7rn', date: new Date('2026-12-25'), reason: 'Christmas', isRecurring: true },
+        { id: 'bd_2', serviceId: 'cjld2cjxh0000qzrmn831i7rn', date: new Date('2026-12-26'), reason: 'Boxing Day', isRecurring: false },
       ]
       mocks.blockedDateFindMany.mockResolvedValue(dates)
       mocks.blockedDateCount.mockResolvedValue(2)
 
-      const request = buildRequest('Bearer token', 'http://localhost/api/vendor/services/blocked-dates?serviceId=service_1&page=1&limit=20')
+      const request = buildRequest('Bearer token', 'http://localhost/api/vendor/services/blocked-dates?serviceId=cjld2cjxh0000qzrmn831i7rn&page=1&limit=20')
       const response = await GET(request)
       const body = await response.json()
 
@@ -112,14 +122,14 @@ describe('Blocked Dates API', () => {
       mocks.blockedDateFindMany.mockResolvedValue([])
       mocks.blockedDateCount.mockResolvedValue(0)
 
-      const request = buildRequest('Bearer token', 'http://localhost/api/vendor/services/blocked-dates?serviceId=service_1&from=2026-12-01T00:00:00.000Z&to=2026-12-31T23:59:59.999Z')
+      const request = buildRequest('Bearer token', 'http://localhost/api/vendor/services/blocked-dates?serviceId=cjld2cjxh0000qzrmn831i7rn&from=2026-12-01T00:00:00.000Z&to=2026-12-31T23:59:59.999Z')
       const response = await GET(request)
 
       expect(response.status).toBe(200)
       expect(mocks.blockedDateFindMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
-            serviceId: 'service_1',
+            serviceId: 'cjld2cjxh0000qzrmn831i7rn',
             date: expect.objectContaining({
               gte: new Date('2026-12-01T00:00:00.000Z'),
               lte: new Date('2026-12-31T23:59:59.999Z'),
@@ -131,22 +141,21 @@ describe('Blocked Dates API', () => {
 
     it('returns 401 when not authenticated', async () => {
       mocks.verifyToken.mockResolvedValue({ authenticated: false })
-      const request = buildRequest('Bearer token')
+      const request = buildRequest(null, 'http://localhost/api/vendor/services/blocked-dates?serviceId=cjld2cjxh0000qzrmn831i7rn', null)
       const response = await GET(request)
-
       expect(response.status).toBe(401)
     })
   })
 
   describe('POST', () => {
     it('creates a blocked date', async () => {
-      const newDate = { id: 'new_bd', serviceId: 'service_1', date: new Date('2026-12-25'), reason: 'Christmas', isRecurring: true }
+      const newDate = { id: 'new_bd', serviceId: 'cjld2cjxh0000qzrmn831i7rn', date: '2026-12-25T00:00:00.000Z', reason: 'Christmas', isRecurring: true }
       mocks.blockedDateFindFirst.mockResolvedValue(null)
       mocks.blockedDateCreate.mockResolvedValue(newDate)
 
       const request = buildRequest('Bearer token')
       request.json = vi.fn().mockResolvedValue({
-        serviceId: 'service_1',
+        serviceId: 'cjld2cjxh0000qzrmn831i7rn',
         date: '2026-12-25T00:00:00.000Z',
         reason: 'Christmas',
         isRecurring: true,
@@ -165,7 +174,7 @@ describe('Blocked Dates API', () => {
 
       const request = buildRequest('Bearer token')
       request.json = vi.fn().mockResolvedValue({
-        serviceId: 'service_1',
+        serviceId: 'cjld2cjxh0000qzrmn831i7rn',
         date: '2026-12-25T00:00:00.000Z',
       })
 
@@ -179,7 +188,7 @@ describe('Blocked Dates API', () => {
     it('returns 400 for invalid date', async () => {
       const request = buildRequest('Bearer token')
       request.json = vi.fn().mockResolvedValue({
-        serviceId: 'service_1',
+        serviceId: 'cjld2cjxh0000qzrmn831i7rn',
         date: 'invalid-date',
       })
 

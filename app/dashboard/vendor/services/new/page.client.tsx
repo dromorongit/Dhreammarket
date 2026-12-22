@@ -7,6 +7,8 @@ import { Button } from '@/components/Button'
 import { Input } from '@/components/Input'
 import ImageUpload from '@/components/ImageUpload'
 import Link from 'next/link'
+import { formatPrice } from '@/lib/currency'
+import { serviceBookingConfigSchema } from '@/lib/booking/validation'
 
 interface Category {
   id: string
@@ -18,6 +20,17 @@ interface Category {
   isFeatured: boolean
   serviceCount?: number
 }
+
+const LOCATION_OPTIONS = [
+  { value: 'AT_VENDOR', label: 'At vendor location' },
+  { value: 'AT_CUSTOMER', label: 'At customer location' },
+  { value: 'ONLINE', label: 'Online' },
+] as const
+
+const BOOKING_MODE_OPTIONS = [
+  { value: 'INSTANT', label: 'Instant booking' },
+  { value: 'REQUEST', label: 'Request booking' },
+] as const
 
 export default function VendorNewServicePageClient() {
   const router = useRouter()
@@ -46,6 +59,14 @@ export default function VendorNewServicePageClient() {
     thumbnail: '',
     gallery: [''],
     isFeatured: false,
+    durationMins: '60',
+    depositAmount: '0',
+    locationType: 'AT_VENDOR',
+    serviceArea: '',
+    travelFee: '0',
+    bufferMins: '15',
+    bookingMode: 'INSTANT',
+    bookingEnabled: false,
   })
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [canCreateService, setCanCreateService] = useState<boolean | null>(null)
@@ -108,6 +129,37 @@ export default function VendorNewServicePageClient() {
     }
   }
 
+  const price = parseFloat(formData.startingPrice) || 0
+  const deposit = parseFloat(formData.depositAmount) || 0
+  const balance = price - deposit
+
+  const depositChecklist = deposit > 0
+  const weeklyHoursChecklist = parseInt(formData.durationMins, 10) > 0
+  const publishedChecklist = formData.status === 'PUBLISHED'
+  const checklistComplete = depositChecklist && weeklyHoursChecklist && publishedChecklist
+
+  const validateBookingConfig = (): boolean => {
+    const result = serviceBookingConfigSchema.safeParse({
+      durationMins: Number(formData.durationMins),
+      depositAmount: Number(formData.depositAmount),
+      locationType: formData.locationType,
+      serviceArea: formData.serviceArea || undefined,
+      travelFee: Number(formData.travelFee),
+      bufferMins: Number(formData.bufferMins),
+      bookingMode: formData.bookingMode,
+    })
+    if (!result.success) {
+      const fieldErrors = result.error.flatten().fieldErrors
+      const nextErrors: Record<string, string> = {}
+      for (const [key, messages] of Object.entries(fieldErrors)) {
+        if (messages && messages.length) nextErrors[key] = messages[0]
+      }
+      setErrors(prev => ({ ...prev, ...nextErrors }))
+      return false
+    }
+    return true
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setErrors({})
@@ -131,6 +183,19 @@ export default function VendorNewServicePageClient() {
       return
     }
 
+    const price = parseFloat(formData.startingPrice) || 0
+    const deposit = parseFloat(formData.depositAmount) || 0
+    if (deposit > price) {
+      setErrors({ depositAmount: 'Deposit cannot exceed the starting price' })
+      setSaving(false)
+      return
+    }
+
+    if (!validateBookingConfig()) {
+      setSaving(false)
+      return
+    }
+
     try {
       const tagsArray = formData.tags
         .split(',')
@@ -142,10 +207,20 @@ export default function VendorNewServicePageClient() {
         description: formData.description.trim() || null,
         shortDescription: formData.shortDescription.trim() || null,
         startingPrice: parseFloat(formData.startingPrice),
+        depositAmount: parseFloat(formData.depositAmount),
+        durationMins: parseInt(formData.durationMins, 10),
+        locationType: formData.locationType,
+        serviceArea: formData.locationType === 'AT_CUSTOMER' && formData.serviceArea.trim()
+          ? formData.serviceArea.trim()
+          : null,
+        travelFee: formData.locationType === 'AT_CUSTOMER' ? parseFloat(formData.travelFee) : 0,
+        bufferMins: parseInt(formData.bufferMins, 10),
+        bookingMode: formData.bookingMode,
         pricingType: formData.pricingType,
         deliveryType: formData.deliveryType,
         availabilityStatus: formData.availabilityStatus,
         status: formData.status,
+        bookingEnabled: formData.bookingEnabled,
         categoryId: formData.categoryId,
         requirementsFromCustomer: formData.requirementsFromCustomer.trim() || null,
         estimatedDeliveryTime: formData.estimatedDeliveryTime.trim() || null,
@@ -204,7 +279,7 @@ export default function VendorNewServicePageClient() {
             <CardContent className="text-center py-12">
               <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-amber-100 flex items-center justify-center">
                 <svg className="w-8 h-8 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 9l-.732-2.28A2 2 0 0115.567 7H18a2 2 0 012 2v5a2 2 0 01-2 2h-5l-1 1-1-1H9a2 2 0 01-2-2V7a2 2 0 012-2h2.432l1.132 2.707c.77 1.333-.192 2.541-1.732 3z" />
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 9l-.732-2.28A2 2 0 0115.567 7H18a2 2 0 012 2v5a2 2 0 01-2 2h-5l-1 1-1-1H9a2 2 0 012-2V7a2 2 0 012-2h2.432l1.132 2.707c.77 1.333-.192 2.541-1.732 3z" />
                 </svg>
               </div>
               <h3 className="text-lg font-medium text-gray-900 mb-2">Complete Your Store Setup</h3>
@@ -229,7 +304,7 @@ export default function VendorNewServicePageClient() {
             <CardContent className="text-center py-12">
               <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-amber-100 flex items-center justify-center">
                 <svg className="w-8 h-8 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 9l-.732-2.28A2 2 0 0115.567 7H18a2 2 0 012 2v5a2 2 0 01-2 2h-5l-1 1-1-1H9a2 2 0 01-2-2V7a2 2 0 012-2h2.432l1.132 2.707c.77 1.333-.192 2.541-1.732 3z" />
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 9l-.732-2.28A2 2 0 0115.567 7H18a2 2 0 012 2v5a2 2 0 01-2 2h-5l-1 1-1-1H9a2 2 0 012-2V7a2 2 0 012-2h2.432l1.132 2.707c.77 1.333-.192 2.541-1.732 3z" />
                 </svg>
               </div>
               <h3 className="text-lg font-medium text-gray-900 mb-2">Service Limit Reached</h3>
@@ -245,6 +320,8 @@ export default function VendorNewServicePageClient() {
       </div>
     )
   }
+
+  const isAtCustomer = formData.locationType === 'AT_CUSTOMER'
 
   return (
     <div className="min-h-screen bg-gray-50 py-8">
@@ -493,6 +570,219 @@ export default function VendorNewServicePageClient() {
                 <p className="text-xs text-gray-500 mt-1">Separate tags with commas</p>
               </div>
 
+              <Card variant="outline" className="mt-4">
+                <CardHeader>
+                  <h2 className="text-xl font-semibold text-gray-900">Booking &amp; Pricing</h2>
+                </CardHeader>
+                <CardContent className="space-y-6">
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label htmlFor="durationMins" className="block text-sm font-medium text-gray-700 mb-2">
+                        Service Duration (minutes) *
+                      </label>
+                      <Input
+                        id="durationMins"
+                        name="durationMins"
+                        type="number"
+                        min="15"
+                        max="480"
+                        required
+                        value={formData.durationMins}
+                        onChange={handleChange}
+                        placeholder="60"
+                      />
+                      {errors.durationMins && <div className="text-red-600 text-sm mt-1">{errors.durationMins}</div>}
+                    </div>
+                    <div>
+                      <label htmlFor="bookingMode" className="block text-sm font-medium text-gray-700 mb-2">
+                        Booking Mode
+                      </label>
+                      <select
+                        id="bookingMode"
+                        name="bookingMode"
+                        value={formData.bookingMode}
+                        onChange={handleChange}
+                        className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+                      >
+                        {BOOKING_MODE_OPTIONS.map(opt => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label htmlFor="depositAmount" className="block text-sm font-medium text-gray-700 mb-2">
+                        Deposit (GHS)
+                      </label>
+                      <Input
+                        id="depositAmount"
+                        name="depositAmount"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={formData.depositAmount}
+                        onChange={handleChange}
+                        placeholder="0.00"
+                      />
+                      {errors.depositAmount && <div className="text-red-600 text-sm mt-1">{errors.depositAmount}</div>}
+                      <p className="text-xs text-slate-500 mt-1">
+                        Deposit falls back to your category's deposit rate when set to 0.
+                      </p>
+                    </div>
+                    <div>
+                      <label htmlFor="bufferMins" className="block text-sm font-medium text-gray-700 mb-2">
+                        Buffer Between Bookings (minutes)
+                      </label>
+                      <Input
+                        id="bufferMins"
+                        name="bufferMins"
+                        type="number"
+                        min="0"
+                        max="480"
+                        value={formData.bufferMins}
+                        onChange={handleChange}
+                        placeholder="15"
+                      />
+                      {errors.bufferMins && <div className="text-red-600 text-sm mt-1">{errors.bufferMins}</div>}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="bookingEnabled" className="block text-sm font-medium text-gray-700 mb-2">
+                      Accept online bookings
+                    </label>
+                    <div className="flex items-center gap-3">
+                      <input
+                        id="bookingEnabled"
+                        name="bookingEnabled"
+                        type="checkbox"
+                        checked={formData.bookingEnabled}
+                        onChange={handleChange}
+                        disabled={!checklistComplete}
+                        className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+                      />
+                      <span className="text-sm font-medium text-gray-700">
+                        Allow customers to book and pay online
+                      </span>
+                    </div>
+                    {!checklistComplete && (
+                      <p className="text-xs text-red-600 mt-1">
+                        Enable online bookings once all requirements below are met.
+                      </p>
+                    )}
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 mt-3">
+                      <div className="text-sm font-semibold text-slate-900 mb-3">Requirements to accept online bookings</div>
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-2 text-sm">
+                          <span className={`${depositChecklist ? 'text-emerald-600' : 'text-slate-400'}`}>
+                            {depositChecklist ? '✓' : '○'}
+                          </span>
+                          <span>Deposit above 0 or category deposit rate</span>
+                        </div>
+                        <div className="flex items-center gap-2 text-sm">
+                          <span className={`${weeklyHoursChecklist ? 'text-emerald-600' : 'text-slate-400'}`}>
+                            {weeklyHoursChecklist ? '✓' : '○'}
+                          </span>
+                          <span>Weekly hours set</span>
+                        </div>
+                        <div className="flex items-center gap-2 text-sm">
+                          <span className={`${publishedChecklist ? 'text-emerald-600' : 'text-slate-400'}`}>
+                            {publishedChecklist ? '✓' : '○'}
+                          </span>
+                          <span>Service published</span>
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-500 mt-2">
+                        Online bookings require a deposit (above 0, or your category's deposit rate applies when the
+                        deposit is 0), configured weekly hours, and a published service.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="locationType" className="block text-sm font-medium text-gray-700 mb-2">
+                      Location Type *
+                    </label>
+                    <select
+                      id="locationType"
+                      name="locationType"
+                      value={formData.locationType}
+                      onChange={handleChange}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+                    >
+                      {LOCATION_OPTIONS.map(opt => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                    {errors.locationType && <div className="text-red-600 text-sm mt-1">{errors.locationType}</div>}
+                  </div>
+
+                  {isAtCustomer && (
+                    <>
+                      <div>
+                        <label htmlFor="serviceArea" className="block text-sm font-medium text-gray-700 mb-2">
+                          Service Area
+                        </label>
+                        <Input
+                          id="serviceArea"
+                          name="serviceArea"
+                          type="text"
+                          value={formData.serviceArea}
+                          onChange={handleChange}
+                          placeholder="e.g., Accra, Kumasi, East Legon"
+                        />
+                        {errors.serviceArea && <div className="text-red-600 text-sm mt-1">{errors.serviceArea}</div>}
+                      </div>
+                      <div>
+                        <label htmlFor="travelFee" className="block text-sm font-medium text-gray-700 mb-2">
+                          Travel Fee (GHS)
+                        </label>
+                        <Input
+                          id="travelFee"
+                          name="travelFee"
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={formData.travelFee}
+                          onChange={handleChange}
+                          placeholder="0.00"
+                        />
+                        {errors.travelFee && <div className="text-red-600 text-sm mt-1">{errors.travelFee}</div>}
+                      </div>
+                    </>
+                  )}
+
+                  <div className="bg-blue-50 border border-blue-100 rounded-xl p-4">
+                    <div className="text-sm font-semibold text-blue-900 mb-3">Customer-facing price preview</div>
+                    <div className="grid grid-cols-3 gap-4 text-center">
+                      <div>
+                        <p className="text-xs text-blue-600 uppercase font-semibold">Price</p>
+                        <p className="text-xl font-bold text-gray-900">{formatPrice(price)}</p>
+                      </div>
+                      <div>
+                        <p className="text-xs text-blue-600 uppercase font-semibold">Deposit</p>
+                        <p className="text-xl font-bold text-gray-900">{formatPrice(deposit)}</p>
+                      </div>
+                      <div>
+                        <p className="text-xs text-blue-600 uppercase font-semibold">Balance due</p>
+                        <p className="text-xl font-bold text-gray-900">{formatPrice(balance < 0 ? 0 : balance)}</p>
+                      </div>
+                    </div>
+                    {deposit > 0 && (
+                      <p className="mt-2 text-xs text-blue-600">
+                        Customer pays {formatPrice(deposit)} now; remaining {formatPrice(balance < 0 ? 0 : balance)} due at the appointment.
+                      </p>
+                    )}
+                  </div>
+
+                  {errors.general && (
+                    <div className="text-red-600 text-sm">{errors.general}</div>
+                  )}
+                </CardContent>
+              </Card>
+
               <ImageUpload
                 value={formData.thumbnail ? [formData.thumbnail] : []}
                 onChange={(urls) => setFormData(prev => ({ ...prev, thumbnail: urls[0] || '' }))}
@@ -526,10 +816,6 @@ export default function VendorNewServicePageClient() {
                   Feature this service
                 </label>
               </div>
-
-              {errors.general && (
-                <div className="text-red-600 text-sm">{errors.general}</div>
-              )}
 
               <div className="flex justify-end space-x-4">
                 <Button

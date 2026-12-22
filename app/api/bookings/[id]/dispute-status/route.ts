@@ -113,7 +113,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     const referenceTime = booking.completedAt ?? booking.noShowAt
     const now = Date.now()
     const timeElapsedMs = referenceTime ? now - new Date(referenceTime).getTime() : null
-    const timeRemainingMs = referenceTime ? Math.max(0, windowMs - timeElapsedMs) : null
+    const timeRemainingMs = referenceTime ? Math.max(0, windowMs - (timeElapsedMs ?? 0)) : null
 
     const canOpenDispute =
       !booking.dispute &&

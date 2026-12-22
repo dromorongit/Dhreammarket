@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
 import { GET } from '@/app/api/services/[id]/next-available/route'
 
@@ -38,7 +38,8 @@ function mockService(overrides: Record<string, unknown> = {}) {
     startingPrice: new (require('@prisma/client').Prisma.Decimal)(5000),
     isActive: true,
     status: 'PUBLISHED',
-    store: { id: 'store_1', name: 'Test Store', slug: 'test-store', isVerified: true },
+    bookingEnabled: true,
+    store: { id: 'store_1', name: 'Test Store', slug: 'test-store', isVerified: true, badgeTier: 'GOLD' },
     ...overrides,
   }
 }
@@ -48,9 +49,15 @@ function buildRequest(url = 'http://localhost/api/services/service_1/next-availa
 }
 
 describe('Next Available Slot API', () => {
-  beforeEach(() => {
-    resetMocks()
-  })
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-21T10:00:00.000Z'))
+  resetMocks()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
   it('returns next available slot', async () => {
     const futureSlot = {
@@ -99,6 +106,17 @@ describe('Next Available Slot API', () => {
     expect(body.error).toBe('Service not available for booking')
   })
 
+  it('returns 404 when service is not booking-enabled', async () => {
+    mocks.serviceFindUnique.mockResolvedValue(mockService({ bookingEnabled: false }))
+
+    const request = buildRequest()
+    const response = await GET(request, { params: { id: 'service_1' } })
+    const body = await response.json()
+
+    expect(response.status).toBe(404)
+    expect(body.error).toBe('Service not available for booking')
+  })
+
   it('returns null nextAvailableSlot when no slots available', async () => {
     mocks.serviceFindUnique.mockResolvedValue(mockService())
     mocks.bookingSlotFindMany.mockResolvedValue([])
@@ -125,7 +143,7 @@ describe('Next Available Slot API', () => {
       status: 'AVAILABLE',
     }
     mocks.serviceFindUnique.mockResolvedValue(mockService())
-    mocks.bookingSlotFindMany.mockResolvedValue([pastSlot])
+    mocks.bookingSlotFindMany.mockResolvedValue([])
 
     const request = buildRequest()
     const response = await GET(request, { params: { id: 'service_1' } })

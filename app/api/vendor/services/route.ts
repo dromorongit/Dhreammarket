@@ -177,10 +177,18 @@ export async function POST(request: NextRequest) {
       gallery,
       categoryId,
       status,
+      depositAmount,
       requirementsFromCustomer,
       estimatedDeliveryTime,
       tags,
       isFeatured,
+      bookingEnabled,
+      durationMins,
+      locationType,
+      serviceArea,
+      travelFee,
+      bufferMins,
+      bookingMode,
     } = body
 
     if (!title || !title.trim()) {
@@ -197,12 +205,27 @@ export async function POST(request: NextRequest) {
 
     const category = await getPrisma().serviceCategory.findUnique({
       where: { id: categoryId },
+      include: { policy: true },
     })
 
     if (!category) {
       perf.markPrismaEnd(prismaPerfStart)
       perf.log()
       return NextResponse.json({ error: 'Service category not found' }, { status: 404 })
+    }
+
+    const isPublished = (status || 'PUBLISHED') === 'PUBLISHED'
+    const serviceDeposit = depositAmount !== undefined ? parseFloat(depositAmount) : 0
+    const policyDepositPct = category.policy?.depositPct ?? 0
+    const isBookable = bookingEnabled !== undefined ? Boolean(bookingEnabled) : false
+
+    if (isPublished && isBookable && serviceDeposit <= 0 && policyDepositPct <= 0) {
+      perf.markPrismaEnd(prismaPerfStart)
+      perf.log()
+      return NextResponse.json(
+        { error: 'A bookable service must have a deposit above 0' },
+        { status: 400 }
+      )
     }
 
     const finalSlug = slug || (await generateSlug({ baseText: title.trim(), target: 'Service' }))
@@ -216,6 +239,13 @@ export async function POST(request: NextRequest) {
         description: description?.trim() || null,
         shortDescription: shortDescription?.trim() || null,
         startingPrice: startingPrice !== undefined ? parseFloat(startingPrice) : 0,
+        depositAmount: serviceDeposit,
+        durationMins: durationMins !== undefined ? parseInt(durationMins, 10) : 60,
+        locationType: locationType || 'AT_VENDOR',
+        serviceArea: serviceArea || null,
+        travelFee: travelFee !== undefined ? parseFloat(travelFee) : 0,
+        bufferMins: bufferMins !== undefined ? parseInt(bufferMins, 10) : 15,
+        bookingMode: bookingMode || 'INSTANT',
         pricingType: pricingType || 'FIXED_PRICE',
         deliveryType: deliveryType || 'ONLINE',
         availabilityStatus: availabilityStatus || 'AVAILABLE',
@@ -226,6 +256,7 @@ export async function POST(request: NextRequest) {
         estimatedDeliveryTime: estimatedDeliveryTime?.trim() || null,
         tags: Array.isArray(tags) ? tags : [],
         isFeatured: isFeatured || false,
+        bookingEnabled: isBookable,
       },
       include: {
         store: {

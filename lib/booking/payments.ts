@@ -298,28 +298,39 @@ export async function refundBookingPayment(
     }
 
     const refundAmountDecimal = pesewasToGhs(amount)
-    if (refundAmountDecimal.gt(payment.amount)) {
+    const paymentAmountDecimal = new Prisma.Decimal(payment.amount?.toString() ?? '0')
+    if (refundAmountDecimal.gt(paymentAmountDecimal)) {
       return { success: false, error: 'Refund amount exceeds payment amount' }
     }
 
-    const alreadyRefunded = payment.refundedAmount ?? new Prisma.Decimal(0)
-    const remaining = payment.amount.sub(alreadyRefunded)
+    const refundedAmountDecimal = new Prisma.Decimal(payment.refundedAmount?.toString() ?? '0')
+    const remaining = paymentAmountDecimal.sub(refundedAmountDecimal)
     if (refundAmountDecimal.gt(remaining)) {
       return { success: false, error: 'Refund amount exceeds remaining refundable amount' }
     }
 
     // Offline payments (cash, walk-in, WhatsApp) are recorded without calling Paystack.
     if (offline || !payment.paystackRef) {
-      const newRefunded = alreadyRefunded.add(refundAmountDecimal)
-      const fullyRefunded = newRefunded.gte(payment.amount)
-
-      await getPrisma().bookingPayment.update({
-        where: { id: paymentId },
-        data: {
-          refundedAmount: newRefunded,
-          ...(fullyRefunded ? { status: 'REFUNDED' } : {}),
-        },
+      const reserved = await getPrisma().$transaction(async (tx) => {
+        const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+          UPDATE "booking_payments"
+          SET "refundedAmount" = "refundedAmount" + ${refundAmountDecimal},
+              "status" = CASE WHEN ("refundedAmount" + ${refundAmountDecimal}) >= "amount" THEN 'REFUNDED'::"PaymentStatus" ELSE "status" END,
+              "updatedAt" = NOW()
+          WHERE "id" = ${paymentId}
+            AND "status" = 'PAID'
+            AND ("amount" - "refundedAmount") >= ${refundAmountDecimal}
+          RETURNING "id"
+        `)
+        return rows.length > 0
       })
+
+      if (!reserved) {
+        return { success: false, error: 'Refund amount exceeds remaining refundable amount' }
+      }
+
+      const updated = await getPrisma().bookingPayment.findUnique({ where: { id: paymentId }, select: { refundedAmount: true, amount: true } })
+      const newRefunded = updated?.refundedAmount ?? refundedAmountDecimal.add(refundAmountDecimal)
 
       if (payment.booking.customerId) {
         await createNotification(
@@ -335,12 +346,40 @@ export async function refundBookingPayment(
       return { success: true }
     }
 
+    // Reserve the refundable amount atomically before calling Paystack to prevent double refunds.
+    const reserved = await getPrisma().$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        UPDATE "booking_payments"
+        SET "refundedAmount" = "refundedAmount" + ${refundAmountDecimal},
+            "updatedAt" = NOW()
+        WHERE "id" = ${paymentId}
+          AND "status" = 'PAID'
+          AND ("amount" - "refundedAmount") >= ${refundAmountDecimal}
+        RETURNING "id"
+      `)
+      return rows.length > 0
+    })
+
+    if (!reserved) {
+      return { success: false, error: 'Refund amount exceeds remaining refundable amount' }
+    }
+
     const refundResult = await createPaystackRefund(payment.paystackRef || payment.reference, amount)
 
     if (!refundResult.success) {
+      // Roll back reservation so the amount can be retried.
+      await getPrisma().$transaction(async (tx) => {
+        await tx.$executeRaw(Prisma.sql`
+          UPDATE "booking_payments"
+          SET "refundedAmount" = GREATEST("refundedAmount" - ${refundAmountDecimal}, 0),
+              "updatedAt" = NOW()
+          WHERE "id" = ${paymentId}
+        `)
+      })
       return { success: false, error: refundResult.error?.message || 'Refund failed' }
     }
 
+    // Keep payment PAID (refund pending) until refund.processed webhook confirms.
     await getPrisma().bookingPayment.update({
       where: { id: paymentId },
       data: {

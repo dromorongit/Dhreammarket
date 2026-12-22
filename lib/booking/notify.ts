@@ -9,7 +9,7 @@ type RecipientRole = 'CUSTOMER' | 'VENDOR'
 const baseUrl = process.env.NEXT_PUBLIC_APP_URL || ''
 
 function bookingLink(bookingId: string, role: RecipientRole): string {
-  if (role === 'VENDOR') return `${baseUrl}/dashboard/vendor/service-requests/${bookingId}`
+  if (role === 'VENDOR') return `${baseUrl}/dashboard/vendor/bookings/${bookingId}`
   return `${baseUrl}/bookings/${bookingId}`
 }
 

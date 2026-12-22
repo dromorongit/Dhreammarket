@@ -112,13 +112,21 @@ export async function PUT(
       availabilityStatus,
       categoryId,
       status,
+      depositAmount,
       thumbnail,
       gallery,
       requirementsFromCustomer,
       estimatedDeliveryTime,
       tags,
       isFeatured,
+      bookingEnabled,
       images,
+      durationMins,
+      locationType,
+      serviceArea,
+      travelFee,
+      bufferMins,
+      bookingMode,
     } = body
 
     if (!title || !title.trim()) {
@@ -131,6 +139,7 @@ export async function PUT(
 
     const category = await getPrisma().serviceCategory.findUnique({
       where: { id: categoryId },
+      include: { policy: true },
     })
 
     if (!category) {
@@ -140,6 +149,18 @@ export async function PUT(
     const sanitizedDescription = sanitizeUserContent(description, { maxLength: 5000 })
     const sanitizedShortDescription = sanitizeUserContent(shortDescription, { maxLength: 500 })
     const sanitizedRequirements = sanitizeUserContent(requirementsFromCustomer, { maxLength: 2000 })
+
+    const isPublished = (status || existingService.status) === 'PUBLISHED'
+    const serviceDeposit = depositAmount !== undefined ? parseFloat(depositAmount) : Number(existingService.depositAmount)
+    const policyDepositPct = category.policy?.depositPct ?? 0
+    const isBookable = bookingEnabled !== undefined ? Boolean(bookingEnabled) : existingService.bookingEnabled
+
+    if (isPublished && isBookable && serviceDeposit <= 0 && policyDepositPct <= 0) {
+      return NextResponse.json(
+        { error: 'A bookable service must have a deposit above 0' },
+        { status: 400 }
+      )
+    }
 
     const beforeData = {
       title: existingService.title,
@@ -155,6 +176,13 @@ export async function PUT(
       description: sanitizedDescription || null,
       shortDescription: sanitizedShortDescription || null,
       startingPrice: startingPrice !== undefined ? parseFloat(startingPrice) : existingService.startingPrice,
+      depositAmount: depositAmount !== undefined ? parseFloat(depositAmount) : Number(existingService.depositAmount),
+      durationMins: durationMins !== undefined ? parseInt(durationMins, 10) : existingService.durationMins,
+      locationType: locationType || existingService.locationType,
+      serviceArea: serviceArea !== undefined ? (serviceArea || null) : existingService.serviceArea,
+      travelFee: travelFee !== undefined ? parseFloat(travelFee) : Number(existingService.travelFee),
+      bufferMins: bufferMins !== undefined ? parseInt(bufferMins, 10) : existingService.bufferMins,
+      bookingMode: bookingMode || existingService.bookingMode,
       pricingType: pricingType || existingService.pricingType,
       deliveryType: deliveryType || existingService.deliveryType,
       availabilityStatus: availabilityStatus || existingService.availabilityStatus,
@@ -164,6 +192,7 @@ export async function PUT(
       estimatedDeliveryTime: estimatedDeliveryTime?.trim() || null,
       tags: Array.isArray(tags) ? tags : existingService.tags,
       isFeatured: isFeatured !== undefined ? isFeatured : existingService.isFeatured,
+      bookingEnabled: isBookable,
     }
 
     if (thumbnail !== undefined) {

@@ -51,7 +51,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Invalid input', details: parseResult.error.flatten() }, { status: 400 })
     }
 
-    const { action, reason, description, newSlotId } = parseResult.data
+    const { action, reason, description, newSlotId, preview } = parseResult.data
 
     const booking = await getBookingById(id, perf)
     if (!booking) {
@@ -64,15 +64,26 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     switch (action) {
       case 'confirm': {
-        if (payload.role !== 'ADMIN' && payload.role !== 'SUPER_ADMIN') {
-          result = { booking: null, error: 'Forbidden' }
-        } else {
+        const isAdmin = payload.role === 'ADMIN' || payload.role === 'SUPER_ADMIN'
+        if (isAdmin) {
           result = await confirmBooking(id, perf)
+        } else if (
+          payload.role === 'VENDOR' &&
+          booking.service?.bookingMode === 'REQUEST' &&
+          booking.payments?.some((p) => p.status === 'PAID' && p.type === 'DEPOSIT')
+        ) {
+          result = await confirmBooking(id, perf)
+        } else {
+          result = { booking: null, error: 'Forbidden' }
         }
         break
       }
       case 'cancel': {
-        result = await cancelBooking(id, payload.userId, payload.role, reason, perf)
+        if (preview) {
+          result = await cancelBooking(id, payload.userId, payload.role, reason, perf, true)
+        } else {
+          result = await cancelBooking(id, payload.userId, payload.role, reason, perf)
+        }
         break
       }
       case 'complete': {
@@ -120,7 +131,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         } else if (booking.customerId !== payload.userId) {
           result = { booking: null, error: 'Forbidden: Only the customer can open a dispute' }
         } else {
-          result = await disputeBooking(id, payload.userId, payload.role, reason, description, perf)
+          result = await disputeBooking(id, payload.userId, payload.role, reason, description, undefined, perf)
         }
         break
       }

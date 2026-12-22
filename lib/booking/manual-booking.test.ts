@@ -58,6 +58,7 @@ vi.mock('@/lib/prisma', () => ({
         booking: { create: mocks.bookingCreate, findFirst: mocks.bookingFindFirst },
         bookingStatusHistory: { create: mocks.bookingStatusHistoryCreate },
         bookingPayment: { create: mocks.bookingPaymentCreate, update: mocks.bookingPaymentUpdate },
+        $queryRaw: mocks.executeRaw,
         $executeRaw: mocks.executeRaw,
       }
       return fn(tx)
@@ -418,6 +419,7 @@ describe('offline refund does not call Paystack', () => {
     }
     mocks.bookingPaymentFindUnique.mockResolvedValue(payment)
     mocks.bookingPaymentUpdate.mockResolvedValue({})
+    mocks.executeRaw.mockResolvedValue([{ id: 'payment_offline' }])
 
     const result = await refundBookingPayment('payment_offline', 7550, 'Customer request')
 

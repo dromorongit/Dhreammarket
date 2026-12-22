@@ -130,10 +130,19 @@ async function handleRefundWebhook(
 
       reconciled++
     } else if (isFailed) {
+      const failedAmount = pesewasToGhs(paystackRefund.amount ?? 0)
+      const currentRefunded = payment.refundedAmount ?? new (require('@prisma/client').Prisma.Decimal)(0)
       await getPrisma().bookingPayment.update({
         where: { id: payment.id },
-        data: { status: 'PAID' },
+        data: {
+          status: 'PAID',
+          refundedAmount: failedAmount.gt(0)
+            ? (failedAmount.gte(currentRefunded) ? new (require('@prisma/client').Prisma.Decimal)(0) : currentRefunded.sub(failedAmount))
+            : new (require('@prisma/client').Prisma.Decimal)(0),
+          paystackRefundRef: String(paystackRefund.id),
+        },
       })
+      logInfo('[Booking Refund Webhook] Refund failed; reserved amount rolled back', { paymentId: payment.id, refundId: paystackRefund.id })
     }
   }
 

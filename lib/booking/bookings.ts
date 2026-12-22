@@ -6,14 +6,14 @@ import { createNotification } from '@/lib/notifications'
 import { NotificationType } from '@prisma/client'
 import { initializePaystackPayment } from '@/lib/paystack'
 import { normalizeGhanaPhoneNumber } from '@/lib/phone'
-import { BOOKING_STATUSES, type BookingWithDetails, type CreateBookingInputInternal, ghsToPesewas } from './types'
+import { BOOKING_STATUSES, DISPUTE_REASONS, type BookingWithDetails, type CreateBookingInputInternal, ghsToPesewas } from './types'
 import {
   validateTransition,
   TransitionContext,
   ActorTypeValue,
   getActorFromRole,
 } from './state-machine'
-import { getDisputeWindowHours } from '@/lib/feature-flags'
+import { getDisputeWindowHours, getDisputeResponseHours } from '@/lib/feature-flags'
 import { calculateBookingDeposit, buildPolicySnapshot } from './deposit'
 import {
   applyComputedRefund,
@@ -207,9 +207,14 @@ export async function createBooking(
       select: {
         depositAmount: true,
         bookingMode: true,
+        bookingEnabled: true,
         category: { select: { policy: { select: { depositPct: true } } } },
       },
     })
+
+    if (!serviceForSnapshot?.bookingEnabled) {
+      return { booking: null, payment: null, error: 'Service is not booking-enabled' }
+    }
 
     const policySnapshot = serviceForSnapshot
       ? buildPolicySnapshot(serviceForSnapshot, depositCalculation)
@@ -379,7 +384,7 @@ export async function getBookingById(bookingId: string, perf?: PerformanceLogger
             status: true,
           },
         },
-        service: { select: { id: true, title: true, slug: true, thumbnail: true } },
+        service: { select: { id: true, title: true, slug: true, thumbnail: true, bookingMode: true } },
         customer: {
           select: {
             id: true,
@@ -401,6 +406,7 @@ export async function getBookingById(bookingId: string, perf?: PerformanceLogger
             amount: true,
             currency: true,
             status: true,
+            type: true,
             reference: true,
             paystackRef: true,
             authorizationUrl: true,
@@ -522,8 +528,9 @@ export async function cancelBooking(
   userId: string,
   role: string,
   reason?: string,
-  perf?: PerformanceLogger
-): Promise<{ booking: any; error?: string }> {
+  perf?: PerformanceLogger,
+  preview = false
+): Promise<{ booking: any; error?: string; refundPreview?: { refundPct: number; refundAmount: number; reason: string } }> {
   const prismaPerfStart = perf ? perf.markPrismaStart() : 0
 
   try {
@@ -558,6 +565,30 @@ export async function cancelBooking(
 
     if (new Date(booking.startAt) <= new Date()) {
       return { booking: null, error: 'Cannot cancel past bookings' }
+    }
+
+    if (preview) {
+      const action: RefundAction = role === 'VENDOR' ? 'VENDOR_CANCEL' : 'CUSTOMER_CANCEL'
+      const { computeRefund } = await import('./policy')
+      const refundResult = computeRefund(
+        {
+          id: booking.id,
+          storeId: booking.storeId,
+          startAt: booking.startAt,
+          policySnapshot: booking.policySnapshot,
+          payments: booking.payments as any,
+        },
+        action,
+        new Date()
+      )
+      return {
+        booking: null,
+        refundPreview: {
+          refundPct: refundResult.refundPct,
+          refundAmount: refundResult.refundAmount.toNumber(),
+          reason: refundResult.reason,
+        },
+      }
     }
 
     const result = await transitionBooking(
@@ -625,12 +656,12 @@ export async function cancelBooking(
     perf?.markPrismaEnd(prismaPerfStart)
     logInfo('Booking cancelled', { bookingId, action, role, refundPct: refund.result.refundPct, refund: refund.result.refundAmount.toString() })
     return result
-    } catch (error) {
-      perf?.markPrismaEnd(prismaPerfStart)
-      logError('Error cancelling booking', error)
-      return { booking: null, error: 'Failed to cancel booking' }
-    }
+  } catch (error) {
+    perf?.markPrismaEnd(prismaPerfStart)
+    logError('Error cancelling booking', error)
+    return { booking: null, error: 'Failed to cancel booking' }
   }
+}
 
 export async function completeBooking(bookingId: string, vendorId: string, perf?: PerformanceLogger): Promise<{ booking: any; error?: string }> {
   const prismaPerfStart = perf ? perf.markPrismaStart() : 0
@@ -1276,6 +1307,7 @@ export async function respondToDispute(
       select: {
         id: true,
         vendorId: true,
+        customerId: true,
         status: true,
         dispute: {
           select: {

@@ -40,7 +40,7 @@ export async function getPayoutEligibleBookings(vendorId: string): Promise<Payou
       source: 'ONLINE',
       completedAt: { lte: cutoff },
       dispute: {
-        none: {
+        NOT: {
           status: { in: ['OPEN', 'UNDER_REVIEW'] },
         },
       },

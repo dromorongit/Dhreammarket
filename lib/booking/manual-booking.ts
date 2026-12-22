@@ -21,7 +21,7 @@ interface CreateManualBookingInput {
   startAt: string | Date
   guestName: string
   guestPhone: string
-  guestEmail?: string
+  guestEmail?: string | null
   source: ManualBookingSource
   notes?: string
   amountPaidOffline?: number // GHS

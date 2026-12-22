@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest'
+import { describe, it, expect, vi, beforeEach, beforeAll, afterEach } from 'vitest'
 import { Prisma } from '@prisma/client'
 
 const mocks = vi.hoisted(() => ({
@@ -64,9 +64,15 @@ let generateSlotsForService: typeof import('@/lib/booking/slot-generator').gener
 let generateAllSlots: typeof import('@/lib/booking/slot-generator').generateAllSlots
 
 beforeAll(async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-21T00:00:00.000Z'))
   const mod = await import('@/lib/booking/slot-generator')
   generateSlotsForService = mod.generateSlotsForService
   generateAllSlots = mod.generateAllSlots
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 function resetMocks() {
@@ -87,6 +93,7 @@ function mockService(overrides: Record<string, unknown> = {}) {
     startingPrice: new Prisma.Decimal(5000),
     isActive: true,
     status: 'PUBLISHED',
+    bookingEnabled: true,
     store: { id: 'store_1', userId: 'vendor_1' },
     ...overrides,
   }

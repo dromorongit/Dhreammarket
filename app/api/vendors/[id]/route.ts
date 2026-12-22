@@ -156,20 +156,38 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
 
     const followerCount = await getPrisma().vendorFollow.count({ where: { vendorId: actualStoreId } })
 
-    const reliability = await getPrisma().vendorReliability.findUnique({
-      where: { storeId: actualStoreId },
-      select: {
-        acceptanceRate: true,
-        onTimeRate: true,
-        completionRate: true,
-        noShowRate: true,
-        cancellationRate: true,
-        medianResponseMins: true,
-        repeatClientRate: true,
-        sampleSize: true,
-        updatedAt: true,
-      },
-    })
+    let reliability: {
+      acceptanceRate: number
+      onTimeRate: number
+      completionRate: number
+      noShowRate: number
+      cancellationRate: number
+      medianResponseMins: number
+      repeatClientRate: number
+      sampleSize: number
+      updatedAt: Date
+    } | null = null
+    try {
+      const prisma = getPrisma() as any
+      if (prisma.vendorReliability?.findUnique) {
+        reliability = await prisma.vendorReliability.findUnique({
+          where: { storeId: actualStoreId },
+          select: {
+            acceptanceRate: true,
+            onTimeRate: true,
+            completionRate: true,
+            noShowRate: true,
+            cancellationRate: true,
+            medianResponseMins: true,
+            repeatClientRate: true,
+            sampleSize: true,
+            updatedAt: true,
+          },
+        })
+      }
+    } catch (err) {
+      console.error('Failed to load vendor reliability:', err)
+    }
 
     const ratingsValue = trustProfile?.ratings.value
     const cancellationSignal = trustProfile?.cancellation

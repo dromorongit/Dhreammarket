@@ -204,6 +204,7 @@ describe('createBooking', () => {
     mocks.serviceFindUnique.mockResolvedValue({
       depositAmount: new Prisma.Decimal(0),
       bookingMode: 'INSTANT',
+      bookingEnabled: true,
       category: null,
     })
     mocks.userFindUnique.mockResolvedValue({ email: 'customer@test.com' })
@@ -273,6 +274,21 @@ describe('createBooking', () => {
     const result = await createBooking({ slotId: 'slot_1', customerId: 'customer_1' })
 
     expect(result.error).toBe('You already have a booking for this slot')
+  })
+
+  it('rejects when service is not booking-enabled', async () => {
+    mocks.serviceFindUnique.mockResolvedValue({
+      depositAmount: new Prisma.Decimal(0),
+      bookingMode: 'INSTANT',
+      bookingEnabled: false,
+      category: null,
+    })
+
+    const result = await createBooking({ slotId: 'slot_1', customerId: 'customer_1' })
+
+    expect(result.error).toBe('Service is not booking-enabled')
+    expect(result.booking).toBeNull()
+    expect(result.payment).toBeNull()
   })
 
   it('uses transaction to create booking and update slot', async () => {
@@ -576,6 +592,43 @@ describe('cancelBooking', () => {
       })
     )
     expect(mocks.vendorPenaltyCreate).not.toHaveBeenCalled()
+  })
+
+  it('preview=true never writes to the DB or calls Paystack', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(mockBooking({ status: 'PENDING' }))
+
+    const result = await cancelBooking('booking_1', 'customer_1', 'CUSTOMER', 'Changed mind', undefined, true)
+
+    expect(result.error).toBeUndefined()
+    expect(result.booking).toBeNull()
+    expect(result.refundPreview).toBeDefined()
+    expect(typeof result.refundPreview.refundPct).toBe('number')
+    expect(typeof result.refundPreview.refundAmount).toBe('number')
+    expect(typeof result.refundPreview.reason).toBe('string')
+
+    // No DB writes.
+    expect(mocks.bookingUpdate).not.toHaveBeenCalled()
+    expect(mocks.bookingSlotUpdate).not.toHaveBeenCalled()
+    expect(mocks.vendorPenaltyCreateMany).not.toHaveBeenCalled()
+    expect(mocks.bookingStatusHistoryCreate).not.toHaveBeenCalled()
+    // No Paystack / refund payment calls.
+    expect(refundBookingPayment).not.toHaveBeenCalled()
+    expect(initializePaystackPayment).not.toHaveBeenCalled()
+  })
+
+  it('preview=true for a vendor returns a vendor cancel preview without writing', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(mockBooking({ status: 'CONFIRMED' }))
+
+    const result = await cancelBooking('booking_1', 'vendor_1', 'VENDOR', 'Schedule conflict', undefined, true)
+
+    expect(result.error).toBeUndefined()
+    expect(result.booking).toBeNull()
+    expect(result.refundPreview.refundPct).toBe(100)
+    expect(mocks.bookingUpdate).not.toHaveBeenCalled()
+    expect(mocks.bookingSlotUpdate).not.toHaveBeenCalled()
+    expect(mocks.vendorPenaltyCreateMany).not.toHaveBeenCalled()
+    expect(refundBookingPayment).not.toHaveBeenCalled()
+    expect(initializePaystackPayment).not.toHaveBeenCalled()
   })
 })
 

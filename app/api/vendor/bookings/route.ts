@@ -66,9 +66,10 @@ export async function GET(request: NextRequest) {
     if (serviceId) where.serviceId = serviceId
     if (status) where.status = { in: status.split(',') }
     if (startAtFrom || startAtTo) {
-      where.startAt = {}
-      if (startAtFrom) where.startAt.gte = new Date(startAtFrom)
-      if (startAtTo) where.startAt.lte = new Date(startAtTo)
+      const startAt: { gte?: Date; lte?: Date } = {}
+      if (startAtFrom) startAt.gte = new Date(startAtFrom)
+      if (startAtTo) startAt.lte = new Date(startAtTo)
+      where.startAt = startAt
     }
 
     const [bookings, total] = await Promise.all([

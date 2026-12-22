@@ -79,6 +79,7 @@ function mockService(overrides: Record<string, unknown> = {}) {
     startingPrice: new Prisma.Decimal(5000),
     isActive: true,
     status: 'PUBLISHED',
+    bookingEnabled: true,
     store: { id: 'store_1' },
     ...overrides,
   }
@@ -165,7 +166,7 @@ describe('generateSlotsForService', () => {
       bufferMins: 15,
     }))
 
-    const result = await generateSlotsForService('service_1', { daysAhead: 1 })
+    const result = await generateSlotsForService('service_1', { daysAhead: 7 })
 
     expect(result.slotsCreated).toBeGreaterThan(0)
     expect(result.errors).toHaveLength(0)
@@ -199,6 +200,15 @@ describe('generateSlotsForService', () => {
     const result = await generateSlotsForService('service_1', { daysAhead: 7 })
 
     expect(result.errors).toContain('Service service_1 is not active or published')
+  })
+
+  it('returns error for service that is not booking-enabled', async () => {
+    mocks.serviceFindUnique.mockResolvedValue(mockService({ bookingEnabled: false }))
+
+    const result = await generateSlotsForService('service_1', { daysAhead: 7 })
+
+    expect(result.errors).toContain('Service service_1 is not booking-enabled')
+    expect(result.slotsCreated).toBe(0)
   })
 
   it('returns error for service without availability rules', async () => {
@@ -273,5 +283,15 @@ describe('generateAllSlots', () => {
 
     expect(result.results).toHaveLength(1)
     expect(result.results[0].serviceId).toBe('service_1')
+  })
+
+  it('only queries booking-enabled services', async () => {
+    await generateAllSlots({ daysAhead: 7 })
+
+    expect(mocks.serviceFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ bookingEnabled: true }),
+      })
+    )
   })
 })

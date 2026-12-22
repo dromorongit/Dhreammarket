@@ -91,7 +91,7 @@ export const createManualBookingSchema = z.object({
   startAt: z.string().datetime('Invalid start date/time'),
   guestName: z.string().min(1, 'Guest name is required'),
   guestPhone: z.string().min(1, 'Guest phone is required'),
-  guestEmail: z.string().email('Invalid email').optional().nullable(),
+  guestEmail: z.string().email('Invalid email').nullable().optional(),
   source: z.enum(['WALK_IN', 'WHATSAPP']),
   notes: z.string().max(1000, 'Notes must be 1000 characters or less').optional(),
   amountPaidOffline: z.number().nonnegative('Amount paid offline must be non-negative').optional().default(0),
@@ -129,17 +129,43 @@ export const transitionBookingSchema = z.object({
   reason: z.string().max(500, 'Reason must be 500 characters or less').optional(),
   description: z.string().max(1000, 'Description must be 1000 characters or less').optional(),
   newSlotId: z.string().cuid('Invalid slot ID').optional(),
+  preview: z.boolean().optional(),
 })
 
 export const verifyPaymentSchema = z.object({
   reference: z.string().min(1, 'Reference is required'),
-  event: z.enum(['charge.success', 'charge.failed']),
 })
 
 export const webhookEventSchema = z.object({
   reference: z.string().min(1, 'Reference is required'),
   event: z.enum(['charge.success', 'charge.failed']),
 })
+
+export const serviceBookingConfigSchema = z.object({
+  durationMins: z
+    .number()
+    .int('Duration must be a whole number')
+    .min(15, 'Duration must be at least 15 minutes')
+    .max(480, 'Duration cannot exceed 8 hours'),
+  depositAmount: z
+    .number()
+    .nonnegative('Deposit must be non-negative')
+    .optional()
+    .default(0),
+  locationType: z.enum(['AT_VENDOR', 'AT_CUSTOMER', 'ONLINE']).default('AT_VENDOR'),
+  serviceArea: z.string().max(500, 'Service area must be 500 characters or less').optional().nullable(),
+  travelFee: z.number().nonnegative('Travel fee must be non-negative').optional().default(0),
+  bufferMins: z
+    .number()
+    .int('Buffer must be a whole number')
+    .min(0, 'Buffer must be non-negative')
+    .max(480, 'Buffer cannot exceed 8 hours')
+    .optional()
+    .default(15),
+  bookingMode: z.enum(['INSTANT', 'REQUEST']).default('INSTANT'),
+})
+
+export type ServiceBookingConfigInput = z.infer<typeof serviceBookingConfigSchema>
 
 const timeStringSchema = z.string().regex(/^([01]?[0-9]|2[0-3]):[0-5][0-9]$/, 'Time must be in HH:MM format (24-hour)')
 

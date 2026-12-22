@@ -32,6 +32,7 @@ interface ServiceWithDetails {
   startingPrice: Prisma.Decimal
   isActive: boolean
   status: string
+  bookingEnabled: boolean
 }
 
 interface AvailabilityRule {
@@ -81,24 +82,25 @@ function isSameDay(date1: Date, date2: Date): boolean {
 }
 
 function getDayOfWeek(date: Date): number {
-  return date.getDay()
+  return date.getUTCDay()
 }
 
 async function getServiceWithDetails(serviceId: string): Promise<ServiceWithDetails | null> {
   const service = await getPrisma().service.findUnique({
     where: { id: serviceId },
-    select: {
-      id: true,
-      vendorId: true,
-      durationMins: true,
-      bufferMins: true,
-      locationType: true,
-      travelFee: true,
-      startingPrice: true,
-      isActive: true,
-      status: true,
-      store: { select: { id: true, userId: true } },
-    },
+      select: {
+        id: true,
+        vendorId: true,
+        durationMins: true,
+        bufferMins: true,
+        locationType: true,
+        travelFee: true,
+        startingPrice: true,
+        isActive: true,
+        status: true,
+        bookingEnabled: true,
+        store: { select: { id: true, userId: true } },
+      },
   })
 
   if (!service) return null
@@ -194,10 +196,10 @@ function generateSlotsForDay(
   const stepMinutes = slotDuration + bufferDuration
 
   const dayStart = new Date(date)
-  dayStart.setHours(Math.floor(ruleStartMinutes / 60), ruleStartMinutes % 60, 0, 0)
+  dayStart.setUTCHours(Math.floor(ruleStartMinutes / 60), ruleStartMinutes % 60, 0, 0)
 
   const dayEnd = new Date(date)
-  dayEnd.setHours(Math.floor(ruleEndMinutes / 60), ruleEndMinutes % 60, 0, 0)
+  dayEnd.setUTCHours(Math.floor(ruleEndMinutes / 60), ruleEndMinutes % 60, 0, 0)
 
   const newSlots: { startAt: Date; endAt: Date }[] = []
   let currentStart = dayStart
@@ -257,10 +259,10 @@ export async function generateSlotsForService(
   const daysAhead = options.daysAhead ?? 30
   const now = new Date()
   const fromDate = new Date(now)
-  fromDate.setHours(0, 0, 0, 0)
+  fromDate.setUTCHours(0, 0, 0, 0)
   const toDate = new Date(now)
-  toDate.setDate(toDate.getDate() + daysAhead)
-  toDate.setHours(23, 59, 59, 999)
+  toDate.setUTCDate(toDate.getUTCDate() + daysAhead)
+  toDate.setUTCHours(23, 59, 59, 999)
 
   const result: GenerateSlotsResult = {
     serviceId,
@@ -279,6 +281,12 @@ export async function generateSlotsForService(
 
     if (!service.isActive || service.status !== 'PUBLISHED') {
       result.errors.push(`Service ${serviceId} is not active or published`)
+      perf?.markPrismaEnd(prismaPerfStart)
+      return result
+    }
+
+    if (!service.bookingEnabled) {
+      result.errors.push(`Service ${serviceId} is not booking-enabled`)
       perf?.markPrismaEnd(prismaPerfStart)
       return result
     }
@@ -302,9 +310,9 @@ export async function generateSlotsForService(
 
     const allDaySlots: { startAt: Date; endAt: Date }[] = [...existingSlots.map(s => ({ startAt: s.startAt, endAt: s.endAt }))]
 
-    for (let dayOffset = 0; dayOffset <= daysAhead; dayOffset++) {
+    for (let dayOffset = 0; dayOffset < daysAhead; dayOffset++) {
       const currentDate = new Date(fromDate)
-      currentDate.setDate(currentDate.getDate() + dayOffset)
+      currentDate.setUTCDate(currentDate.getUTCDate() + dayOffset)
 
       const dayOfWeek = getDayOfWeek(currentDate)
       const dayRules = rules.filter(r => r.dayOfWeek === dayOfWeek)
@@ -375,6 +383,7 @@ export async function generateAllSlots(
       where: {
         isActive: true,
         status: 'PUBLISHED',
+        bookingEnabled: true,
       },
       select: { id: true },
     })
@@ -416,7 +425,7 @@ function isSlotCoveredByRules(
   const dateStr = slotStartAt.toISOString().split('T')[0]
   if (blockedDates.has(dateStr)) return false
 
-  const dayOfWeek = slotStartAt.getDay()
+  const dayOfWeek = slotStartAt.getUTCDay()
   const slotStartMinutes = slotStartAt.getHours() * 60 + slotStartAt.getMinutes()
   const slotEndMinutes = slotEndAt.getHours() * 60 + slotEndAt.getMinutes()
 

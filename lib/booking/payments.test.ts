@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   bookingSlotUpdate: vi.fn(),
   notificationCreate: vi.fn(),
   createPaystackRefund: vi.fn(),
+  executeRaw: vi.fn(),
 }))
 
 vi.mock('@/lib/prisma', () => ({
@@ -25,6 +26,8 @@ vi.mock('@/lib/prisma', () => ({
     $transaction: vi.fn(async (fn: any) => fn({
       booking: { update: mocks.bookingUpdate },
       bookingSlot: { update: mocks.bookingSlotUpdate },
+      $queryRaw: mocks.executeRaw,
+      $executeRaw: mocks.executeRaw,
     })),
   }),
 }))
@@ -413,6 +416,7 @@ describe('refundBookingPayment', () => {
     mocks.bookingPaymentUpdate.mockResolvedValue({})
     mocks.bookingUpdate.mockResolvedValue({})
     mocks.bookingSlotUpdate.mockResolvedValue({})
+    mocks.executeRaw.mockResolvedValue([{ id: 'payment_1' }])
   })
 
   it('processes full refund successfully', async () => {

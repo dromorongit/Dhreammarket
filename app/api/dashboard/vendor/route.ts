@@ -78,6 +78,43 @@ export async function GET(request: NextRequest) {
       }),
     ])
 
+    // Reliability and active penalties are non-critical: read them with a safe
+    // fallback so a failure there never breaks the whole dashboard response.
+    let reliability = null
+    try {
+      reliability = await getPrisma().vendorReliability.findUnique({
+        where: { storeId: store.id },
+      })
+    } catch {
+      reliability = null
+    }
+
+    let activePenalties: Array<{
+      id: string
+      type: string
+      note: string | null
+      createdAt: Date
+      booking: {
+        id: string
+        service: { title: string } | null
+        startAt: Date
+        status: string
+      } | null
+    }> = []
+    try {
+      activePenalties = await getPrisma().vendorPenalty.findMany({
+        where: { storeId: store.id, status: 'ACTIVE' },
+        include: {
+          booking: {
+            select: { id: true, service: { select: { title: true } }, startAt: true, status: true },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+      })
+    } catch {
+      activePenalties = []
+    }
+
     return NextResponse.json({
       revenue: {
         gross: revenue._sum.grossAmount || 0,
@@ -91,6 +128,8 @@ export async function GET(request: NextRequest) {
       couponUsages,
       followerCount: followers,
       analytics,
+      reliability,
+      activePenalties,
     })
   } catch (error) {
     console.error('Error fetching vendor dashboard:', error)

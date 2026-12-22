@@ -69,18 +69,21 @@ function mockStore(overrides: Record<string, unknown> = {}) {
 
 function mockService(overrides: Record<string, unknown> = {}) {
   return {
-    id: 'service_1',
+    id: 'cjld2cjxh0000qzrmn831i7rn',
     vendorId: 'store_1',
     ...overrides,
   }
 }
 
-function buildRequest(authHeader: string | null, url = 'http://localhost/api/vendor/services/availability-rules'): NextRequest {
+function buildRequest(authHeader: string | null, url = 'http://localhost/api/vendor/services/availability-rules', cookie: string | null = 'token'): NextRequest {
   const headers = new Headers()
   if (authHeader) {
     headers.set('authorization', authHeader)
   }
-  return new NextRequest(url, { headers, cookies: { get: () => ({ value: 'token' }) } })
+  if (cookie !== null) {
+    headers.set('cookie', `token=${cookie}`)
+  }
+  return new NextRequest(url, { headers })
 }
 
 describe('Availability Rules API', () => {
@@ -94,13 +97,13 @@ describe('Availability Rules API', () => {
   describe('GET', () => {
     it('returns availability rules for a service', async () => {
       const rules = [
-        { id: 'rule_1', serviceId: 'service_1', dayOfWeek: 1, startTime: '09:00', endTime: '17:00', isActive: true },
-        { id: 'rule_2', serviceId: 'service_1', dayOfWeek: 3, startTime: '10:00', endTime: '16:00', isActive: true },
+        { id: 'rule_1', serviceId: 'cjld2cjxh0000qzrmn831i7rn', dayOfWeek: 1, startTime: '09:00', endTime: '17:00', isActive: true },
+        { id: 'rule_2', serviceId: 'cjld2cjxh0000qzrmn831i7rn', dayOfWeek: 3, startTime: '10:00', endTime: '16:00', isActive: true },
       ]
       mocks.availabilityRuleFindMany.mockResolvedValue(rules)
       mocks.availabilityRuleCount.mockResolvedValue(2)
 
-      const request = buildRequest('Bearer token', 'http://localhost/api/vendor/services/availability-rules?serviceId=service_1&page=1&limit=20')
+      const request = buildRequest('Bearer token', 'http://localhost/api/vendor/services/availability-rules?serviceId=cjld2cjxh0000qzrmn831i7rn&page=1&limit=20')
       const response = await GET(request)
       const body = await response.json()
 
@@ -120,15 +123,14 @@ describe('Availability Rules API', () => {
 
     it('returns 401 when not authenticated', async () => {
       mocks.verifyToken.mockResolvedValue({ authenticated: false })
-      const request = buildRequest('Bearer token')
+      const request = buildRequest(null, 'http://localhost/api/vendor/services/availability-rules?serviceId=cjld2cjxh0000qzrmn831i7rn', null)
       const response = await GET(request)
-
       expect(response.status).toBe(401)
     })
 
     it('returns 403 when user is not a vendor', async () => {
       mocks.verifyToken.mockResolvedValue({ authenticated: true, ...mockPayload({ role: 'CUSTOMER' }) })
-      const request = buildRequest('Bearer token', 'http://localhost/api/vendor/services/availability-rules?serviceId=service_1')
+      const request = buildRequest('Bearer token', 'http://localhost/api/vendor/services/availability-rules?serviceId=cjld2cjxh0000qzrmn831i7rn')
       const response = await GET(request)
 
       expect(response.status).toBe(403)
@@ -136,7 +138,7 @@ describe('Availability Rules API', () => {
 
     it('returns 404 when store not found', async () => {
       mocks.storeFindUnique.mockResolvedValue(null)
-      const request = buildRequest('Bearer token', 'http://localhost/api/vendor/services/availability-rules?serviceId=service_1')
+      const request = buildRequest('Bearer token', 'http://localhost/api/vendor/services/availability-rules?serviceId=cjld2cjxh0000qzrmn831i7rn')
       const response = await GET(request)
 
       expect(response.status).toBe(404)
@@ -144,7 +146,7 @@ describe('Availability Rules API', () => {
 
     it('returns 403 when service does not belong to store', async () => {
       mocks.serviceFindUnique.mockResolvedValue(mockService({ vendorId: 'other_store' }))
-      const request = buildRequest('Bearer token', 'http://localhost/api/vendor/services/availability-rules?serviceId=service_1')
+      const request = buildRequest('Bearer token', 'http://localhost/api/vendor/services/availability-rules?serviceId=cjld2cjxh0000qzrmn831i7rn')
       const response = await GET(request)
 
       expect(response.status).toBe(403)
@@ -153,13 +155,13 @@ describe('Availability Rules API', () => {
 
   describe('POST', () => {
     it('creates an availability rule', async () => {
-      const newRule = { id: 'new_rule', serviceId: 'service_1', dayOfWeek: 1, startTime: '09:00', endTime: '17:00', isActive: true }
+      const newRule = { id: 'new_rule', serviceId: 'cjld2cjxh0000qzrmn831i7rn', dayOfWeek: 1, startTime: '09:00', endTime: '17:00', isActive: true }
       mocks.availabilityRuleFindFirst.mockResolvedValue(null)
       mocks.availabilityRuleCreate.mockResolvedValue(newRule)
 
       const request = buildRequest('Bearer token')
       request.json = vi.fn().mockResolvedValue({
-        serviceId: 'service_1',
+        serviceId: 'cjld2cjxh0000qzrmn831i7rn',
         dayOfWeek: 1,
         startTime: '09:00',
         endTime: '17:00',
@@ -176,9 +178,9 @@ describe('Availability Rules API', () => {
     it('returns 400 for invalid time format', async () => {
       const request = buildRequest('Bearer token')
       request.json = vi.fn().mockResolvedValue({
-        serviceId: 'service_1',
+        serviceId: 'cjld2cjxh0000qzrmn831i7rn',
         dayOfWeek: 1,
-        startTime: '9:00', // Invalid format
+        startTime: '25:00', // Invalid format (hour out of range)
         endTime: '17:00',
       })
 
@@ -192,7 +194,7 @@ describe('Availability Rules API', () => {
     it('returns 400 when startTime >= endTime', async () => {
       const request = buildRequest('Bearer token')
       request.json = vi.fn().mockResolvedValue({
-        serviceId: 'service_1',
+        serviceId: 'cjld2cjxh0000qzrmn831i7rn',
         dayOfWeek: 1,
         startTime: '17:00',
         endTime: '09:00',
@@ -210,7 +212,7 @@ describe('Availability Rules API', () => {
 
       const request = buildRequest('Bearer token')
       request.json = vi.fn().mockResolvedValue({
-        serviceId: 'service_1',
+        serviceId: 'cjld2cjxh0000qzrmn831i7rn',
         dayOfWeek: 1,
         startTime: '10:00',
         endTime: '15:00',
@@ -231,7 +233,7 @@ describe('Availability Rules API', () => {
 
       const request = buildRequest('Bearer token')
       request.json = vi.fn().mockResolvedValue({
-        serviceId: 'service_1',
+        serviceId: 'cjld2cjxh0000qzrmn831i7rn',
         dayOfWeek: 1,
         startTime: '09:00',
         endTime: '17:00',

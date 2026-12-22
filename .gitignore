@@ -40,6 +40,8 @@ yarn-error.log*
 # scratch / temp artifacts
 tsconfig.tsbuildinfo
 *.tsbuildinfo
+tsconfig.check.json
+.tsbuildinfo-check
 check*.js
 tmp_*.js
 q.py
@@ -83,6 +85,11 @@ typecheck-*.txt
 counts_backup.csv
 recovery-output/
 docs/RESTORE_REHEARSAL.md
+
+# stray output files
+/null
+/full-test-results.txt
+/vitest_booking_all.txt
 
 # env files
 .env

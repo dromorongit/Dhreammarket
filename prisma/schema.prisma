@@ -365,6 +365,7 @@ model Service {
   travelFee                Decimal                 @default(0) @db.Decimal(12,2)
   bufferMins               Int                     @default(15)
   bookingMode              BookingMode             @default(INSTANT)
+  bookingEnabled           Boolean                 @default(false)
   images                   ServiceImage[]
   serviceRequests          ServiceRequest[]
   advertisementCampaigns   AdvertisementCampaign[]
