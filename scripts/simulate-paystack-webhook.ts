@@ -9,7 +9,7 @@ interface SimulateOptions {
   secret: string
   event: string
   reference: string
-  amount?: number
+  amount: number
   currency?: string
   status?: string
   transactionReference?: string

@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit",
     "typecheck:tests": "tsc --noEmit -p tsconfig.test.json",
     "typecheck:support-ai-v2": "tsc --noEmit -p tsconfig.support-ai-v2.json",
+    "typecheck:changed": "tsc -p tsconfig.check.json",
     "check:migrations": "node scripts/check-migrations-encoding.mjs",
     "build": "npm run check:migrations && prisma generate && cross-env NODE_OPTIONS=--max-old-space-size=8192 next build && node scripts/copy-static.js",
     "start": "cross-env NODE_OPTIONS=--max-old-space-size=768 node server-entry.js",

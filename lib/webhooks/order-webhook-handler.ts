@@ -11,6 +11,7 @@ import { createAuditLog } from '@/lib/audit-log'
 import { createNotification } from '@/lib/notifications'
 import { markOrderPaid } from '@/lib/orders/mark-order-paid'
 import { sendPaymentFailedEmail } from '@/lib/email'
+import { NotificationType } from '@prisma/client'
 import crypto from 'crypto'
 
 const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY
@@ -354,6 +355,44 @@ export async function handleOrderWebhook(body: string, signature: string | undef
     const paid = transactionResult.paid
     if (!paid) {
       return NextResponse.json({ received: true, alreadyProcessed: true })
+    }
+
+    // Notify the customer to book any service linked to a purchased product.
+    try {
+      const customerId = payment.userId
+      if (customerId && transactionResult.orderItems.length) {
+        const orderItems: { product?: { id?: string } | null }[] = transactionResult.orderItems
+        const productIds: string[] = [
+          ...new Set(
+            orderItems
+              .map((item) => item.product?.id)
+              .filter((id): id is string => Boolean(id)),
+          ),
+        ]
+        if (productIds.length) {
+          const links = await getPrisma().productServiceLink.findMany({
+            where: { productId: { in: productIds } },
+            select: { productId: true, label: true, service: { select: { id: true, title: true } } },
+          })
+          const linkByProduct = new Map<string, { label: string; service: { id: string; title: string } }>()
+          for (const l of links) {
+            linkByProduct.set(l.productId, { label: l.label, service: l.service })
+          }
+          for (const item of transactionResult.orderItems) {
+            const link = linkByProduct.get(item.product?.id ?? '')
+            if (link) {
+              await createNotification(
+                customerId,
+                NotificationType.BOOKING_CREATED,
+                'Book your service',
+                `You bought "${item.product?.name}". Book your ${link.label} appointment now.`
+              ).catch(() => {})
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: notifications must not fail a payment webhook.
     }
 
     const order = await getPrisma().order.findUnique({

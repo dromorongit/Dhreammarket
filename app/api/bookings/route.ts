@@ -118,10 +118,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid input', details: parseResult.error.flatten() }, { status: 400 })
     }
 
-    const { slotId, quantity, guestPhone, guestName } = parseResult.data
+    const { slotId, quantity, guestPhone, guestName, customerAddress, sourceProductId } = parseResult.data
 
     const { booking, payment, error } = await createBooking(
-      { slotId, customerId: payload.userId, quantity, guestPhone, guestName },
+      { slotId, customerId: payload.userId, quantity, guestPhone, guestName, customerAddress, sourceProductId },
       perf
     )
 

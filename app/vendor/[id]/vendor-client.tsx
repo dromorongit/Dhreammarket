@@ -164,6 +164,14 @@ export default function VendorProfilePage() {
   const [deletingReviewId, setDeletingReviewId] = useState<string | null>(null)
   const [trust, setTrust] = useState<SellerTrustProfile | null>(null)
   const [trustLoading, setTrustLoading] = useState(true)
+  const [portfolioItems, setPortfolioItems] = useState<Array<{
+    id: string
+    imageUrl: string
+    caption: string | null
+    sortOrder: number
+    createdAt: string
+  }>>([])
+  const [portfolioLoading, setPortfolioLoading] = useState(false)
   const [activeTab, setActiveTab] = useState<'products' | 'services' | 'about' | 'reviews' | 'feed'>('products')
   const [feedPosts, setFeedPosts] = useState<Array<{
     id: string
@@ -252,6 +260,27 @@ export default function VendorProfilePage() {
     }
 
     fetchTrust()
+  }, [vendorId])
+
+  useEffect(() => {
+    if (!vendorId) return
+    const fetchPortfolio = async () => {
+      setPortfolioLoading(true)
+      try {
+        const res = await fetch(`/api/provider-portfolio?storeId=${vendorId}`)
+        if (res.ok) {
+          const data = await res.json()
+          setPortfolioItems((data.items || []).slice(0, 24))
+        } else {
+          setPortfolioItems([])
+        }
+      } catch {
+        setPortfolioItems([])
+      } finally {
+        setPortfolioLoading(false)
+      }
+    }
+    fetchPortfolio()
   }, [vendorId])
 
   useEffect(() => {
@@ -889,6 +918,35 @@ export default function VendorProfilePage() {
           </div>
         </div>
       </div>
+
+      {portfolioItems.length > 0 && (
+        <section className="py-12 border-t border-slate-200">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="flex items-center justify-between mb-6">
+              <h2 className="text-2xl font-bold text-deep-navy">Provider Portfolio</h2>
+              {portfolioLoading && <span className="text-sm text-slate-500">Loading…</span>}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+              {portfolioItems.map((item) => (
+                <div key={item.id} className="relative aspect-square bg-slate-100 rounded-xl overflow-hidden group">
+                  <img
+                    src={getOptimizedCloudinaryUrl(item.imageUrl, 400)}
+                    alt={item.caption || 'Portfolio item'}
+                    className="object-cover w-full h-full group-hover:scale-105 transition-transform duration-200"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                  {item.caption && (
+                    <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/80 to-transparent p-3">
+                      <p className="text-sm text-white line-clamp-2">{item.caption}</p>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mb-8">
         <div className="bg-white rounded-lg shadow-sm p-2 flex gap-1 overflow-x-auto scrollbar-hide flex-nowrap">

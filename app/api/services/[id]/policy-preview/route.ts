@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client'
 import { getPrisma } from '@/lib/prisma'
 import { calculateBookingDeposit } from '@/lib/booking/deposit'
 import { getPolicyFields, getMaxReschedules } from '@/lib/booking/policy'
+import { getVendorResponseHours } from '@/lib/feature-flags'
 
 interface RouteParams {
   params: { id: string }
@@ -156,6 +157,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       maxReschedules,
     },
     cancellationTiers: tiers,
+    vendorResponseHours: getVendorResponseHours(),
     text,
   })
 }

@@ -602,9 +602,10 @@ describe('cancelBooking', () => {
     expect(result.error).toBeUndefined()
     expect(result.booking).toBeNull()
     expect(result.refundPreview).toBeDefined()
-    expect(typeof result.refundPreview.refundPct).toBe('number')
-    expect(typeof result.refundPreview.refundAmount).toBe('number')
-    expect(typeof result.refundPreview.reason).toBe('string')
+    const preview = result.refundPreview!
+    expect(typeof preview.refundPct).toBe('number')
+    expect(typeof preview.refundAmount).toBe('number')
+    expect(typeof preview.reason).toBe('string')
 
     // No DB writes.
     expect(mocks.bookingUpdate).not.toHaveBeenCalled()
@@ -623,7 +624,9 @@ describe('cancelBooking', () => {
 
     expect(result.error).toBeUndefined()
     expect(result.booking).toBeNull()
-    expect(result.refundPreview.refundPct).toBe(100)
+    expect(result.refundPreview).toBeDefined()
+    const preview = result.refundPreview!
+    expect(preview.refundPct).toBe(100)
     expect(mocks.bookingUpdate).not.toHaveBeenCalled()
     expect(mocks.bookingSlotUpdate).not.toHaveBeenCalled()
     expect(mocks.vendorPenaltyCreateMany).not.toHaveBeenCalled()

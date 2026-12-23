@@ -101,6 +101,8 @@ export type CreateBookingInputInternal = {
   quantity?: number
   guestPhone?: string
   guestName?: string
+  customerAddress?: string | null
+  sourceProductId?: string | null
 }
 
 export type BookingPaymentInput = {

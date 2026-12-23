@@ -184,6 +184,40 @@ export default async function ReceiptPage({
           <PayNowButton token={params.token} totalLabel={formatCurrency(receipt.total)} />
         )}
 
+        {/* Book your service prompt (after payment, when a linked service exists) */}
+        {receipt.paymentStatus === 'PAID' && (
+          <div className="mt-6 sm:mt-8 rounded-xl border border-amber-200 bg-amber-50 p-4">
+            <h3 className="text-sm font-semibold text-amber-900 mb-2">Book your service</h3>
+            <p className="text-xs text-amber-700 mb-3">
+              You purchased a product that pairs with a bookable service. Book your appointment now:
+            </p>
+            <div className="space-y-2">
+              {receipt.items
+                .filter((item) => Boolean(item.linkedService))
+                .map((item) => {
+                  const linkedService = item.linkedService
+                  if (!linkedService) {
+                    return null
+                  }
+                  return (
+                    <div key={item.productId} className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg border border-amber-200 bg-amber-100/50 text-sm">
+                      <div>
+                        <div className="font-semibold text-amber-900">Book {linkedService.label}</div>
+                        <div className="text-[10px] text-amber-600">{linkedService.title}</div>
+                      </div>
+                      <Link
+                        href={`/bookings/new?serviceId=${linkedService.id}&ref=product:${item.productId}`}
+                        className="text-amber-600 hover:underline font-medium whitespace-nowrap"
+                      >
+                        Book now
+                      </Link>
+                    </div>
+                  )
+                })}
+            </div>
+          </div>
+        )}
+
         <div className="mt-6 sm:mt-8">
           <PrintButton />
         </div>

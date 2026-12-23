@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth-middleware'
+import { Prisma } from '@prisma/client'
 
 export async function GET(request: NextRequest, { params }: { params: { id: string } }) {
   try {
     const serviceId = params.id
     const checkEligibility = request.nextUrl.searchParams.get('checkEligibility') === 'true'
+    const verifiedOnly = request.nextUrl.searchParams.get('verifiedOnly') === 'true'
     const page = Math.max(parseInt(request.nextUrl.searchParams.get('page') || '1', 10), 1)
     const limit = Math.min(Math.max(parseInt(request.nextUrl.searchParams.get('limit') || '10', 10), 1), 50)
     const sortBy = request.nextUrl.searchParams.get('sortBy') || 'newest'
@@ -56,20 +58,29 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
       orderBy = { rating: 'asc' }
     }
 
+    const baseWhere: Prisma.ServiceReviewWhereInput = {
+        serviceId,
+        isApproved: true,
+        isHidden: false,
+        ...(verifiedOnly ? { isVerifiedPurchase: true } : {}),
+      }
     const skip = (page - 1) * limit
     const [reviews, totalReviews] = await Promise.all([
       getPrisma().serviceReview.findMany({
-        where: { serviceId, isApproved: true, isHidden: false },
+        where: baseWhere,
         select: {
           id: true, rating: true, comment: true, createdAt: true,
-          userId: true, requestId: true,
+          userId: true, requestId: true, bookingId: true, isVerifiedPurchase: true,
+          vendorReply: true,
+          vendorRepliedAt: true,
+          vendorRepliedBy: true,
         },
         orderBy,
         skip,
         take: limit,
       }),
       getPrisma().serviceReview.count({
-        where: { serviceId, isApproved: true, isHidden: false },
+        where: baseWhere,
       }),
     ])
 
@@ -87,8 +98,11 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
         rating: review.rating,
         comment: review.comment,
         createdAt: review.createdAt,
-        isVerifiedPurchase: review.requestId !== null,
+        isVerifiedPurchase: review.isVerifiedPurchase || review.requestId !== null || review.bookingId !== null,
         reviewer: user?.profile?.firstName || user?.email.split('@')[0] + '***',
+        vendorReply: review.vendorReply ?? null,
+        vendorRepliedAt: review.vendorRepliedAt,
+        vendorRepliedBy: review.vendorRepliedBy,
       }
     })
 

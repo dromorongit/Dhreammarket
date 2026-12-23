@@ -8,11 +8,18 @@ import {
 const RECEIPT_TOKEN_REGEX = /^[0-9a-f]{32}$/
 
 export interface ReceiptItem {
+  productId: string
   name: string
   variantLabel: string | null
   quantity: number
   unitPrice: number
   lineTotal: number
+  linkedService: {
+    id: string
+    slug: string
+    title: string
+    label: string
+  } | null
 }
 
 export interface ReceiptDTO {
@@ -72,6 +79,7 @@ export async function getReceiptByToken(token: string): Promise<ReceiptDTO | nul
       items: {
         select: {
           ...PUBLIC_ORDER_ITEM_SELECT,
+          productId: true,
           product: {
             select: {
               name: true,
@@ -101,6 +109,25 @@ export async function getReceiptByToken(token: string): Promise<ReceiptDTO | nul
   // Store public contact: prefer whatsapp, fall back to main phone.
   const storeContact = store?.whatsappNumber || store?.mainPhoneNumber || null
 
+  // Attach the linked (booking-enabled) service, if any, to each ordered product
+  // so the receipt can surface a "Book your service" prompt after payment.
+  const productIds = [...new Set(order.items.map((i) => i.productId).filter(Boolean))]
+  const links = productIds.length
+    ? await getPrisma().productServiceLink.findMany({
+        where: { productId: { in: productIds } },
+        select: { productId: true, label: true, service: { select: { id: true, slug: true, title: true } } },
+      })
+    : []
+  const linkByProduct = new Map<string, { id: string; slug: string; title: string; label: string }>()
+  for (const l of links) {
+    linkByProduct.set(l.productId, {
+      id: l.service.id,
+      slug: l.service.slug,
+      title: l.service.title,
+      label: l.label,
+    })
+  }
+
   return {
     storeName: store?.name ?? '',
     storeSlug: store?.slug ?? '',
@@ -114,6 +141,8 @@ export async function getReceiptByToken(token: string): Promise<ReceiptDTO | nul
       quantity: item.quantity,
       unitPrice: item.price,
       lineTotal: item.price * item.quantity,
+      productId: item.productId,
+      linkedService: linkByProduct.get(item.productId) ?? null,
     })),
     subtotal: order.subtotal ?? 0,
     deliveryFee: order.shipping ?? 0,

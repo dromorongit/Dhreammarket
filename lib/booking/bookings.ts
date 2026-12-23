@@ -143,7 +143,7 @@ export async function createBooking(
   const prismaPerfStart = perf ? perf.markPrismaStart() : 0
 
   try {
-    const { slotId, customerId, quantity = 1, guestPhone, guestName } = input
+    const { slotId, customerId, quantity = 1, guestPhone, guestName, customerAddress, sourceProductId } = input
 
     const slot = await getPrisma().bookingSlot.findUnique({
       where: { id: slotId },
@@ -256,6 +256,8 @@ export async function createBooking(
           policySnapshot: policySnapshot as Prisma.InputJsonValue,
           guestPhone: guestPhone ? normalizeGhanaPhoneNumber(guestPhone) ?? guestPhone : null,
           guestName,
+          customerAddress: customerAddress?.trim() || null,
+          sourceProductId: sourceProductId || null,
         },
       })
 

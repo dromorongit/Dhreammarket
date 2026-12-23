@@ -84,6 +84,8 @@ export const createBookingSchema = z.object({
   quantity: z.number().int().positive('Quantity must be a positive integer').optional().default(1),
   guestPhone: z.string().optional(),
   guestName: z.string().optional(),
+  customerAddress: z.string().max(500, 'Address must be 500 characters or less').optional().nullable(),
+  sourceProductId: z.string().cuid('Invalid product ID').optional().nullable(),
 })
 
 export const createManualBookingSchema = z.object({

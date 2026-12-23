@@ -157,6 +157,25 @@ export default function ServiceDetail({ serviceId, vendorServices = [] }: Servic
   const [reviewComment, setReviewComment] = useState('')
   const [reviewError, setReviewError] = useState<string | null>(null)
   const [submittingReview, setSubmittingReview] = useState(false)
+  const [portfolioItems, setPortfolioItems] = useState<Array<{
+    id: string
+    imageUrl: string
+    caption: string | null
+    sortOrder: number
+    createdAt: string
+  }>>([])
+  const [portfolioLoading, setPortfolioLoading] = useState(false)
+  const [reliability, setReliability] = useState<{
+    acceptanceRate: number | null
+    onTimeRate: number | null
+    completionRate: number | null
+    noShowRate: number | null
+    cancellationRate: number | null
+    medianResponseMins: number | null
+    sampleSize: number
+    newProvider: boolean
+  } | null>(null)
+  const [reliabilityLoading, setReliabilityLoading] = useState(false)
   const addToCartButtonRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
@@ -165,15 +184,34 @@ export default function ServiceDetail({ serviceId, vendorServices = [] }: Servic
     checkWishlist()
   }, [serviceId])
 
-  useEffect(() => {
-    if (service?.id) {
-      fetch('/api/recently-viewed', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ entityType: 'SERVICE', entityId: service.id }),
-      }).catch(() => {})
+  const fetchReliability = async () => {
+    if (!service?.store?.id) return
+    try {
+      setReliabilityLoading(true)
+      const response = await fetch(`/api/vendors/${service.store.id}`)
+      if (response.ok) {
+        const data = await response.json()
+        const vendor = data?.vendor
+        const rel = vendor?.reliability
+        if (rel) {
+          setReliability({
+            acceptanceRate: rel.acceptanceRate ?? null,
+            onTimeRate: rel.onTimeRate ?? null,
+            completionRate: rel.completionRate ?? null,
+            noShowRate: rel.noShowRate ?? null,
+            cancellationRate: rel.cancellationRate ?? null,
+            medianResponseMins: rel.medianResponseMins ?? null,
+            sampleSize: rel.sampleSize ?? 0,
+            newProvider: rel.newProvider ?? (rel.sampleSize ?? 0) < 5,
+          })
+        }
+      }
+    } catch (error) {
+      console.error('Error fetching reliability:', error)
+    } finally {
+      setReliabilityLoading(false)
     }
-  }, [service?.id])
+  }
 
   const fetchService = async () => {
     try {
@@ -192,6 +230,31 @@ export default function ServiceDetail({ serviceId, vendorServices = [] }: Servic
       setLoading(false)
     }
   }
+
+  const fetchPortfolioItems = async () => {
+    if (!service?.store?.id) return
+    try {
+      setPortfolioLoading(true)
+      const response = await fetch(`/api/provider-portfolio?storeId=${service.store.id}`)
+      if (response.ok) {
+        const data = await response.json()
+        setPortfolioItems(data.items || [])
+      }
+    } catch (error) {
+      console.error('Error fetching portfolio items:', error)
+    } finally {
+      setPortfolioLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (service?.store?.id) {
+      fetchPortfolioItems()
+      fetchReliability()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [service?.store?.id])
+
 
   const fetchRelatedServices = async () => {
     try {
@@ -271,11 +334,11 @@ export default function ServiceDetail({ serviceId, vendorServices = [] }: Servic
     }
   }
 
-  const fetchReviews = async () => {
+  const fetchReviews = async (verifiedOnly = false) => {
     if (!serviceId) return
     try {
       setReviewsLoading(true)
-      const response = await fetch(`/api/services/${serviceId}/reviews`)
+      const response = await fetch(`/api/services/${serviceId}/reviews${verifiedOnly ? '?verifiedOnly=true' : ''}`)
       if (response.ok) {
         const data = await response.json()
         setServiceReviews(data.reviews || [])
@@ -288,6 +351,8 @@ export default function ServiceDetail({ serviceId, vendorServices = [] }: Servic
       setReviewsLoading(false)
     }
   }
+
+  const [verifiedOnlyReviews, setVerifiedOnlyReviews] = useState(false)
 
   const checkCanReviewService = async () => {
     if (!serviceId) return
@@ -317,7 +382,7 @@ export default function ServiceDetail({ serviceId, vendorServices = [] }: Servic
         setReviewComment('')
         setReviewRating(5)
         setShowReviewForm(false)
-        fetchReviews()
+        fetchReviews(verifiedOnlyReviews)
         checkCanReviewService()
       } else {
         const errorData = await response.json()
@@ -337,7 +402,7 @@ export default function ServiceDetail({ serviceId, vendorServices = [] }: Servic
 
   useEffect(() => {
     if (service?.id) {
-      fetchReviews()
+      fetchReviews(verifiedOnlyReviews)
       if (user && user.role === 'CUSTOMER') {
         checkCanReviewService()
       } else {
@@ -345,7 +410,8 @@ export default function ServiceDetail({ serviceId, vendorServices = [] }: Servic
         setEligibilityReason(null)
       }
     }
-  }, [service?.id, user])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [service?.id, user, verifiedOnlyReviews])
 
   const handleShare = async () => {
     const url = window.location.href
@@ -578,54 +644,78 @@ export default function ServiceDetail({ serviceId, vendorServices = [] }: Servic
                   className="h-14 bg-gradient-to-r from-blue-600 to-blue-800 hover:from-blue-700 hover:to-blue-900 text-white font-semibold text-base rounded-xl flex items-center justify-center gap-3 transition-all shadow-md hover:shadow-lg"
                   asChild
                 >
-                  <Link href={`/services/request?serviceId=${service.id}`}>
-                    Book Service
+                  <Link href={service.bookingEnabled ? '/bookings/new?serviceId=' + service.id : '/services/request?serviceId=' + service.id}>
+                    {service.bookingEnabled ? 'Book Service' : 'Request Quote'}
                   </Link>
                 </Button>
               </div>
 
-              <div className="border-t border-slate-200 pt-6">
-                <div className="flex items-center gap-3">
-                  {service.store?.logo ? (
-                    <div className="w-12 h-12 rounded-xl overflow-hidden bg-gray-100 flex-shrink-0 border border-gray-200">
-                      <Image
-                        src={service.store.logo}
-                        alt={service.store.name}
-                        className="object-cover w-full h-full"
-                        width={48}
-                        height={48}
-                        sizes={VENDOR_LOGO_SIZES}
-                        placeholder="blur"
-                        blurDataURL={getBlurDataURL()}
-                      />
-                    </div>
-                  ) : (
-                    <div className="w-12 h-12 rounded-xl bg-blue-100 flex items-center justify-center flex-shrink-0">
-                      <span className="text-blue-700 font-bold text-lg">
-                        {service.store?.name?.charAt(0)?.toUpperCase() || 'V'}
-                      </span>
-                    </div>
-                  )}
-                  <div className="flex flex-col">
-                    <div className="flex items-center gap-1 flex-wrap">
-                      <span className="font-semibold text-gray-900 text-sm md:text-base truncate">
-                        {truncateVendorName(service.store?.name ?? 'Unknown Store')}
-                      </span>
-                      {badgeInfo && service.store?.isVerified && (
-                        <span className={badgeInfo.tier === 'PLATINUM' ? 'text-slate-700' : badgeInfo.tier === 'PREMIUM' ? 'text-premium-gold' : 'text-sky-500'}>
-                          <MdVerified className="w-5 h-5" title={badgeInfo.displayLabel} />
-                        </span>
+                  <div className="border-t border-slate-200 pt-6">
+                    <div className="flex items-center gap-3">
+                      {service.store?.logo ? (
+                        <div className="w-12 h-12 rounded-xl overflow-hidden bg-gray-100 flex-shrink-0 border border-gray-200">
+                          <Image
+                            src={service.store.logo}
+                            alt={service.store.name}
+                            className="object-cover w-full h-full"
+                            width={48}
+                            height={48}
+                            sizes={VENDOR_LOGO_SIZES}
+                            placeholder="blur"
+                            blurDataURL={getBlurDataURL()}
+                          />
+                        </div>
+                      ) : (
+                        <div className="w-12 h-12 rounded-xl bg-blue-100 flex items-center justify-center flex-shrink-0">
+                          <span className="text-blue-700 font-bold text-lg">
+                            {service.store?.name?.charAt(0)?.toUpperCase() || 'V'}
+                          </span>
+                        </div>
                       )}
+                      <div className="flex flex-col">
+                        <div className="flex items-center gap-1 flex-wrap">
+                          <span className="font-semibold text-gray-900 text-sm md:text-base truncate">
+                            {truncateVendorName(service.store?.name ?? 'Unknown Store')}
+                          </span>
+                          {badgeInfo && service.store?.isVerified && (
+                            <span className={badgeInfo.tier === 'PLATINUM' ? 'text-slate-700' : badgeInfo.tier === 'PREMIUM' ? 'text-premium-gold' : 'text-sky-500'}>
+                              <MdVerified className="w-5 h-5" title={badgeInfo.displayLabel} />
+                            </span>
+                          )}
+                          {reliability && (
+                            <span className="text-xs text-slate-500 ml-2">
+                              {reliability.newProvider ? 'New provider' : `Based on ${reliability.sampleSize} check-ins`}
+                            </span>
+                          )}
+                        </div>
+                        {reliability && !reliability.newProvider && (
+                          <div className="flex gap-4 text-xs text-slate-500 mt-1">
+                            {reliability.completionRate !== null && (
+                              <span>
+                                {reliability.completionRate}% completion
+                              </span>
+                            )}
+                            {reliability.onTimeRate !== null && (
+                              <span>
+                                {reliability.onTimeRate}% on-time
+                              </span>
+                            )}
+                            {reliability.acceptanceRate !== null && (
+                              <span>
+                                {reliability.acceptanceRate}% acceptance
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        <Link
+                          href={`/vendor/${service.store?.slug ?? service.store?.id}`}
+                          className="text-xs md:text-sm text-[#1E40AF] hover:underline"
+                        >
+                          View Store
+                        </Link>
+                      </div>
                     </div>
-                    <Link
-                      href={`/vendor/${service.store?.slug ?? service.store?.id}`}
-                      className="text-xs md:text-sm text-[#1E40AF] hover:underline"
-                    >
-                      View Store
-                    </Link>
                   </div>
-                </div>
-              </div>
             </div>
           </div>
         </div>
@@ -692,8 +782,29 @@ export default function ServiceDetail({ serviceId, vendorServices = [] }: Servic
             </div>
           </div>
         </div>
+      </div>
 
+      {portfolioItems.length > 0 && (
         <section className="mt-8 md:mt-12">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <h2 className="text-xl font-bold text-deep-navy mb-6">Provider Portfolio</h2>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+              {portfolioItems.map((item) => (
+                  <div key={item.id} className="relative aspect-square bg-slate-100 rounded-xl overflow-hidden group">
+                    <img src={getOptimizedCloudinaryUrl(item.imageUrl, 400)} alt={item.caption || 'Portfolio item'} className="object-cover w-full h-full group-hover:scale-105 transition-transform duration-200" />
+                    {item.caption && (
+                      <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/80 to-transparent p-3">
+                        <p className="text-sm text-white line-clamp-2">{item.caption}</p>
+                      </div>
+                    )}
+                  </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      <section className="mt-8 md:mt-12">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="bg-white rounded-2xl p-8 shadow-sm">
               <div className="flex items-center justify-between mb-6">
@@ -705,11 +816,22 @@ export default function ServiceDetail({ serviceId, vendorServices = [] }: Servic
                     </p>
                   )}
                 </div>
-                {user && user.role === 'CUSTOMER' && canReviewService && !showReviewForm && (
-                  <Button variant="outline" onClick={() => setShowReviewForm(true)}>
-                    Write a Review
-                  </Button>
-                )}
+                <div className="flex items-center gap-3">
+                  <label className="flex items-center gap-2 text-sm text-slate-600">
+                    <input
+                      type="checkbox"
+                      checked={verifiedOnlyReviews}
+                      onChange={(e) => setVerifiedOnlyReviews(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-royal-blue focus:ring-royal-blue"
+                    />
+                    Verified bookings only
+                  </label>
+                  {user && user.role === 'CUSTOMER' && canReviewService && !showReviewForm && (
+                    <Button variant="outline" onClick={() => setShowReviewForm(true)}>
+                      Write a Review
+                    </Button>
+                  )}
+                </div>
               </div>
 
               {user && user.role === 'CUSTOMER' && !canReviewService && !showReviewForm && eligibilityReason === 'already_reviewed' && (
@@ -828,6 +950,22 @@ export default function ServiceDetail({ serviceId, vendorServices = [] }: Servic
                         })}
                       </p>
                       <p className="text-slate-600 text-sm">{review.comment}</p>
+                      {review.vendorReplies && review.vendorReplies.length > 0 && (
+                        <div className="mt-3 space-y-2 border-l-2 border-royal-blue/30 pl-3">
+                          {review.vendorReplies.map((reply: any, idx: number) => (
+                            <div key={reply.id ?? idx} className="bg-slate-50 rounded-lg p-3">
+                              <div className="flex items-center gap-1.5 mb-1">
+                                <MdVerified className="w-3 h-3 text-sky-500" />
+                                <span className="text-xs font-semibold text-[#0F1F3D]">Vendor reply</span>
+                                <span className="text-[11px] text-slate-500">
+                                  {new Date(reply.createdAt).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}
+                                </span>
+                              </div>
+                              <p className="text-sm text-slate-700 whitespace-pre-wrap">{reply.message}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -864,8 +1002,7 @@ export default function ServiceDetail({ serviceId, vendorServices = [] }: Servic
               </ScrollableRow>
             </div>
           </section>
-        )}
+)}
       </div>
-    </div>
-  )
-}
+    )
+  }

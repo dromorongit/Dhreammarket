@@ -167,6 +167,19 @@ interface RelatedProductForRail {
 interface ProductClientProps {
   vendorProducts: RelatedProductForRail[]
   relatedProducts: RelatedProductForRail[]
+  linkedServices: Array<{
+    label: string
+    sortOrder: number
+    service: {
+      id: string
+      slug: string
+      title: string
+      startingPrice: number
+      depositAmount: number
+      thumbnail: string | null
+      bookingEnabled: boolean
+    }
+  }>
 }
 
 function RailProductCard({ product }: { product: RelatedProductForRail }) {
@@ -213,7 +226,7 @@ function RailProductCard({ product }: { product: RelatedProductForRail }) {
   )
 }
 
-export default function ProductClient({ vendorProducts = [], relatedProducts = [] }: ProductClientProps) {
+export default function ProductClient({ vendorProducts = [], relatedProducts = [], linkedServices = [] }: ProductClientProps) {
   const params = useParams()
   const productId = params!.id as string
 
@@ -242,6 +255,7 @@ export default function ProductClient({ vendorProducts = [], relatedProducts = [
     verifiedPurchaseReviewCount: number
   } | null>(null)
   const [trustProfile, setTrustProfile] = useState<SellerTrustProfile | null>(null)
+  const [nextSlots, setNextSlots] = useState<Record<string, string | null>>({})
 
   const addToCartButtonRef = useRef<HTMLButtonElement>(null)
 
@@ -297,6 +311,36 @@ export default function ProductClient({ vendorProducts = [], relatedProducts = [
       addRecentlyViewed(product.id)
     }
   }, [product?.id])
+
+  useEffect(() => {
+    const fetchNextSlots = async () => {
+      const now = new Date()
+      now.setHours(0, 0, 0, 0)
+      const end = new Date(now)
+      end.setDate(now.getDate() + 1)
+      const next: Record<string, string | null> = {}
+      await Promise.all(
+        linkedServices.map(async (ls) => {
+          try {
+            const res = await fetch(
+              `/api/booking-slots/availability?serviceId=${encodeURIComponent(ls.service.id)}&fromDate=${now.toISOString()}&toDate=${end.toISOString()}`
+            )
+            if (res.ok) {
+              const data = await res.json()
+              const slot = (data.slots || []).find((s: any) => s.isAvailable)
+              next[ls.service.id] = slot ? slot.startAt : null
+            }
+          } catch {
+            next[ls.service.id] = null
+          }
+        })
+      )
+      setNextSlots(next)
+    }
+    if (linkedServices.length > 0) {
+      fetchNextSlots()
+    }
+  }, [linkedServices])
 
   useEffect(() => {
     const vendorId = product?.store?.slug ?? product?.store?.id
@@ -736,6 +780,35 @@ export default function ProductClient({ vendorProducts = [], relatedProducts = [
 
                 {stockBadge.variant === 'success' && availableStock > 0 && (
                  <p className="text-sm text-gray-500 mt-1">{availableStock} items available</p>
+               )}
+
+               {linkedServices.length > 0 && (
+                 <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 p-4">
+                   <h3 className="text-sm font-semibold text-amber-900 mb-3">Book a Service with this Product</h3>
+                   <div className="space-y-3">
+                     {linkedServices.map((ls) => {
+                       const nextSlot = nextSlots[ls.service.id]
+                       const slotText = nextSlot ? new Date(nextSlot).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Accra' }) : 'No upcoming slot'
+                       const depositText = ls.service.depositAmount > 0 ? `Deposit ${formatPrice(ls.service.depositAmount)} · ` : ''
+                       return (
+                         <div key={ls.service.id} className="flex items-center justify-between gap-3 p-3 rounded-lg border border-amber-200 bg-white/50">
+                           <div className="flex-1">
+                             <div className="text-sm font-semibold text-amber-900">Book {ls.label}</div>
+                             <div className="text-xs text-amber-700">
+                               {depositText}Price: {formatPrice(ls.service.startingPrice)} · Next slot: {slotText}
+                             </div>
+                           </div>
+                           <Link
+                             href={`/bookings/new?serviceId=${ls.service.id}&ref=product:${productId}`}
+                             className="text-xs md:text-sm text-blue-600 hover:underline font-medium whitespace-nowrap"
+                           >
+                             Book {ls.label}
+                           </Link>
+                         </div>
+                       )
+                     })}
+                   </div>
+                 </div>
                )}
 
                <div className="mb-6">

@@ -25,9 +25,11 @@ vi.mock('@/lib/revenue', () => ({
 import { getPrisma } from '@/lib/prisma'
 import { verifyPaystackPayment } from '@/lib/paystack'
 import { createAuditLog } from '@/lib/audit-log'
+import { createNotification } from '@/lib/notifications'
 
 const mockGetPrisma = vi.mocked(getPrisma)
 const mockVerifyPaystack = vi.mocked(verifyPaystackPayment)
+const mockCreateNotification = vi.mocked(createNotification)
 let handleOrderWebhook: any
 
 function sign(body: string) {
@@ -226,6 +228,21 @@ describe('order webhook characterization', () => {
     const body = makeBody('DHV-1')
     const res = await handleOrderWebhook(body, sign(body))
     expect(res.status).toBe(200)
+  })
+
+  it('notification throws: order still completes', async () => {
+    mockCreateNotification.mockRejectedValue(new Error('notification down'))
+    ctx.payments.push({ id: 'p1', reference: 'DHV-1', userId: 'customer-1', orderId: 'o1', amount: 100, currency: 'GHS', status: 'PENDING' })
+    ctx.orders.push({ id: 'o1', status: 'PENDING', paymentStatus: 'PENDING', orderType: 'NORMAL', userId: 'customer-1' })
+    ctx.orderItems.push({ id: 'i1', orderId: 'o1', productId: 'prod1', productVariantId: null, quantity: 1, price: 100, availabilityType: 'IN_STOCK' })
+    const body = makeBody('DHV-1')
+    const res = await handleOrderWebhook(body, sign(body))
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.received).toBe(true)
+    expect(ctx.payments[0].status).toBe('PAID')
+    expect(ctx.orders[0].status).toBe('PROCESSING')
+    expect(mockCreateNotification).toHaveBeenCalled()
   })
 
   it("webhook retry doesn't overwrite", async () => {
