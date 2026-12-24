@@ -34,7 +34,7 @@ beforeEach(() => {
   mockedVerifyToken.mockResolvedValue({ authenticated: true, userId: 'vendor_1', role: 'VENDOR' } as any)
 })
 
-function buildRequest(url = 'http://localhost/api/provider-portfolio?storeId=store_1', token = 'token', body?: unknown): NextRequest {
+function buildRequest(url = 'http://localhost/api/provider-portfolio?storeId=cm1a2b3c4d5e6f7g8h9i0j1k2', token = 'token', body?: unknown): NextRequest {
   return new NextRequest(url, {
     method: body ? 'POST' : 'GET',
     headers: { cookie: `token=${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
@@ -74,33 +74,42 @@ describe('Provider portfolio list API', () => {
 
   it('returns 404 when vendor has no store', async () => {
     storeFindUnique.mockResolvedValue(null)
-    const response = await listPOST(buildRequest('http://localhost/api/provider-portfolio?storeId=store_1', 'token', {
-      storeId: 'store_1', imageUrl: 'https://example.com/a.png',
+    const response = await listPOST(buildRequest('http://localhost/api/provider-portfolio?storeId=cm1a2b3c4d5e6f7g8h9i0j1k2', 'token', {
+      storeId: 'cm1a2b3c4d5e6f7g8h9i0j1k2', imageUrl: 'https://example.com/a.png',
     }))
     expect(response.status).toBe(404)
   })
 
   it('returns 403 when vendor tries to create for another store', async () => {
-    storeFindUnique.mockResolvedValue({ id: 'other_store' })
-    const response = await listPOST(buildRequest('http://localhost/api/provider-portfolio?storeId=store_1', 'token', {
-      storeId: 'store_1', imageUrl: 'https://example.com/a.png',
+    storeFindUnique.mockResolvedValue({ id: 'cm9z8y7x6w5v4u3t2s1r0q9p8o' })
+    const response = await listPOST(buildRequest('http://localhost/api/provider-portfolio?storeId=cm1a2b3c4d5e6f7g8h9i0j1k2', 'token', {
+      storeId: 'cm1a2b3c4d5e6f7g8h9i0j1k2', imageUrl: 'https://example.com/a.png',
+    }))
+    expect(response.status).toBe(403)
+  })
+
+  it('returns 403 when another vendor tries to create for this store', async () => {
+    mockedVerifyToken.mockResolvedValue({ authenticated: true, userId: 'vendor_2', role: 'VENDOR' } as any)
+    storeFindUnique.mockResolvedValue({ id: 'cm9z8y7x6w5v4u3t2s1r0q9p8o' })
+    const response = await listPOST(buildRequest('http://localhost/api/provider-portfolio?storeId=cm1a2b3c4d5e6f7g8h9i0j1k2', 'token', {
+      storeId: 'cm1a2b3c4d5e6f7g8h9i0j1k2', imageUrl: 'https://example.com/a.png',
     }))
     expect(response.status).toBe(403)
   })
 
   it('creates a portfolio item for the vendor own store', async () => {
-    storeFindUnique.mockResolvedValue({ id: 'store_1' })
+    storeFindUnique.mockResolvedValue({ id: 'cm1a2b3c4d5e6f7g8h9i0j1k2' })
     portfolioItemCreate.mockResolvedValue({
-      id: 'item_1', storeId: 'store_1', serviceId: null, imageUrl: 'https://example.com/a.png', caption: null, sortOrder: 0, createdAt: new Date(),
+      id: 'item_1', storeId: 'cm1a2b3c4d5e6f7g8h9i0j1k2', serviceId: null, imageUrl: 'https://example.com/a.png', caption: null, sortOrder: 0, createdAt: new Date(),
     })
-    const response = await listPOST(buildRequest('http://localhost/api/provider-portfolio?storeId=store_1', 'token', {
-      storeId: 'store_1', imageUrl: 'https://example.com/a.png',
+    const response = await listPOST(buildRequest('http://localhost/api/provider-portfolio?storeId=cm1a2b3c4d5e6f7g8h9i0j1k2', 'token', {
+      storeId: 'cm1a2b3c4d5e6f7g8h9i0j1k2', imageUrl: 'https://example.com/a.png',
     }))
     const body = await response.json()
     expect(response.status).toBe(201)
-    expect(body.item.storeId).toBe('store_1')
+    expect(body.item.storeId).toBe('cm1a2b3c4d5e6f7g8h9i0j1k2')
     expect(portfolioItemCreate).toHaveBeenCalledWith({
-      data: { storeId: 'store_1', serviceId: null, imageUrl: 'https://example.com/a.png', caption: null, sortOrder: 0 },
+      data: { storeId: 'cm1a2b3c4d5e6f7g8h9i0j1k2', serviceId: null, imageUrl: 'https://example.com/a.png', caption: null, sortOrder: 0 },
       select: expect.any(Object),
     })
   })

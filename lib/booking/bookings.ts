@@ -1448,7 +1448,7 @@ export async function refundBooking(
       where: { id: bookingId },
       include: {
         slot: { select: { id: true, startAt: true, service: { select: { title: true } } } },
-        payments: { select: { id: true, status: true, amount: true, reference: true } },
+        payments: { select: { id: true, status: true, amount: true, reference: true, refundedAmount: true } },
       },
     })
 
@@ -1490,20 +1490,45 @@ export async function refundBooking(
 
     for (const payment of paidPayments) {
       const amountPesewas = Math.round(Number(payment.amount) * 100)
-      const result = await refundBookingPayment(payment.id, amountPesewas, reason, perf)
+      const refundedPesewas = Math.round(Number(payment.refundedAmount ?? 0) * 100)
+      const remaining = amountPesewas - refundedPesewas
+      if (remaining <= 0) continue
+      const result = await refundBookingPayment(payment.id, remaining, reason, perf)
       if (!result.success) {
         return { booking: null, error: `Refund failed for payment ${payment.id}: ${result.error}` }
       }
     }
 
-    const updatedBooking = await getPrisma().booking.findUnique({
-      where: { id: bookingId },
-      include: {
-        slot: { select: { id: true, startAt: true, endAt: true } },
-        service: { select: { id: true, title: true } },
-        customer: { select: { id: true, email: true } },
-        vendor: { select: { id: true, email: true } },
-      },
+    // All refunds accepted: transition to REFUNDED, stamp refundedAt and write
+    // the status history row in one transaction. Never release the booking slot
+    // here (a refund does not free a past booking's slot).
+    const updatedBooking = await getPrisma().$transaction(async (tx) => {
+      const updated = await tx.booking.update({
+        where: { id: bookingId },
+        data: {
+          status: 'REFUNDED',
+          refundedAt: new Date(),
+        },
+        include: {
+          slot: { select: { id: true, startAt: true, endAt: true } },
+          service: { select: { id: true, title: true } },
+          customer: { select: { id: true, email: true } },
+          vendor: { select: { id: true, email: true } },
+        },
+      })
+
+      await writeStatusHistory(
+        tx,
+        bookingId,
+        booking.status,
+        'REFUNDED',
+        adminId,
+        'ADMIN',
+        `Admin refund: ${reason}`,
+        { reason }
+      )
+
+      return updated
     })
 
     if (booking.customerId) {
@@ -1523,7 +1548,7 @@ export async function refundBooking(
     )
 
     perf?.markPrismaEnd(prismaPerfStart)
-    logInfo('Booking refund initiated', { bookingId, adminId, reason })
+    logInfo('Booking refunded', { bookingId, adminId, reason })
     return { booking: updatedBooking }
   } catch (error) {
     perf?.markPrismaEnd(prismaPerfStart)

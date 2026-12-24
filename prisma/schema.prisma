@@ -477,6 +477,7 @@ model BookingSlot {
   @@index([vendorId, startAt])
   @@index([storeId, startAt])
   @@index([status, startAt])
+  @@unique([serviceId, startAt, endAt], map: "booking_slots_serviceId_startAt_endAt_key")
   @@map("booking_slots")
 }
 
@@ -524,6 +525,7 @@ model Booking {
   dispute            BookingDispute?
   serviceReviews     ServiceReview[]
   vendorPenalties    VendorPenalty[]
+  bookingNotifications BookingNotification[]
 
   @@index([slotId])
   @@index([customerId, createdAt])
@@ -623,7 +625,7 @@ model BookingDisputeEvidence {
   disputeId String
   dispute   BookingDispute @relation(fields: [disputeId], references: [id], onDelete: Cascade)
   uploadedById String
-  uploadedBy User     @relation(fields: [uploadedById], references: [id])
+  uploadedBy User     @relation(fields: [uploadedById], references: [id], onDelete: Cascade)
   url       String
   fileName  String?
   mimeType  String?
@@ -679,6 +681,7 @@ model VendorPenalty {
   booking   Booking             @relation(fields: [bookingId], references: [id], onDelete: Cascade)
 
   @@index([storeId])
+  @@index([bookingId])
   @@unique([bookingId, type])
   @@map("vendor_penalties")
 }
@@ -1045,6 +1048,7 @@ model Notification {
 model BookingNotification {
   id              String           @id @default(cuid())
   bookingId       String
+  booking         Booking          @relation(fields: [bookingId], references: [id], onDelete: Cascade)
   type            NotificationType
   recipientUserId String
   dedupeKey       String           @default("")

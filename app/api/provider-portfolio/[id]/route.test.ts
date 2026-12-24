@@ -74,8 +74,9 @@ describe('Provider portfolio item API', () => {
   })
 
   it('updates the item when vendor owns it', async () => {
-    portfolioItemFindUnique.mockResolvedValue({ id: 'item_1', storeId: 'store_1' })
-    portfolioItemUpdate.mockResolvedValue({ id: 'item_1', storeId: 'store_1', caption: 'new caption' })
+    portfolioItemFindUnique.mockResolvedValue({ id: 'item_1', storeId: 'cm1a2b3c4d5e6f7g8h9i0j1k2' })
+    storeFindUnique.mockResolvedValue({ id: 'cm1a2b3c4d5e6f7g8h9i0j1k2' })
+    portfolioItemUpdate.mockResolvedValue({ id: 'item_1', storeId: 'cm1a2b3c4d5e6f7g8h9i0j1k2', caption: 'new caption' })
     const response = await itemPATCH(buildRequest('http://localhost/api/provider-portfolio/item_1', 'token', { caption: 'new caption' }, 'PATCH'), params())
     const body = await response.json()
     expect(response.status).toBe(200)
@@ -95,7 +96,8 @@ describe('Provider portfolio item API', () => {
   })
 
   it('deletes the item when vendor owns it', async () => {
-    portfolioItemFindUnique.mockResolvedValue({ id: 'item_1', storeId: 'store_1' })
+    portfolioItemFindUnique.mockResolvedValue({ id: 'item_1', storeId: 'cm1a2b3c4d5e6f7g8h9i0j1k2' })
+    storeFindUnique.mockResolvedValue({ id: 'cm1a2b3c4d5e6f7g8h9i0j1k2' })
     portfolioItemDelete.mockResolvedValue({ id: 'item_1' })
     const response = await itemDELETE(buildRequest('http://localhost/api/provider-portfolio/item_1', 'token', undefined, 'DELETE'), params())
     const body = await response.json()

@@ -205,7 +205,7 @@ describe('event content', () => {
     const customerCall = mocks.notificationCreate.mock.calls.find((c: any) => dataOf(c).userId === 'customer_1')
     const vendorCall = mocks.notificationCreate.mock.calls.find((c: any) => dataOf(c).userId === 'vendor_1')
     expect(dataOf(customerCall).message).toContain('/bookings/booking_9')
-    expect(dataOf(vendorCall).message).toContain('/dashboard/vendor/service-requests/booking_9')
+    expect(dataOf(vendorCall).message).toContain('/dashboard/vendor/bookings/booking_9')
   })
 })
 

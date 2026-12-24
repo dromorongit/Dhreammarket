@@ -404,6 +404,85 @@ describe('offline payment excluded from platform payouts', () => {
   })
 })
 
+describe('platform payouts with refunds', () => {
+  beforeEach(() => {
+    mocks.bookingFindMany.mockResolvedValue([])
+  })
+
+  it('pays the vendor only the unrefunded share less the fee for a resolved split dispute', async () => {
+    const { getPayoutEligibleBookings } = await import('./payouts')
+
+    const completedAt = new Date('2020-01-01T00:00:00Z')
+    const booking = {
+      id: 'booking_1',
+      storeId: 'store_1',
+      vendorId: 'vendor_1',
+      totalAmount: new Prisma.Decimal('100.00'),
+      currency: 'GHS',
+      source: 'ONLINE',
+      status: 'COMPLETED',
+      completedAt,
+      dispute: { status: 'RESOLVED' },
+      payments: [
+        {
+          id: 'payment_1',
+          status: 'PAID',
+          amount: new Prisma.Decimal('100.00'),
+          currency: 'GHS',
+          paystackRef: 'PS-1',
+          refundedAmount: new Prisma.Decimal('30.00'),
+        },
+      ],
+    }
+    mocks.bookingFindMany.mockResolvedValue([booking])
+
+    const bookings = await getPayoutEligibleBookings('vendor_1')
+
+    const whereArg = mocks.bookingFindMany.mock.calls[0]?.[0]
+    expect(whereArg.where.payments).toBeUndefined()
+    expect(bookings).toHaveLength(1)
+    expect(bookings[0].payoutPesewas).toBe(6300)
+    expect(bookings[0].onlinePaidPesewas).toBe(10000)
+    expect(bookings[0].refundedPesewas).toBe(3000)
+    expect(bookings[0].platformFeePesewas).toBe(700)
+  })
+
+  it('pays zero for a fully refunded booking', async () => {
+    const { getPayoutEligibleBookings } = await import('./payouts')
+
+    const completedAt = new Date('2020-01-01T00:00:00Z')
+    const booking = {
+      id: 'booking_2',
+      storeId: 'store_1',
+      vendorId: 'vendor_1',
+      totalAmount: new Prisma.Decimal('100.00'),
+      currency: 'GHS',
+      source: 'ONLINE',
+      status: 'COMPLETED',
+      completedAt,
+      dispute: { status: 'RESOLVED' },
+      payments: [
+        {
+          id: 'payment_2',
+          status: 'PAID',
+          amount: new Prisma.Decimal('100.00'),
+          currency: 'GHS',
+          paystackRef: 'PS-2',
+          refundedAmount: new Prisma.Decimal('100.00'),
+        },
+      ],
+    }
+    mocks.bookingFindMany.mockResolvedValue([booking])
+
+    const bookings = await getPayoutEligibleBookings('vendor_1')
+
+    expect(bookings).toHaveLength(1)
+    expect(bookings[0].payoutPesewas).toBe(0)
+    expect(bookings[0].onlinePaidPesewas).toBe(10000)
+    expect(bookings[0].refundedPesewas).toBe(10000)
+  })
+})
+
 describe('offline refund does not call Paystack', () => {
   it('refunds an offline payment without calling Paystack', async () => {
     const { refundBookingPayment } = await import('./payments')

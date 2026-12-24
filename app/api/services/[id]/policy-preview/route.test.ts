@@ -2,39 +2,36 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 import { GET } from '@/app/api/services/[id]/policy-preview/route'
 
-const serviceFindUnique = vi.fn()
-const bookingSlotFindUnique = vi.fn()
-const calculateBookingDeposit = vi.fn()
-const getPolicyFields = vi.fn()
-const getMaxReschedules = vi.fn()
-const getVendorResponseHours = vi.fn()
+const mocks = vi.hoisted(() => ({
+  serviceFindUnique: vi.fn(),
+  bookingSlotFindUnique: vi.fn(),
+  calculateBookingDeposit: vi.fn(),
+  getPolicyFields: vi.fn(),
+  getMaxReschedules: vi.fn(),
+  getVendorResponseHours: vi.fn(),
+}))
 
 vi.mock('@/lib/prisma', () => ({
   getPrisma: () => ({
-    service: { findUnique: serviceFindUnique },
-    bookingSlot: { findUnique: bookingSlotFindUnique },
+    service: { findUnique: mocks.serviceFindUnique },
+    bookingSlot: { findUnique: mocks.bookingSlotFindUnique },
   }),
 }))
 
 vi.mock('@/lib/booking/deposit', () => ({
-  calculateBookingDeposit: vi.fn(),
+  calculateBookingDeposit: mocks.calculateBookingDeposit,
 }))
 vi.mock('@/lib/booking/policy', () => ({
-  getPolicyFields: vi.fn(),
-  getMaxReschedules: vi.fn(),
+  getPolicyFields: mocks.getPolicyFields,
+  getMaxReschedules: mocks.getMaxReschedules,
 }))
 vi.mock('@/lib/feature-flags', () => ({
-  getVendorResponseHours: vi.fn(),
+  getVendorResponseHours: mocks.getVendorResponseHours,
 }))
-
-const mockedCalculateBookingDeposit = vi.mocked(calculateBookingDeposit)
-const mockedGetPolicyFields = vi.mocked(getPolicyFields)
-const mockedGetMaxReschedules = vi.mocked(getMaxReschedules)
-const mockedGetVendorResponseHours = vi.mocked(getVendorResponseHours)
 
 beforeEach(() => {
   vi.clearAllMocks()
-  mockedGetPolicyFields.mockReturnValue({
+  mocks.getPolicyFields.mockReturnValue({
     cancelWindowHours: 24,
     cancelRefundPct: 100,
     lateCancelWindowHours: 6,
@@ -45,9 +42,9 @@ beforeEach(() => {
     rescheduleWindowHours: 2,
     depositPct: 30,
   })
-  mockedGetMaxReschedules.mockReturnValue(2)
-  mockedGetVendorResponseHours.mockReturnValue(24)
-  mockedCalculateBookingDeposit.mockReturnValue({
+  mocks.getMaxReschedules.mockReturnValue(2)
+  mocks.getVendorResponseHours.mockReturnValue(24)
+  mocks.calculateBookingDeposit.mockReturnValue({
     depositAmount: { toString: () => '1500', mul: () => ({ toString: () => '1500' }), minus: () => ({ toString: () => '3500' }) },
     depositType: 'percentage',
   })
@@ -64,40 +61,46 @@ describe('Policy preview API', () => {
   })
 
   it('returns 404 when service not found', async () => {
-    serviceFindUnique.mockResolvedValue(null)
+    mocks.serviceFindUnique.mockResolvedValue(null)
     const response = await GET(buildRequest(), { params: { id: 'service_1' } })
     expect(response.status).toBe(404)
   })
 
   it('returns 404 when slot not found', async () => {
-    serviceFindUnique.mockResolvedValue({ id: 'service_1', title: 'Svc', travelFee: { toString: () => '0' }, startingPrice: { toString: () => '5000', mul: () => ({ toString: () => '5000' }) }, category: { policy: {} } })
-    bookingSlotFindUnique.mockResolvedValue(null)
+    mocks.serviceFindUnique.mockResolvedValue({ id: 'service_1', title: 'Svc', travelFee: { toString: () => '0' }, startingPrice: { toString: () => '5000', mul: () => ({ toString: () => '5000' }) }, category: { policy: {} } })
+    mocks.bookingSlotFindUnique.mockResolvedValue(null)
     const response = await GET(buildRequest(), { params: { id: 'service_1' } })
     expect(response.status).toBe(404)
   })
 
   it('returns 400 when slot does not belong to service', async () => {
-    serviceFindUnique.mockResolvedValue({ id: 'service_1', title: 'Svc', travelFee: { toString: () => '0' }, startingPrice: { toString: () => '5000', mul: () => ({ toString: () => '5000' }) }, category: { policy: {} } })
-    bookingSlotFindUnique.mockResolvedValue({ id: 'slot_1', serviceId: 'other_service', startAt: new Date(), endAt: new Date(), price: { toString: () => '5000' }, currency: 'GHS', status: 'AVAILABLE' })
+    mocks.serviceFindUnique.mockResolvedValue({ id: 'service_1', title: 'Svc', travelFee: { toString: () => '0' }, startingPrice: { toString: () => '5000', mul: () => ({ toString: () => '5000' }) }, category: { policy: {} } })
+    mocks.bookingSlotFindUnique.mockResolvedValue({ id: 'slot_1', serviceId: 'other_service', startAt: new Date(), endAt: new Date(), price: { toString: () => '5000' }, currency: 'GHS', status: 'AVAILABLE' })
     const response = await GET(buildRequest(), { params: { id: 'service_1' } })
     expect(response.status).toBe(400)
   })
 
   it('returns policy preview with cancellation tiers', async () => {
     const startAt = new Date('2026-12-25T10:00:00.000Z')
-    serviceFindUnique.mockResolvedValue({
+    mocks.serviceFindUnique.mockResolvedValue({
       id: 'service_1',
       title: 'Svc',
       travelFee: { toString: () => '0' },
-      startingPrice: { toString: () => '5000', mul: (q: any) => ({ toString: () => String(5000 * q) }) },
+      startingPrice: {
+        toString: () => '5000',
+        mul: (q: any) => ({ toString: () => String(5000 * q), minus: () => ({ toString: () => '3500' }) }),
+      },
       category: { policy: {} },
     })
-    bookingSlotFindUnique.mockResolvedValue({
+    mocks.bookingSlotFindUnique.mockResolvedValue({
       id: 'slot_1',
       serviceId: 'service_1',
       startAt,
       endAt: new Date(startAt.getTime() + 3600000),
-      price: { toString: () => '5000', mul: (q: any) => ({ toString: () => String(5000 * q) }) },
+      price: {
+        toString: () => '5000',
+        mul: (q: any) => ({ toString: () => String(5000 * q), minus: () => ({ toString: () => '3500' }) }),
+      },
       currency: 'GHS',
       status: 'AVAILABLE',
     })

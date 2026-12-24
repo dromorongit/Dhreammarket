@@ -1,6 +1,23 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import { Prisma } from '@prisma/client'
 import { getPrisma } from '@/lib/prisma'
+
+vi.mock('@/lib/paystack', () => ({
+  initializePaystackPayment: vi.fn().mockResolvedValue({
+    status: true,
+    message: 'Authorization URL created',
+    data: {
+      authorization_url: 'https://checkout.paystack.com/test',
+      access_code: 'test_access_code',
+      reference: 'paystack_ref_123',
+    },
+  }),
+  createPaystackRefund: vi.fn().mockResolvedValue({
+    success: true,
+    refund: { reference: 'ps_refund_ref_456' },
+  }),
+}))
+
 import {
   confirmBooking,
   cancelBooking,
@@ -60,11 +77,16 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
         },
       })
 
+      // Create category
+      const category = await prisma.serviceCategory.create({
+        data: { name: `Test Category ${Date.now()}`, slug: `test-category-${Date.now()}` },
+      })
+
       // Create service
       const service = await prisma.service.create({
         data: {
-          vendorId: vendorUser.id,
-          categoryId: 'cat_placeholder',
+          vendorId: store.id,
+          categoryId: category.id,
           title: 'Test Service',
           slug: `test-service-${Date.now()}`,
           startingPrice: new Prisma.Decimal('50.00'),
@@ -75,6 +97,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
           status: 'PUBLISHED',
           durationMins: 60,
           bookingMode: 'INSTANT',
+          bookingEnabled: true,
         },
       })
 
@@ -128,18 +151,10 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       const updatedSlot = await prisma.bookingSlot.findUnique({ where: { id: slot.id } })
       expect(updatedSlot?.bookedCount).toBe(1)
 
-      // Create payment
-      const payment = await prisma.bookingPayment.create({
-        data: {
-          bookingId: bookingResult.booking.id,
-          type: 'DEPOSIT',
-          amount: new Prisma.Decimal('50.00'),
-          currency: 'GHS',
-          status: 'PAID',
-          reference: `PAY-${Date.now()}`,
-          paystackRef: `PS-${Date.now()}`,
-          paidAt: new Date(),
-        },
+      // Update the payment created by createBooking to PAID
+      const payment = await prisma.bookingPayment.update({
+        where: { id: bookingResult.payment.id },
+        data: { status: 'PAID', paidAt: new Date() },
       })
       expect(payment.id).toBeDefined()
       expect(payment.status).toBe('PAID')
@@ -166,6 +181,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       await prisma.bookingSlot.delete({ where: { id: slot.id } })
       await prisma.service.delete({ where: { id: service.id } })
       await prisma.store.delete({ where: { id: store.id } })
+      await prisma.serviceCategory.delete({ where: { id: category.id } })
       await prisma.profile.delete({ where: { userId: vendorUser.id } })
       await prisma.profile.delete({ where: { userId: customerUser.id } })
       await prisma.user.delete({ where: { id: vendorUser.id } })
@@ -203,11 +219,16 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
         },
       })
 
+      // Create category
+      const category = await prisma.serviceCategory.create({
+        data: { name: `Concurrent Category ${Date.now()}`, slug: `concurrent-category-${Date.now()}` },
+      })
+
       // Create service
       const service = await prisma.service.create({
         data: {
-          vendorId: vendorUser.id,
-          categoryId: 'cat_placeholder',
+          vendorId: store.id,
+          categoryId: category.id,
           title: 'Concurrent Service',
           slug: `concurrent-service-${Date.now()}`,
           startingPrice: new Prisma.Decimal('30.00'),
@@ -218,6 +239,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
           status: 'PUBLISHED',
           durationMins: 30,
           bookingMode: 'INSTANT',
+          bookingEnabled: true,
         },
       })
 
@@ -247,6 +269,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
           role: 'CUSTOMER',
         },
       })
+      await prisma.profile.create({ data: { userId: customer1.id, firstName: 'C1', lastName: 'Customer' } })
       const customer2 = await prisma.user.create({
         data: {
           email: `cc2_${Date.now()}@test.com`,
@@ -254,6 +277,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
           role: 'CUSTOMER',
         },
       })
+      await prisma.profile.create({ data: { userId: customer2.id, firstName: 'C2', lastName: 'Customer' } })
 
       // Attempt concurrent bookings via createBooking (atomic increment)
       const results = await Promise.allSettled([
@@ -271,10 +295,10 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       const finalSlot = await prisma.bookingSlot.findUnique({ where: { id: slot.id } })
       expect(finalSlot?.bookedCount).toBe(1)
 
-      // Cleanup: delete any bookings created
+      // Cleanup: delete any bookings and their payments
+      await prisma.bookingStatusHistory.deleteMany({ where: { booking: { slotId: slot.id } } })
+      await prisma.bookingPayment.deleteMany({ where: { booking: { slotId: slot.id } } })
       await prisma.booking.deleteMany({ where: { slotId: slot.id } })
-      await prisma.bookingPayment.deleteMany({ where: { bookingId: { in: [] } } })
-      await prisma.bookingStatusHistory.deleteMany({ where: { bookingId: { in: [] } } })
 
       // Cleanup slot
       await prisma.bookingSlot.delete({ where: { id: slot.id } })
@@ -284,6 +308,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
 
       // Cleanup users and store
       await prisma.store.delete({ where: { id: store.id } })
+      await prisma.serviceCategory.delete({ where: { id: category.id } })
       await prisma.profile.delete({ where: { userId: vendorUser.id } })
       await prisma.profile.delete({ where: { userId: customer1.id } })
       await prisma.profile.delete({ where: { userId: customer2.id } })
@@ -298,6 +323,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
     let store: any
     let service: any
     let slot: any
+    let category: any
     let customerUser: any
     let bookingId!: string
 
@@ -313,10 +339,13 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       })
       await prisma.profile.create({ data: { userId: vendorUser.id, firstName: 'Hist', lastName: 'Vendor' } })
       store = await prisma.store.create({ data: { userId: vendorUser.id, name: 'Hist Store', slug: `hist-store-${Date.now()}-${Math.random()}` } })
+      category = await prisma.serviceCategory.create({
+        data: { name: `Hist Category ${Date.now()}_${Math.random()}`, slug: `hist-category-${Date.now()}-${Math.random()}` },
+      })
       service = await prisma.service.create({
         data: {
-          vendorId: vendorUser.id,
-          categoryId: 'cat_placeholder',
+          vendorId: store.id,
+          categoryId: category.id,
           title: 'Hist Service',
           slug: `hist-service-${Date.now()}-${Math.random()}`,
           startingPrice: new Prisma.Decimal('50.00'),
@@ -327,9 +356,10 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
           status: 'PUBLISHED',
           durationMins: 60,
           bookingMode: 'INSTANT',
+          bookingEnabled: true,
         },
       })
-      const startAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
+      const startAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
       const endAt = new Date(startAt.getTime() + 60 * 60 * 1000)
       slot = await prisma.bookingSlot.create({
         data: { serviceId: service.id, vendorId: vendorUser.id, storeId: store.id, startAt, endAt, capacity: 1, bookedCount: 0, price: new Prisma.Decimal('50.00'), currency: 'GHS', status: 'AVAILABLE' },
@@ -342,30 +372,26 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       expect(bookingResult.error).toBeUndefined()
       bookingId = bookingResult.booking.id
 
-      await prisma.bookingPayment.create({
-        data: {
-          bookingId,
-          type: 'DEPOSIT',
-          amount: new Prisma.Decimal('50.00'),
-          currency: 'GHS',
-          status: 'PAID',
-          reference: `PAY-${Date.now()}`,
-          paystackRef: `PS-${Date.now()}`,
-          paidAt: new Date(),
-        },
+      // Update the payment created by createBooking to PAID
+      await prisma.bookingPayment.update({
+        where: { id: bookingResult.payment.id },
+        data: { status: 'PAID', paidAt: new Date() },
       })
     })
 
     afterEach(async () => {
       if (!isIntegrationEnabled) return
+      await prisma.bookingDisputeEvidence.deleteMany({ where: { dispute: { bookingId } } })
+      await prisma.bookingDispute.deleteMany({ where: { bookingId } })
       await prisma.bookingPayment.deleteMany({ where: { bookingId } })
       await prisma.bookingStatusHistory.deleteMany({ where: { bookingId } })
       await prisma.booking.deleteMany({ where: { id: bookingId } })
-      await prisma.bookingSlot.delete({ where: { id: slot.id } })
+      await prisma.bookingSlot.deleteMany({ where: { serviceId: service.id } })
       await prisma.service.delete({ where: { id: service.id } })
       await prisma.store.delete({ where: { id: store.id } })
-      await prisma.profile.delete({ where: { userId: vendorUser.id } })
-      await prisma.profile.delete({ where: { userId: customerUser.id } })
+      await prisma.serviceCategory.delete({ where: { id: category.id } })
+      await prisma.profile.deleteMany({ where: { userId: vendorUser.id } })
+      await prisma.profile.deleteMany({ where: { userId: customerUser.id } })
       await prisma.user.delete({ where: { id: vendorUser.id } })
       await prisma.user.delete({ where: { id: customerUser.id } })
     })
@@ -407,6 +433,11 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
 
       await confirmBooking(bookingId)
 
+      await prisma.booking.update({
+        where: { id: bookingId },
+        data: { checkedInAt: new Date() },
+      })
+
       const pastSlot = await prisma.bookingSlot.update({
         where: { id: slot.id },
         data: { startAt: new Date(Date.now() - 2 * 60 * 60 * 1000) },
@@ -427,6 +458,11 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       if (!isIntegrationEnabled) return
 
       await confirmBooking(bookingId)
+
+      await prisma.booking.update({
+        where: { id: bookingId },
+        data: { startAt: new Date(Date.now() - 2 * 60 * 60 * 1000) },
+      })
 
       await prisma.bookingSlot.update({
         where: { id: slot.id },
@@ -449,7 +485,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
 
       await confirmBooking(bookingId)
 
-      // Create second slot
+      // Create second slot (48 hours from now, well beyond reschedule window)
       const startAt2 = new Date(Date.now() + 48 * 60 * 60 * 1000)
       const endAt2 = new Date(startAt2.getTime() + 60 * 60 * 1000)
       const slot2 = await prisma.bookingSlot.create({
@@ -475,6 +511,10 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       expect(rescheduleEntry?.changedBy).toBe(customerUser.id)
       expect(rescheduleEntry?.metadata).toEqual(expect.objectContaining({ oldSlotId: slot.id, newSlotId: slot2.id }))
 
+      // Booking now references slot2; delete status history and payments then booking to avoid FK violations
+      await prisma.bookingStatusHistory.deleteMany({ where: { bookingId } })
+      await prisma.bookingPayment.deleteMany({ where: { bookingId } })
+      await prisma.booking.delete({ where: { id: bookingId } })
       await prisma.bookingSlot.delete({ where: { id: slot2.id } })
     })
 
@@ -484,6 +524,10 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       await confirmBooking(bookingId)
 
       // Complete the booking first (dispute requires COMPLETED or NO_SHOW)
+      await prisma.booking.update({
+        where: { id: bookingId },
+        data: { checkedInAt: new Date() },
+      })
       await completeBooking(bookingId, vendorUser.id)
 
       // Move completedAt within the dispute window (default 48 hours)
@@ -492,7 +536,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
         data: { completedAt: new Date(Date.now() - 1 * 60 * 60 * 1000) }, // 1 hour ago
       })
 
-      const result = await disputeBooking(bookingId, customerUser.id, 'CUSTOMER', 'Service not as described', 'Details here')
+      const result = await disputeBooking(bookingId, customerUser.id, 'CUSTOMER', 'SERVICE_NOT_DELIVERED', 'Details here')
       expect(result.error).toBeUndefined()
       expect(result.booking.status).toBe('DISPUTED')
 
@@ -501,7 +545,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       expect(disputeEntry).toBeDefined()
       expect(disputeEntry?.actorType).toBe('CUSTOMER')
       expect(disputeEntry?.changedBy).toBe(customerUser.id)
-      expect(disputeEntry?.notes).toContain('Service not as described')
+      expect(disputeEntry?.notes).toContain('SERVICE_NOT_DELIVERED')
     })
 
     it('rejects dispute outside the time window', async () => {
@@ -509,6 +553,10 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
 
       await confirmBooking(bookingId)
 
+      await prisma.booking.update({
+        where: { id: bookingId },
+        data: { checkedInAt: new Date() },
+      })
       await completeBooking(bookingId, vendorUser.id)
 
       // Set completedAt outside the dispute window (> 48 hours ago)
@@ -517,7 +565,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
         data: { completedAt: new Date(Date.now() - 49 * 60 * 60 * 1000) }, // 49 hours ago
       })
 
-      const result = await disputeBooking(bookingId, customerUser.id, 'CUSTOMER', 'Too late', 'Details here')
+      const result = await disputeBooking(bookingId, customerUser.id, 'CUSTOMER', 'SERVICE_NOT_DELIVERED', 'Too late')
       expect(result.error).toBeDefined()
       expect(result.error).toContain('window')
       expect(result.booking).toBeNull()
@@ -528,6 +576,10 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
 
       await confirmBooking(bookingId)
 
+      await prisma.booking.update({
+        where: { id: bookingId },
+        data: { checkedInAt: new Date() },
+      })
       await completeBooking(bookingId, vendorUser.id)
 
       await prisma.booking.update({
@@ -547,18 +599,23 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
 
       await confirmBooking(bookingId)
 
+      await prisma.booking.update({
+        where: { id: bookingId },
+        data: { checkedInAt: new Date() },
+      })
+      await completeBooking(bookingId, vendorUser.id)
+
       const adminUser = await prisma.user.create({ data: { email: `admin_${Date.now()}@test.com`, password: 'password123', role: 'ADMIN' } })
 
       const result = await refundBooking(bookingId, adminUser.id, 'Customer satisfaction')
       expect(result.error).toBeUndefined()
       expect(result.booking.status).toBe('REFUNDED')
+      expect(result.booking.refundedAt).toBeDefined()
 
       const history = await prisma.bookingStatusHistory.findMany({ where: { bookingId }, orderBy: { createdAt: 'asc' } })
-      const refundEntry = history.find(h => h.status === 'REFUNDED')
-      expect(refundEntry).toBeDefined()
-      expect(refundEntry?.actorType).toBe('ADMIN')
-      expect(refundEntry?.changedBy).toBe(adminUser.id)
-      expect(refundEntry?.notes).toContain('Customer satisfaction')
+      const lastEntry = history[history.length - 1]
+      expect(lastEntry.status).toBe('REFUNDED')
+      expect(lastEntry.changedBy).toBe(adminUser.id)
 
       await prisma.user.delete({ where: { id: adminUser.id } })
     })

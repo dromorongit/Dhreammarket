@@ -104,21 +104,23 @@ let completeBooking: typeof import('./bookings').completeBooking
 let markNoShow: typeof import('./bookings').markNoShow
 let initializePaystackPayment: MockedFunction<typeof import('@/lib/paystack').initializePaystackPayment>
 let refundBookingPayment: MockedFunction<typeof import('./payments').refundBookingPayment>
+let refundBooking: typeof import('./bookings').refundBooking
 
 beforeAll(async () => {
-  const bookingsMod = await import('./bookings')
-  createBooking = bookingsMod.createBooking
-  getBookingById = bookingsMod.getBookingById
-  getBookings = bookingsMod.getBookings
-  confirmBooking = bookingsMod.confirmBooking
+    const bookingsMod = await import('./bookings')
+    createBooking = bookingsMod.createBooking
+    getBookingById = bookingsMod.getBookingById
+    getBookings = bookingsMod.getBookings
+    confirmBooking = bookingsMod.confirmBooking
     cancelBooking = bookingsMod.cancelBooking
     completeBooking = bookingsMod.completeBooking
     markNoShow = bookingsMod.markNoShow
+    refundBooking = bookingsMod.refundBooking
     const paystackMod = await import('@/lib/paystack')
     initializePaystackPayment = vi.mocked(paystackMod.initializePaystackPayment)
     const paymentsMod = await import('./payments')
     refundBookingPayment = vi.mocked(paymentsMod.refundBookingPayment)
-})
+  })
 
 function resetMocks() {
   vi.clearAllMocks()
@@ -966,5 +968,106 @@ describe('markNoShow refunds, penalties and late arrival', () => {
     const result = await markNoShow('booking_1', 'other_vendor')
 
     expect(result.error).toBe('Forbidden')
+  })
+})
+
+describe('refundBooking', () => {
+  beforeEach(() => {
+    resetMocks()
+    mocks.bookingStatusHistoryCreate.mockResolvedValue({})
+    refundBookingPayment.mockResolvedValue({ success: true })
+  })
+
+  it('transitions to REFUNDED, stamps refundedAt, writes history, and releases no slot', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(mockBooking({ status: 'COMPLETED' }))
+    mocks.bookingUpdate.mockResolvedValue(mockBooking({ status: 'REFUNDED', refundedAt: new Date() }))
+
+    const result = await refundBooking('booking_1', 'admin_1', 'Customer satisfaction')
+
+    expect(result.error).toBeUndefined()
+    expect(result.booking.status).toBe('REFUNDED')
+    expect(refundBookingPayment).toHaveBeenCalledWith('payment_1', 5000, 'Customer satisfaction', undefined)
+    expect(mocks.bookingUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'booking_1' },
+        data: expect.objectContaining({ status: 'REFUNDED', refundedAt: expect.any(Date) }),
+      })
+    )
+    expect(mocks.bookingStatusHistoryCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'REFUNDED', changedBy: 'admin_1', actorType: 'ADMIN' }),
+      })
+    )
+    // No slot release for a refunded booking (past or otherwise).
+    expect(mocks.bookingSlotUpdate).not.toHaveBeenCalled()
+  })
+
+  it('rejects an already REFUNDED booking without calling refundBookingPayment again', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(mockBooking({ status: 'REFUNDED' }))
+
+    const result = await refundBooking('booking_1', 'admin_1', 'Customer satisfaction')
+
+    expect(result.error).toBeDefined()
+    expect(result.booking).toBeNull()
+    expect(refundBookingPayment).not.toHaveBeenCalled()
+    expect(mocks.bookingUpdate).not.toHaveBeenCalled()
+    expect(mocks.bookingStatusHistoryCreate).not.toHaveBeenCalled()
+  })
+
+  it('does not send a second Paystack refund when payment is still PAID but already refunded', async () => {
+    // Payment still shows PAID (awaiting the webhook) but its refundable amount
+    // is already reserved, so refundBookingPayment refuses the second refund.
+    refundBookingPayment.mockResolvedValue({
+      success: false,
+      error: 'Refund amount exceeds remaining refundable amount',
+    })
+    mocks.bookingFindUnique.mockResolvedValue(mockBooking({ status: 'COMPLETED' }))
+
+    const result = await refundBooking('booking_1', 'admin_1', 'Customer satisfaction')
+
+    expect(result.error).toBeDefined()
+    expect(result.error).toContain('Refund amount exceeds remaining refundable amount')
+    expect(result.booking).toBeNull()
+    expect(refundBookingPayment).toHaveBeenCalledTimes(1)
+    // Booking is left untransitioned; no history row written.
+    expect(mocks.bookingUpdate).not.toHaveBeenCalled()
+    expect(mocks.bookingStatusHistoryCreate).not.toHaveBeenCalled()
+  })
+
+  it('retries: skips fully-refunded payment, refunds remaining, completes REFUNDED with no duplicate Paystack refund', async () => {
+    const payment1 = { id: 'payment_1', amount: new Prisma.Decimal('50.00'), currency: 'GHS', status: 'PAID', reference: 'PAY-1', paystackRef: 'PS-1', refundedAmount: new Prisma.Decimal(0), paidAt: new Date() }
+    const payment2 = { id: 'payment_2', amount: new Prisma.Decimal('50.00'), currency: 'GHS', status: 'PAID', reference: 'PAY-2', paystackRef: 'PS-2', refundedAmount: new Prisma.Decimal(0), paidAt: new Date() }
+
+    refundBookingPayment
+      .mockResolvedValueOnce({ success: true })
+      .mockResolvedValueOnce({ success: false, error: 'Paystack refund failed' })
+    mocks.bookingFindUnique.mockResolvedValueOnce(mockBooking({ status: 'COMPLETED', payments: [payment1, payment2] }))
+
+    const first = await refundBooking('booking_1', 'admin_1', 'Customer satisfaction')
+
+    expect(first.error).toBeDefined()
+    expect(first.booking).toBeNull()
+    expect(refundBookingPayment).toHaveBeenCalledWith('payment_1', 5000, 'Customer satisfaction', undefined)
+    expect(refundBookingPayment).toHaveBeenCalledWith('payment_2', 5000, 'Customer satisfaction', undefined)
+    expect(mocks.bookingUpdate).not.toHaveBeenCalled()
+    expect(mocks.bookingStatusHistoryCreate).not.toHaveBeenCalled()
+
+    const payment1Refunded = { ...payment1, refundedAmount: new Prisma.Decimal('50.00') }
+    refundBookingPayment.mockResolvedValueOnce({ success: true })
+    mocks.bookingFindUnique.mockResolvedValueOnce(mockBooking({ status: 'COMPLETED', payments: [payment1Refunded, payment2] }))
+    mocks.bookingUpdate.mockResolvedValue(mockBooking({ status: 'REFUNDED', refundedAt: new Date() }))
+    mocks.bookingStatusHistoryCreate.mockResolvedValue({})
+
+    const retry = await refundBooking('booking_1', 'admin_1', 'Customer satisfaction')
+
+    expect(retry.error).toBeUndefined()
+    expect(retry.booking.status).toBe('REFUNDED')
+    // No duplicate refund for payment_1; only payment_2 is refunded once.
+    expect(refundBookingPayment).toHaveBeenCalledTimes(3)
+    expect(refundBookingPayment).toHaveBeenLastCalledWith('payment_2', 5000, 'Customer satisfaction', undefined)
+    expect(mocks.bookingUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'REFUNDED' }) })
+    )
+    expect(mocks.bookingStatusHistoryCreate).toHaveBeenCalled()
   })
 })
