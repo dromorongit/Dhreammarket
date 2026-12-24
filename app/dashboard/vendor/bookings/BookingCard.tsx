@@ -88,6 +88,7 @@ export function BookingCard({
   const [showCancelPreview, setShowCancelPreview] = useState(false)
   const [showRescheduleModal, setShowRescheduleModal] = useState(false)
   const [showDeclineModal, setShowDeclineModal] = useState(false)
+  const [showCompleteConfirm, setShowCompleteConfirm] = useState(false)
   const [refundPreview, setRefundPreview] = useState<{
     refundPct: number
     refundAmount: number
@@ -299,6 +300,8 @@ export function BookingCard({
                       setShowDeclineModal(true)
                     } else if (action === 'reschedule') {
                       setShowRescheduleModal(true)
+                    } else if (action === 'complete') {
+                      setShowCompleteConfirm(true)
                     } else {
                       handleAction(action)
                     }
@@ -388,6 +391,26 @@ export function BookingCard({
                 </Button>
                 <Button variant="primary" onClick={() => handleAction('reschedule')} loading={actionLoading === 'reschedule'} className="flex-1">
                   Reschedule
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+      {showCompleteConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" onClick={() => setShowCompleteConfirm(false)}>
+          <Card className="w-full max-w-md" onClick={(e) => e.stopPropagation()}>
+            <CardContent className="p-6 space-y-4">
+              <h3 className="text-lg font-semibold text-slate-900">Complete Booking</h3>
+              <p className="text-sm text-slate-600">
+                Mark this booking as completed? This finalizes the service and releases payment to the vendor.
+              </p>
+              <div className="flex gap-3 pt-2">
+                <Button variant="outline" onClick={() => setShowCompleteConfirm(false)} className="flex-1">
+                  Keep Open
+                </Button>
+                <Button variant="success" onClick={() => { setShowCompleteConfirm(false); handleAction('complete') }} loading={actionLoading === 'complete'} className="flex-1">
+                  Confirm Complete
                 </Button>
               </div>
             </CardContent>
