@@ -153,6 +153,9 @@ export default function VendorBookingDetailPage({ bookingId }: { bookingId: stri
     refundAmount: number
     reason: string
   } | null>(null)
+  const [showConfirm, setShowConfirm] = useState(false)
+  const [confirmAction, setConfirmAction] = useState<'check-in' | 'complete' | null>(null)
+  const [apiError, setApiError] = useState('')
   const { formatDate, formatTime, formatDateTime } = useTimezone()
 
   useEffect(() => {
@@ -194,14 +197,21 @@ export default function VendorBookingDetailPage({ bookingId }: { bookingId: stri
         fetchBooking()
       } else {
         const data = await res.json()
-        alert(data.error || `Failed to ${action}`)
+        setApiError(data.error || `Failed to ${action}`)
       }
     } catch (err) {
       console.error(`Error ${action}:`, err)
-      alert('An error occurred')
+      setApiError('An error occurred')
     } finally {
       setActionLoading(null)
     }
+  }
+
+  const handleConfirm = async () => {
+    const action = confirmAction
+    setShowConfirm(false)
+    setConfirmAction(null)
+    if (action) await handleAction(action)
   }
 
   const handleCancelPreview = async () => {
@@ -305,6 +315,12 @@ export default function VendorBookingDetailPage({ bookingId }: { bookingId: stri
   const isFuture = startAt > now
 
   const allowedActions = booking.allowedActions
+
+  const canCheckIn = allowedActions.includes('check-in')
+  const canComplete =
+    allowedActions.includes('complete') &&
+    !booking.completedAt &&
+    (booking.source !== 'ONLINE' || !!booking.checkedInAt)
 
   return (
     <main className="min-h-screen bg-slate-50 py-12">
@@ -448,35 +464,76 @@ export default function VendorBookingDetailPage({ bookingId }: { bookingId: stri
                 {allowedActions.length === 0 ? (
                   <p className="text-slate-500">No actions available for this booking status.</p>
                 ) : (
-                  <div className="flex flex-wrap gap-3">
-                    {allowedActions.map((action) => (
-                      <Button
-                        key={action}
-                        variant={
-                          action === 'cancel' || action === 'decline' || action === 'no-show'
-                            ? 'danger'
-                            : action === 'complete'
-                            ? 'success'
-                            : 'primary'
-                        }
-                        onClick={() => {
-                          if (action === 'cancel') {
-                            handleCancelPreview()
-                          } else if (action === 'decline') {
-                            setShowDeclineModal(true)
-                          } else if (action === 'reschedule') {
-                            setShowRescheduleModal(true)
-                          } else {
-                            handleAction(action)
-                          }
-                        }}
-                        loading={actionLoading === action}
-                        className="min-w-[120px]"
-                      >
-                        {action === 'check-in' ? 'Start Service' : action.charAt(0).toUpperCase() + action.slice(1)}
-                      </Button>
-                    ))}
-                  </div>
+                  <>
+                    {apiError && (
+                      <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-xl text-sm mb-3">
+                        {apiError}
+                      </div>
+                    )}
+                    <div className="flex flex-col sm:flex-row sm:flex-wrap gap-3">
+                      {canCheckIn && (
+                        <Button
+                          key="check-in"
+                          variant="primary"
+                          onClick={() => {
+                            setApiError('')
+                            setConfirmAction('check-in')
+                            setShowConfirm(true)
+                          }}
+                          loading={actionLoading === 'check-in'}
+                          disabled={actionLoading !== null && actionLoading !== 'check-in'}
+                          className="w-full sm:w-auto sm:min-w-[120px]"
+                        >
+                          Check in
+                        </Button>
+                      )}
+                      {canComplete && (
+                        <Button
+                          key="complete"
+                          variant="success"
+                          onClick={() => {
+                            setApiError('')
+                            setConfirmAction('complete')
+                            setShowConfirm(true)
+                          }}
+                          loading={actionLoading === 'complete'}
+                          disabled={actionLoading !== null && actionLoading !== 'complete'}
+                          className="w-full sm:w-auto sm:min-w-[120px]"
+                        >
+                          Complete
+                        </Button>
+                      )}
+                      {allowedActions.map((action) => {
+                        if (action === 'check-in' || action === 'complete') return null
+                        return (
+                          <Button
+                            key={action}
+                            variant={
+                              action === 'cancel' || action === 'decline' || action === 'no-show'
+                                ? 'danger'
+                                : 'primary'
+                            }
+                            onClick={() => {
+                              if (action === 'cancel') {
+                                handleCancelPreview()
+                              } else if (action === 'decline') {
+                                setShowDeclineModal(true)
+                              } else if (action === 'reschedule') {
+                                setShowRescheduleModal(true)
+                              } else {
+                                handleAction(action)
+                              }
+                            }}
+                            loading={actionLoading === action}
+                            disabled={actionLoading !== null && actionLoading !== action}
+                            className="w-full sm:w-auto sm:min-w-[120px]"
+                          >
+                            {action.charAt(0).toUpperCase() + action.slice(1)}
+                          </Button>
+                        )
+                      })}
+                    </div>
+                  </>
                 )}
               </CardContent>
             </Card>
@@ -739,6 +796,43 @@ export default function VendorBookingDetailPage({ bookingId }: { bookingId: stri
                   </Button>
                   <Button variant="primary" onClick={() => handleAction('reschedule')} loading={actionLoading === 'reschedule'} className="flex-1">
                     Reschedule
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+        )}
+
+        {showConfirm && confirmAction && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6" onClick={() => setShowConfirm(false)}>
+            <div className="absolute inset-0 bg-black/60" aria-hidden="true" />
+            <Card className="w-full max-w-md bg-white" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
+              <CardContent className="p-6 space-y-4">
+                <h2 className="text-lg font-semibold text-deep-navy">
+                  Confirm {confirmAction === 'check-in' ? 'Check in' : 'Complete'}
+                </h2>
+                <p className="text-slate-600">
+                  {confirmAction === 'check-in'
+                    ? 'Mark this booking as checked in so the service can begin.'
+                    : 'Mark this booking as completed. This cannot be undone.'}
+                </p>
+                {apiError && (
+                  <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-xl text-sm">
+                    {apiError}
+                  </div>
+                )}
+                <div className="flex gap-3 justify-end">
+                  <Button variant="outline" onClick={() => setShowConfirm(false)} disabled={actionLoading !== null}>
+                    Cancel
+                  </Button>
+                  <Button
+                    onClick={handleConfirm}
+                    loading={actionLoading === confirmAction}
+                    disabled={actionLoading !== null && actionLoading !== confirmAction}
+                  >
+                    {actionLoading === confirmAction
+                      ? 'Working...'
+                      : `Confirm ${confirmAction === 'check-in' ? 'Check in' : 'Complete'}`}
                   </Button>
                 </div>
               </CardContent>

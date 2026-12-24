@@ -129,6 +129,9 @@ export function BookingCard({
         if (isCurrent || isPast) {
           actions.push('check-in')
         }
+        if (!booking.completedAt && (booking.source !== 'ONLINE' || !!booking.checkedInAt)) {
+          actions.push('complete')
+        }
         if (!isPast) {
           actions.push('cancel', 'reschedule')
         }
