@@ -486,4 +486,130 @@ describe('refundBookingPayment', () => {
       'A refund of 50 GHS has been initiated for your booking. It will be completed once processed by the payment provider.'
     )
   })
+
+  it('rolls back the reservation only when Paystack definitely rejects the refund', async () => {
+    mocks.createPaystackRefund.mockResolvedValue({
+      success: false,
+      error: { code: 'API_ERROR', message: 'Refund declined', httpStatus: 422, messageSource: 'PAYSTACK' },
+    })
+    mocks.executeRaw.mockResolvedValue([{ id: 'payment_1' }])
+
+    const result = await refundBookingPayment('payment_1', 5000, 'Test')
+
+    expect(result.success).toBe(false)
+    expect(result.error).toBe('Refund declined')
+    expect(result.needsManualCheck).toBeUndefined()
+    expect(mocks.createPaystackRefund).toHaveBeenCalledTimes(1)
+    // Reservation rolled back: refundedAmount decremented by the refund amount.
+    const rollbackCall = mocks.executeRaw.mock.calls.find((c: any) => {
+      const sql = (c[0] as any)?.strings?.join('') ?? ''
+      return typeof sql === 'string' && sql.includes('GREATEST("refundedAmount" -')
+    })
+    expect(rollbackCall).toBeTruthy()
+    expect(mocks.bookingPaymentUpdate).not.toHaveBeenCalled()
+  })
+
+  it('keeps the reservation and marks manual check on Paystack timeout, never re-sends', async () => {
+    mocks.createPaystackRefund.mockResolvedValue({
+      success: false,
+      error: { code: 'TIMEOUT', message: 'Paystack refund request timed out' },
+    })
+
+    const result = await refundBookingPayment('payment_1', 5000, 'Test')
+
+    expect(result.success).toBe(false)
+    expect(result.needsManualCheck).toBe(true)
+    expect(mocks.createPaystackRefund).toHaveBeenCalledTimes(1)
+    // Reservation kept: only the initial reservation query ran, no rollback.
+    expect(mocks.executeRaw).toHaveBeenCalledTimes(1)
+    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'payment_1' }, data: { paystackRefundRef: 'paystack-refund-manual-check' } })
+    )
+  })
+
+  it('keeps the reservation and marks manual check on a network error, never re-sends', async () => {
+    mocks.createPaystackRefund.mockResolvedValue({
+      success: false,
+      error: { code: 'NETWORK_ERROR', message: 'connect ECONNREFUSED' },
+    })
+
+    const result = await refundBookingPayment('payment_1', 5000, 'Test')
+
+    expect(result.success).toBe(false)
+    expect(result.needsManualCheck).toBe(true)
+    expect(mocks.createPaystackRefund).toHaveBeenCalledTimes(1)
+    expect(mocks.executeRaw).toHaveBeenCalledTimes(1)
+    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { paystackRefundRef: 'paystack-refund-manual-check' } })
+    )
+  })
+
+  it('keeps the reservation and marks manual check on an unclear/generic Paystack response', async () => {
+    mocks.createPaystackRefund.mockResolvedValue({
+      success: false,
+      error: { code: 'API_ERROR', message: 'Refund failed', httpStatus: 500, messageSource: 'GENERIC' },
+    })
+
+    const result = await refundBookingPayment('payment_1', 5000, 'Test')
+
+    expect(result.success).toBe(false)
+    expect(result.needsManualCheck).toBe(true)
+    expect(mocks.createPaystackRefund).toHaveBeenCalledTimes(1)
+    expect(mocks.executeRaw).toHaveBeenCalledTimes(1)
+    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { paystackRefundRef: 'paystack-refund-manual-check' } })
+    )
+  })
+
+  it('keeps the reservation and marks manual check on a Paystack 5xx rejection, never re-sends', async () => {
+    mocks.createPaystackRefund.mockResolvedValue({
+      success: false,
+      error: { code: 'API_ERROR', message: 'Refund failed', httpStatus: 500, messageSource: 'PAYSTACK' },
+    })
+
+    const result = await refundBookingPayment('payment_1', 5000, 'Test')
+
+    expect(result.success).toBe(false)
+    expect(result.needsManualCheck).toBe(true)
+    expect(mocks.createPaystackRefund).toHaveBeenCalledTimes(1)
+    expect(mocks.executeRaw).toHaveBeenCalledTimes(1)
+    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { paystackRefundRef: 'paystack-refund-manual-check' } })
+    )
+  })
+
+  it('keeps the reservation and marks manual check on Paystack 429 and 408, never re-sends', async () => {
+    for (const httpStatus of [429, 408]) {
+      vi.clearAllMocks()
+      mocks.bookingPaymentFindUnique.mockResolvedValue(mockPayment({ status: 'PAID', paystackRef: 'PS-abc123' }))
+      mocks.executeRaw.mockResolvedValue([{ id: 'payment_1' }])
+      mocks.createPaystackRefund.mockResolvedValue({
+        success: false,
+        error: { code: 'API_ERROR', message: 'Refund failed', httpStatus, messageSource: 'PAYSTACK' },
+      })
+
+      const result = await refundBookingPayment('payment_1', 5000, 'Test')
+
+      expect(result.success).toBe(false)
+      expect(result.needsManualCheck).toBe(true)
+      expect(mocks.createPaystackRefund).toHaveBeenCalledTimes(1)
+      expect(mocks.executeRaw).toHaveBeenCalledTimes(1)
+      expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { paystackRefundRef: 'paystack-refund-manual-check' } })
+      )
+    }
+  })
+
+  it('never re-sends to Paystack when a refund is already pending manual check', async () => {
+    mocks.bookingPaymentFindUnique.mockResolvedValue(
+      mockPayment({ status: 'PAID', paystackRef: 'PS-abc123', paystackRefundRef: 'paystack-refund-manual-check' })
+    )
+
+    const result = await refundBookingPayment('payment_1', 5000, 'Test')
+
+    expect(result.success).toBe(false)
+    expect(result.needsManualCheck).toBe(true)
+    expect(mocks.createPaystackRefund).not.toHaveBeenCalled()
+    expect(mocks.executeRaw).not.toHaveBeenCalled()
+  })
 })

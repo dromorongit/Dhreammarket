@@ -1223,7 +1223,6 @@ export async function disputeBooking(
         data: {
           bookingId,
           reason,
-          description,
           status: 'OPEN',
           customerClaim: description ?? null,
           vendorResponse: null,

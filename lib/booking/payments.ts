@@ -7,6 +7,11 @@ import { createNotification } from '@/lib/notifications'
 import { NotificationType } from '@prisma/client'
 import { BOOKING_STATUSES, type BookingPaymentInput, ghsToPesewas, pesewasToGhs, decimalToNumber } from './types'
 
+// Stored in paystackRefundRef when a refund could not be confirmed as accepted or
+// definitely rejected by Paystack. The reservation is kept (never rolled back) and
+// createPaystackRefund is never re-sent for such a payment - an admin must resolve it manually.
+const PAYSTACK_REFUND_MANUAL_CHECK = 'paystack-refund-manual-check'
+
 export async function createBookingPayment(
   input: BookingPaymentInput,
   perf?: PerformanceLogger
@@ -280,7 +285,7 @@ export async function refundBookingPayment(
   reason: string,
   perf?: PerformanceLogger,
   offline = false
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; error?: string; needsManualCheck?: boolean }> {
   const prismaPerfStart = perf ? perf.markPrismaStart() : 0
 
   try {
@@ -307,6 +312,15 @@ export async function refundBookingPayment(
     const remaining = paymentAmountDecimal.sub(refundedAmountDecimal)
     if (refundAmountDecimal.gt(remaining)) {
       return { success: false, error: 'Refund amount exceeds remaining refundable amount' }
+    }
+
+    // Never re-send a refund already marked for a manual check.
+    if (payment.paystackRefundRef === PAYSTACK_REFUND_MANUAL_CHECK) {
+      return {
+        success: false,
+        error: 'Refund already pending manual check; do not retry',
+        needsManualCheck: true,
+      }
     }
 
     // Offline payments (cash, walk-in, WhatsApp) are recorded without calling Paystack.
@@ -366,8 +380,46 @@ export async function refundBookingPayment(
 
     const refundResult = await createPaystackRefund(payment.paystackRef || payment.reference, amount)
 
-    if (!refundResult.success) {
-      // Roll back reservation so the amount can be retried.
+    if (refundResult.success) {
+      // Paystack accepted the refund. Keep the reservation; the refund.processed webhook
+      // finalizes it. Record the Paystack refund reference.
+      await getPrisma().bookingPayment.update({
+        where: { id: paymentId },
+        data: {
+          paystackRefundRef: refundResult.refund?.reference ?? null,
+        },
+      })
+
+      if (payment.booking.customerId) {
+        await createNotification(
+          payment.booking.customerId,
+          NotificationType.BOOKING_CANCELLED,
+          'Refund Initiated',
+          `A refund of ${decimalToNumber(refundAmountDecimal)} ${payment.currency} has been initiated for your booking. It will be completed once processed by the payment provider.`
+        )
+      }
+
+      perf?.markPrismaEnd(prismaPerfStart)
+      logInfo('Booking refund initiated', { paymentId, amount, reason, paystackRefundRef: refundResult.refund?.reference })
+      return { success: true }
+    }
+
+    const error = refundResult.error
+    // Roll back the reservation only when Paystack definitely rejected the refund
+    // (a parsed Paystack error message, i.e. messageSource === 'PAYSTACK', on a 4xx
+    // status that is not a transient client error). 5xx, 408 and 429 are not definite:
+    // keep the reservation, mark for manual check, and never re-send to Paystack.
+    const httpStatus = error?.httpStatus
+    const definitelyRejected =
+      error?.code === 'API_ERROR' &&
+      error?.messageSource === 'PAYSTACK' &&
+      typeof httpStatus === 'number' &&
+      httpStatus >= 400 &&
+      httpStatus < 500 &&
+      httpStatus !== 408 &&
+      httpStatus !== 429
+
+    if (definitelyRejected) {
       await getPrisma().$transaction(async (tx) => {
         await tx.$executeRaw(Prisma.sql`
           UPDATE "booking_payments"
@@ -376,29 +428,39 @@ export async function refundBookingPayment(
           WHERE "id" = ${paymentId}
         `)
       })
-      return { success: false, error: refundResult.error?.message || 'Refund failed' }
+      perf?.markPrismaEnd(prismaPerfStart)
+      logInfo('Booking refund rejected by Paystack, reservation rolled back', {
+        paymentId,
+        amount,
+        reason,
+        code: error.code,
+        message: error.message,
+        httpStatus: error.httpStatus,
+      })
+      return { success: false, error: error.message || 'Refund rejected by payment provider' }
     }
 
-    // Keep payment PAID (refund pending) until refund.processed webhook confirms.
+    // Timeout, network error, or unclear response: keep the reservation, mark for
+    // manual check, never re-send to Paystack.
     await getPrisma().bookingPayment.update({
       where: { id: paymentId },
-      data: {
-        paystackRefundRef: refundResult.refund?.reference ?? null,
-      },
+      data: { paystackRefundRef: PAYSTACK_REFUND_MANUAL_CHECK },
     })
 
-    if (payment.booking.customerId) {
-      await createNotification(
-        payment.booking.customerId,
-        NotificationType.BOOKING_CANCELLED,
-        'Refund Initiated',
-        `A refund of ${decimalToNumber(refundAmountDecimal)} ${payment.currency} has been initiated for your booking. It will be completed once processed by the payment provider.`
-      )
-    }
-
     perf?.markPrismaEnd(prismaPerfStart)
-    logInfo('Booking refund initiated', { paymentId, amount, reason, paystackRefundRef: refundResult.refund?.reference })
-    return { success: true }
+    logInfo('Booking refund kept for manual check; not re-sent to Paystack', {
+      paymentId,
+      amount,
+      reason,
+      code: error?.code,
+      message: error?.message,
+      httpStatus: error?.httpStatus,
+    })
+    return {
+      success: false,
+      error: error?.message || 'Refund could not be confirmed; pending manual check',
+      needsManualCheck: true,
+    }
   } catch (error) {
     perf?.markPrismaEnd(prismaPerfStart)
     logError('Error initiating booking refund', error)

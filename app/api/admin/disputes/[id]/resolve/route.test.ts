@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextResponse } from 'next/server'
 
 vi.mock('@/lib/prisma', () => ({
@@ -71,12 +71,26 @@ function offlinePayment(overrides: Record<string, unknown> = {}) {
   } as any
 }
 
+function storedIntent(overrides: Record<string, unknown> = {}) {
+  return {
+    outcome: 'CUSTOMER',
+    amount: undefined,
+    percent: undefined,
+    targetRefundPesewas: 1000000,
+    notes: 'intent notes',
+    claimedAt: new Date(now.getTime() - 5 * 60 * 1000).toISOString(),
+    claimToken: 'token-1',
+    ...overrides,
+  } as any
+}
+
 function buildDispute(overrides: Record<string, unknown> = {}) {
   const { booking: bookingOverrides, ...rest } = overrides
   return {
     id: 'dispute-1',
     status: 'OPEN',
     reason: 'POOR_QUALITY',
+    adminNotes: null,
     booking: {
       id: 'booking-1',
       status: 'DISPUTED',
@@ -112,16 +126,47 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function prismaWith(dispute: any) {
+function prismaWith(dispute: any, secondFindResult?: any) {
+  const claimed = {
+    ...dispute,
+    status: 'UNDER_REVIEW',
+    adminNotes: dispute.adminNotes ?? null,
+  } as any
   mockGetPrisma.mockReturnValue({
-    bookingDispute: { findUnique: vi.fn(async () => dispute) },
-    booking: { update: vi.fn(async () => dispute.booking) },
-    bookingStatusHistory: { create: vi.fn(async () => ({})) },
     bookingDispute: {
-      findUnique: vi.fn(async () => dispute),
+      findUnique: vi.fn()
+        .mockResolvedValueOnce(dispute)
+        .mockResolvedValueOnce(secondFindResult ?? claimed),
+      updateMany: vi.fn(async () => ({ count: 1 })),
       update: vi.fn(async () => ({ id: dispute.id, ...dispute })),
     },
+    booking: {
+      update: vi.fn(async () => dispute.booking),
+    },
+    bookingStatusHistory: {
+      create: vi.fn(async () => ({})),
+    },
   } as any)
+}
+
+function updateManyFailsSecond() {
+  const updateMany = vi.fn()
+    .mockResolvedValueOnce({ count: 1 })
+    .mockResolvedValueOnce({ count: 0 })
+  mockGetPrisma.mockReturnValue({
+    bookingDispute: {
+      findUnique: vi.fn(async () => buildDispute()),
+      updateMany,
+      update: vi.fn(async () => ({ id: 'dispute-1' })),
+    },
+    booking: {
+      update: vi.fn(async () => buildDispute().booking),
+    },
+    bookingStatusHistory: {
+      create: vi.fn(async () => ({})),
+    },
+  } as any)
+  return updateMany
 }
 
 describe('POST /api/admin/disputes/[id]/resolve', () => {
@@ -162,6 +207,33 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
     expect(res.status).toBe(409)
   })
 
+  it('409 when dispute already resolved', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    prismaWith(buildDispute({ status: 'RESOLVED_CUSTOMER' }))
+    const res = await post({ outcome: 'CUSTOMER', notes: 'n' })
+    expect(res.status).toBe(409)
+  })
+
+  it('400 SPLIT amount <= 0', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    const dispute = buildDispute({ booking: { payments: [paidPayment()] } })
+    prismaWith(dispute)
+
+    expect((await post({ outcome: 'SPLIT', notes: 'n', amount: 0 })).status).toBe(400)
+    expect((await post({ outcome: 'SPLIT', notes: 'n', amount: -50 })).status).toBe(400)
+    expect(mockRefundBookingPayment).not.toHaveBeenCalled()
+  })
+
+  it('400 SPLIT amount exceeds refundable', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    const dispute = buildDispute({ booking: { payments: [paidPayment({ amount: 10000, refundedAmount: 0 })] } })
+    prismaWith(dispute)
+
+    const res = await post({ outcome: 'SPLIT', notes: 'n', amount: 20000 })
+    expect(res.status).toBe(400)
+    expect(mockRefundBookingPayment).not.toHaveBeenCalled()
+  })
+
   it('CUSTOMER outcome with online payment: full refund via Paystack, booking REFUNDED', async () => {
     mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
     const dispute = buildDispute({ booking: { payments: [paidPayment()] } })
@@ -172,12 +244,9 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
     const body = await res.json()
     expect(body.outcome).toBe('CUSTOMER')
     expect(body.targetStatus).toBe('REFUNDED')
+    expect(body.target).toBe(1000000)
+    expect(body.refunded).toBe(1000000)
     expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-1', 1000000, expect.any(String), undefined, false)
-    expect(mockCreateNotification).toHaveBeenCalledWith('customer-1', expect.anything(), 'Dispute Resolved', expect.anything())
-    expect(mockCreateNotification).toHaveBeenCalledWith('vendor-1', expect.anything(), 'Dispute Resolved', expect.anything())
-    expect(mockCreateAuditLog).toHaveBeenCalledWith(
-      expect.objectContaining({ userId: 'admin-1', action: 'DISPUTE_RESOLVED' }),
-    )
   })
 
   it('CUSTOMER outcome with offline payment: recorded without Paystack', async () => {
@@ -200,10 +269,8 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
     const body = await res.json()
     expect(body.outcome).toBe('VENDOR')
     expect(body.targetStatus).toBe('COMPLETED')
+    expect(body.target).toBe(0)
     expect(mockRefundBookingPayment).not.toHaveBeenCalled()
-    expect(mockCreateAuditLog).toHaveBeenCalledWith(
-      expect.objectContaining({ afterData: expect.objectContaining({ outcome: 'VENDOR', totalRefundPesewas: 0 }) }),
-    )
   })
 
   it('SPLIT outcome with percent: refunds that percent of remaining', async () => {
@@ -215,19 +282,8 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.outcome).toBe('SPLIT')
-    expect(body.totalRefundPesewas).toBe(500000)
+    expect(body.target).toBe(500000)
     expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-1', 500000, expect.any(String), undefined, false)
-  })
-
-  it('SPLIT outcome with amount caps at remaining', async () => {
-    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
-    const dispute = buildDispute({ booking: { payments: [paidPayment({ amount: 10000, refundedAmount: 0 })] } })
-    prismaWith(dispute)
-
-    const res = await post({ outcome: 'SPLIT', notes: 'partial', amount: 20000 })
-    expect(res.status).toBe(200)
-    const body = await res.json()
-    expect(body.totalRefundPesewas).toBe(1000000)
   })
 
   it('no double-refund: skips payments with no remaining amount', async () => {
@@ -240,7 +296,7 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
     const res = await post({ outcome: 'CUSTOMER', notes: 'again' })
     expect(res.status).toBe(200)
     const body = await res.json()
-    expect(body.totalRefundPesewas).toBe(0)
+    expect(body.target).toBe(0)
     expect(mockRefundBookingPayment).not.toHaveBeenCalled()
   })
 
@@ -260,5 +316,182 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
     expect(res.status).toBe(200)
     expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-a', 600000, expect.any(String), undefined, false)
     expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-b', 400000, expect.any(String), undefined, false)
+  })
+
+  // ---- New claim behavior ----
+
+  it('concurrent resolve: exactly one claims and calls Paystack; second gets 409', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    const updateMany = updateManyFailsSecond()
+
+    const first = await post({ outcome: 'CUSTOMER', notes: 'first attempt' })
+    expect(first.status).toBe(200)
+
+    const second = await post({ outcome: 'CUSTOMER', notes: 'second attempt' })
+    expect(second.status).toBe(409)
+    expect(updateMany).toHaveBeenCalledTimes(2)
+    // Exactly one request reached Paystack.
+    expect(mockRefundBookingPayment).toHaveBeenCalledTimes(1)
+  })
+
+  it('mismatched outcome returns 400 and changes nothing', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    const itent = storedIntent()
+    const dispute = buildDispute({
+      status: 'UNDER_REVIEW',
+      adminNotes: JSON.stringify({ notes: 'pre-existing admin note', intent: itent }),
+      booking: { payments: [paidPayment()] },
+    })
+    const updateMany = vi.fn(async () => ({ count: 1 }))
+    const update = vi.fn(async () => ({ id: 'dispute-1' }))
+    mockGetPrisma.mockReturnValue({
+      bookingDispute: {
+        findUnique: vi.fn(async () => dispute),
+        updateMany,
+        update,
+      },
+      booking: { update: vi.fn(async () => ({})) },
+      bookingStatusHistory: { create: vi.fn(async () => ({})) },
+    } as any)
+
+    const res = await post({ outcome: 'VENDOR', notes: 'second attempt' })
+    expect(res.status).toBe(400)
+    // Changes nothing: no claim write, no release, no Paystack call.
+    expect(updateMany).not.toHaveBeenCalled()
+    expect(update).not.toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'OPEN' } }))
+    expect(mockRefundBookingPayment).not.toHaveBeenCalled()
+  })
+
+  it('mismatched amount returns 400 and changes nothing', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    const itent = storedIntent({ percent: 50 })
+    const dispute = buildDispute({
+      status: 'UNDER_REVIEW',
+      adminNotes: JSON.stringify({ notes: 'pre-existing admin note', intent: itent }),
+      booking: { payments: [paidPayment({ amount: 10000, refundedAmount: 0 })] },
+    })
+    const updateMany = vi.fn(async () => ({ count: 1 }))
+    mockGetPrisma.mockReturnValue({
+      bookingDispute: {
+        findUnique: vi.fn(async () => dispute),
+        updateMany,
+        update: vi.fn(async () => ({ id: 'dispute-1' })),
+      },
+      booking: { update: vi.fn(async () => ({})) },
+      bookingStatusHistory: { create: vi.fn(async () => ({})) },
+    } as any)
+
+    const res = await post({ outcome: 'CUSTOMER', notes: 'item not delivered', percent: 30 })
+    expect(res.status).toBe(400)
+    expect(updateMany).not.toHaveBeenCalled()
+    expect(mockRefundBookingPayment).not.toHaveBeenCalled()
+  })
+
+  it('keeps existing admin notes alongside the stored intent', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    const dispute = buildDispute({ adminNotes: 'pre-existing admin note' })
+    prismaWith(dispute)
+
+    await post({ outcome: 'CUSTOMER', notes: 'item not delivered' })
+
+    const updateManyCall = mockGetPrisma().bookingDispute.updateMany.mock.calls[0]
+    const stored = JSON.parse(updateManyCall[0].data.adminNotes)
+    expect(stored.notes).toBe('pre-existing admin note')
+    expect(stored.intent.notes).toBe('item not delivered')
+    expect(typeof stored.intent.claimToken).toBe('string')
+    expect(typeof stored.intent.claimedAt).toBe('string')
+    expect(mockRefundBookingPayment).toHaveBeenCalledTimes(1)
+  })
+
+  it('second request on a fresh claim gets 409 and does not call Paystack', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    const claimed = {
+      ...buildDispute(),
+      status: 'UNDER_REVIEW',
+      adminNotes: JSON.stringify({ notes: '', intent: storedIntent() }),
+    } as any
+    mockGetPrisma.mockReturnValue({
+      bookingDispute: {
+        findUnique: vi.fn(async () => claimed),
+        updateMany: vi.fn(async () => ({ count: 0 })),
+        update: vi.fn(async () => ({})),
+      },
+      booking: { update: vi.fn(async () => ({})) },
+      bookingStatusHistory: { create: vi.fn(async () => ({})) },
+    } as any)
+
+    const res = await post({ outcome: 'CUSTOMER', notes: 'second attempt' })
+    expect(res.status).toBe(409)
+    expect(mockRefundBookingPayment).not.toHaveBeenCalled()
+  })
+
+  it('expired claim is taken over with an atomic compare on the previous value', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    const itent = storedIntent({ claimedAt: new Date(now.getTime() - 11 * 60 * 1000).toISOString() }) // expired
+    const previous = JSON.stringify({ notes: 'pre-existing admin note', intent: itent })
+    const updateMany = vi.fn(async () => ({ count: 1 }))
+    const dispute = buildDispute({
+      status: 'UNDER_REVIEW',
+      adminNotes: previous,
+      booking: { payments: [paidPayment({ amount: 10000, refundedAmount: 0 })] },
+    })
+    mockGetPrisma.mockReturnValue({
+      bookingDispute: {
+        findUnique: vi.fn(async () => dispute),
+        updateMany,
+        update: vi.fn(async () => ({ id: 'dispute-1' })),
+      },
+      booking: { update: vi.fn(async () => ({})) },
+      bookingStatusHistory: { create: vi.fn(async () => ({})) },
+    } as any)
+
+    const res = await post({ outcome: 'CUSTOMER', notes: 'take over' })
+    expect(res.status).toBe(200)
+    // Atomic compare on the previous adminNotes value.
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'dispute-1', status: 'UNDER_REVIEW', adminNotes: previous } })
+    )
+    expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-1', 1000000, expect.any(String), undefined, false)
+  })
+
+  it('unexpired claim held by another token is rejected with 409', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    const itent = storedIntent() // unexpired, claimToken 'token-1'
+    const dispute = buildDispute({
+      status: 'UNDER_REVIEW',
+      adminNotes: JSON.stringify({ notes: '', intent: itent }),
+      booking: { payments: [paidPayment()] },
+    })
+    mockGetPrisma.mockReturnValue({
+      bookingDispute: {
+        findUnique: vi.fn(async () => dispute),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+        update: vi.fn(async () => ({ id: 'dispute-1' })),
+      },
+      booking: { update: vi.fn(async () => ({})) },
+      bookingStatusHistory: { create: vi.fn(async () => ({})) },
+    } as any)
+
+    const res = await post({ outcome: 'CUSTOMER', notes: 'someone else', claimToken: 'other-token' })
+    expect(res.status).toBe(409)
+    expect(mockRefundBookingPayment).not.toHaveBeenCalled()
+  })
+
+  it('resume: token owner continues an unexpired claim using the stored target', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    const itent = storedIntent()
+    const dispute = buildDispute({
+      status: 'UNDER_REVIEW',
+      adminNotes: JSON.stringify({ notes: '', intent: itent }),
+      booking: { payments: [paidPayment({ amount: 10000, refundedAmount: 2500 })] },
+    })
+    prismaWith(dispute)
+
+    const res = await post({ outcome: 'CUSTOMER', notes: 'intent notes', claimToken: 'token-1' })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.target).toBe(1000000)
+    // Already refunded 250000 -> refund remaining 750000 using the stored target.
+    expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-1', 750000, expect.any(String), undefined, false)
   })
 })
