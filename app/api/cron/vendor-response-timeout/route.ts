@@ -3,7 +3,12 @@ import crypto from 'crypto'
 import { getPrisma } from '@/lib/prisma'
 import { createNotification } from '@/lib/notifications'
 import { NotificationType } from '@prisma/client'
+import { randomUUID } from 'crypto'
 import { getVendorResponseHours } from '@/lib/feature-flags'
+import {
+  claimRefundBooking,
+  releaseRefundClaim,
+} from '@/lib/booking/refund-guard'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -82,6 +87,17 @@ export async function POST(request: NextRequest) {
         continue
       }
 
+      const refundClaim = await claimRefundBooking(booking.id, {
+        outcome: 'VENDOR_TIMEOUT',
+        reason: `Vendor did not respond within ${vendorResponseHours} hours`,
+        claimToken: `refund-${booking.id}-${randomUUID()}`,
+        claimedAt: new Date().toISOString(),
+      })
+      if (!refundClaim.claimed) {
+        skipped.push(booking.id)
+        continue
+      }
+
       await getPrisma().bookingSlot.update({
         where: { id: booking.slotId },
         data: {
@@ -90,6 +106,7 @@ export async function POST(request: NextRequest) {
         },
       })
 
+      let allRefunded = true
       for (const payment of booking.payments) {
         if (payment.paystackRef) {
           const refundResult = await autoRefundBookingPayment(payment.id, payment.paystackRef, payment.amount)
@@ -107,12 +124,14 @@ export async function POST(request: NextRequest) {
               where: { id: payment.id },
               data: { status: 'FAILED' },
             })
+            allRefunded = false
           }
         } else {
           await getPrisma().bookingPayment.update({
             where: { id: payment.id },
             data: { status: 'FAILED' },
           })
+          allRefunded = false
         }
       }
 
@@ -120,6 +139,12 @@ export async function POST(request: NextRequest) {
         where: { id: booking.id },
         data: { status: 'REFUNDED', refundedAt: new Date() },
       })
+
+      if (allRefunded) {
+        // keep the claim row as an audit record of money sent
+      } else {
+        await releaseRefundClaim(booking.id)
+      }
 
       if (booking.customerId) {
         await createNotification(

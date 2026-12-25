@@ -82,7 +82,7 @@ describe('refundBookingPayment concurrency/guards', () => {
   it('rolls back reserved amount when Paystack fails', async () => {
     mocks.txQueryRaw.mockResolvedValue([{ id: 'pay_1' }])
     mocks.txExecuteRaw.mockResolvedValue(1)
-    mocks.createPaystackRefund.mockResolvedValue({ success: false, error: { message: 'gateway down' } })
+    mocks.createPaystackRefund.mockResolvedValue({ success: false, error: { code: 'API_ERROR', messageSource: 'PAYSTACK', message: 'gateway down', httpStatus: 400 } })
 
     const res = await refundBookingPayment('pay_1', 10000, 'test')
 

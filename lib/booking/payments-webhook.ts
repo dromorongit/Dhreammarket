@@ -6,6 +6,10 @@ import { createNotification } from '@/lib/notifications'
 import { NotificationType } from '@prisma/client'
 import { logInfo, logError } from '@/lib/logger'
 import { getVendorResponseHours } from '@/lib/feature-flags'
+import {
+  claimRefundBooking,
+  releaseRefundClaim,
+} from '@/lib/booking/refund-guard'
 
 const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY
 
@@ -172,6 +176,16 @@ async function autoRefundDeposit(paymentId: string, bookingId: string, reason: s
     return { success: false, error: 'No paystackRef' }
   }
 
+  const claim = await claimRefundBooking(bookingId, {
+    outcome: 'WEBHOOK_REFUND',
+    reason,
+    claimToken: `refund-${paymentId}-${crypto.randomUUID()}`,
+    claimedAt: new Date().toISOString(),
+  })
+  if (!claim.claimed) {
+    return { success: false, error: 'Refund already being processed' }
+  }
+
   const { createPaystackRefund } = await import('@/lib/paystack')
   const refundResult = await createPaystackRefund(payment.paystackRef, Math.round(Number(payment.amount) * 100))
 
@@ -187,6 +201,7 @@ async function autoRefundDeposit(paymentId: string, bookingId: string, reason: s
     return { success: true }
   } else {
     logError('[Auto Refund] Failed to create refund', new Error(refundResult.error?.message ?? 'unknown'), { paymentId })
+    await releaseRefundClaim(bookingId)
     return { success: false, error: refundResult.error?.message }
   }
 }

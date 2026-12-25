@@ -4,6 +4,17 @@ import { requireAdmin } from '@/lib/adminAuth'
 import { rateLimit } from '@/lib/rate-limit'
 import { findTransitionRule, getActorFromRole } from '@/lib/booking/state-machine'
 import { refundBookingPayment } from '@/lib/booking/payments'
+import {
+  claimRefundBooking,
+  updateRefundClaimProgress,
+  releaseRefundClaim,
+  clearRefundClaim,
+  emptyProgress,
+  getRefundClaim,
+  refundMoneySent,
+  refundIntentChanged,
+  type RefundClaimProgress,
+} from '@/lib/booking/refund-guard'
 import { createNotification } from '@/lib/notifications'
 import { NotificationType } from '@prisma/client'
 import { createAuditLog } from '@/lib/audit-log'
@@ -19,10 +30,21 @@ function toPesewas(amount: number): number {
   return Math.round(amount * 100)
 }
 
+function paymentRemaining(amount: unknown, refundedAmount: unknown): number {
+  return toPesewas(Number(amount)) - toPesewas(Number(refundedAmount ?? 0))
+}
+
 export async function POST(request: NextRequest, { params }: RouteParams) {
   const rateLimitCheck = rateLimit('admin-orders')(request)
   if (rateLimitCheck.success !== true) {
     return rateLimitCheck.response
+  }
+
+  let id: string
+  try {
+    ;({ id } = await params)
+  } catch {
+    return NextResponse.json({ error: 'Invalid booking id' }, { status: 400 })
   }
 
   try {
@@ -31,7 +53,6 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return admin
     }
 
-    const { id } = await params
     let body: Record<string, unknown>
     try {
       body = await request.json()
@@ -45,6 +66,18 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     if (!reason) {
       return NextResponse.json({ error: 'Reason is required' }, { status: 400 })
+    }
+    if (amount !== undefined && amount <= 0) {
+      return NextResponse.json({ error: 'amount must be greater than 0' }, { status: 400 })
+    }
+
+    const claimToken = `refund-${id}-${Date.now()}`
+    const intent = {
+      outcome: 'REFUND',
+      amount,
+      reason,
+      claimToken,
+      claimedAt: new Date().toISOString(),
     }
 
     const booking = await getPrisma().booking.findUnique({
@@ -70,6 +103,32 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Booking not found' }, { status: 404 })
     }
 
+    // A claim row that already holds an intent and has sent money cannot be
+    // re-opened with a different amount - lock or not.
+    const existingClaim = await getRefundClaim(id)
+    if (
+      existingClaim &&
+      existingClaim.intent !== null &&
+      refundMoneySent(existingClaim.progress) &&
+      refundIntentChanged(existingClaim.intent, { outcome: 'REFUND', amount })
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            'This refund already has a different amount and money was sent; it cannot be changed',
+        },
+        { status: 400 },
+      )
+    }
+
+    const claim = await claimRefundBooking(id, intent)
+    if (!claim.claimed) {
+      return NextResponse.json(
+        { error: 'Refund is already being processed for this booking' },
+        { status: 409 },
+      )
+    }
+
     const actorType = getActorFromRole(admin.role)
 
     const targetPayments = paymentId
@@ -77,61 +136,125 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       : booking.payments.filter((p) => p.status === 'PAID')
 
     if (targetPayments.length === 0) {
-      return NextResponse.json({ error: 'No payable payments found for this booking' }, { status: 409 })
+      await releaseRefundClaim(id)
+      return NextResponse.json(
+        { error: 'No payable payments found for this booking' },
+        { status: 409 },
+      )
     }
 
-    const refundResults: { paymentId: string; amountPesewas: number; online: boolean; success: boolean; error?: string }[] = []
+    let totalRemaining = 0
+    for (const payment of targetPayments) {
+      totalRemaining += paymentRemaining(payment.amount, payment.refundedAmount)
+    }
+
+    if (amount !== undefined && toPesewas(amount) > totalRemaining) {
+      await releaseRefundClaim(id)
+      return NextResponse.json(
+        { error: 'amount exceeds refundable amount' },
+        { status: 400 },
+      )
+    }
+
+    const progress: RefundClaimProgress = emptyProgress(
+      amount === undefined ? totalRemaining : toPesewas(amount),
+    )
+
+    if (claim.existingProgress) {
+      progress.refunds = claim.existingProgress.refunds
+      progress.refundLeft = claim.existingProgress.refundLeft
+      progress.complete = claim.existingProgress.complete
+    }
+
+    let amountLeft = claim.existingProgress ? claim.existingProgress.refundLeft : (amount === undefined ? totalRemaining : toPesewas(amount))
 
     for (const payment of targetPayments) {
-      const paidPesewas = Math.round(Number(payment.amount) * 100)
-      const alreadyRefundedPesewas = Math.round(Number(payment.refundedAmount ?? 0) * 100)
-      const remainingPesewas = paidPesewas - alreadyRefundedPesewas
-      if (remainingPesewas <= 0) continue
+      if (amountLeft <= 0) break
+      const remaining = paymentRemaining(payment.amount, payment.refundedAmount)
+      if (remaining <= 0) continue
 
-      const amountPesewas = amount === undefined ? remainingPesewas : Math.min(toPesewas(amount), remainingPesewas)
-      if (amountPesewas <= 0) continue
-
+      const amountPesewas = Math.min(amountLeft, remaining)
       const online = !!payment.paystackRef
       const result = await refundBookingPayment(
         payment.id,
         amountPesewas,
         `Admin manual refund: ${reason}`,
         undefined,
-        !online
+        !online,
       )
 
-      refundResults.push({ paymentId: payment.id, amountPesewas, online, success: result.success, error: result.error })
+      progress.refunds.push({
+        paymentId: payment.id,
+        amountPesewas,
+        online,
+        success: result.success,
+        error: result.error,
+      })
+
+      if (result.success) {
+        amountLeft -= amountPesewas
+        progress.refundLeft -= amountPesewas
+      }
+
+      await updateRefundClaimProgress(id, progress)
     }
 
-    const succeeded = refundResults.filter((r) => r.success)
-    if (succeeded.length === 0) {
-      return NextResponse.json({ error: 'No refunds could be processed' }, { status: 409 })
+    const allSucceeded = amountLeft === 0 && progress.refunds.every((r) => r.success)
+
+    if (!allSucceeded) {
+      progress.complete = false
+      await updateRefundClaimProgress(id, progress)
+      await releaseRefundClaim(id)
+      return NextResponse.json(
+        {
+          error: 'Refund incomplete; booking remains unchanged',
+          refunded: progress.refunds
+            .filter((r) => r.success)
+            .reduce((sum, r) => sum + r.amountPesewas, 0),
+          target: progress.refunds.reduce((sum, r) => sum + r.amountPesewas, 0) - progress.refundLeft,
+          refunds: progress.refunds,
+        },
+        { status: 409 },
+      )
     }
 
-    // Transition the booking to REFUNDED when the state machine allows it for an admin.
-    let updatedBooking: any = null
     const rule = findTransitionRule(booking.status as any, 'REFUNDED', actorType)
-    if (rule) {
-      const res = await getPrisma().booking.update({
+    if (!rule) {
+      await releaseRefundClaim(id)
+      return NextResponse.json(
+        { error: `Transition ${booking.status} -> REFUNDED not allowed for admin` },
+        { status: 409 },
+      )
+    }
+
+    const updatedBooking = await getPrisma().$transaction(async (tx) => {
+      const updated = await tx.booking.update({
         where: { id: booking.id },
         data: { status: 'REFUNDED', refundedAt: new Date() },
-        include: { customer: { select: { id: true, email: true } }, vendor: { select: { id: true, email: true } } },
+        include: {
+          customer: { select: { id: true, email: true } },
+          vendor: { select: { id: true, email: true } },
+        },
       })
-      updatedBooking = res
 
-      await getPrisma().bookingStatusHistory.create({
+      await tx.bookingStatusHistory.create({
         data: {
           bookingId: booking.id,
           status: 'REFUNDED',
           changedBy: admin.userId,
           actorType,
           notes: `Admin manual refund: ${reason}`,
-          metadata: { reason, refunds: refundResults },
+          metadata: { reason, refunds: progress.refunds } as any,
         },
       })
-    }
 
-    // Notify both parties.
+      return updated
+    })
+
+    progress.complete = true
+    await updateRefundClaimProgress(id, progress)
+    await clearRefundClaim(id)
+
     if (booking.customerId) {
       await createNotification(
         booking.customerId,
@@ -155,17 +278,20 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       action: 'ORDER_REFUNDED',
       entityType: 'BOOKING',
       entityId: booking.id,
-      afterData: { reason, refunds: refundResults, bookingStatus: updatedBooking?.status ?? booking.status },
+      afterData: { reason, refunds: progress.refunds, bookingStatus: updatedBooking.status },
     })
 
     return NextResponse.json({
       message: 'Manual refund processed',
       bookingId: booking.id,
       reason,
-      refunds: refundResults,
+      refunds: progress.refunds,
       booking: updatedBooking,
     })
   } catch (error) {
+    await releaseRefundClaim(id).catch(() => {
+      // ignore
+    })
     logError('Admin manual refund failed', error)
     return NextResponse.json({ error: 'Failed to process refund' }, { status: 500 })
   }

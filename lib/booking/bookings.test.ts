@@ -60,6 +60,14 @@ vi.mock('./payments', () => ({
   refundBookingPayment: vi.fn(),
 }))
 
+vi.mock('./refund-guard', () => ({
+  claimRefundBooking: vi.fn(async () => ({ claimed: true, claimToken: 'token-test', existingProgress: null })),
+  releaseRefundClaim: vi.fn(async () => {}),
+  clearRefundClaim: vi.fn(async () => {}),
+  updateRefundClaimProgress: vi.fn(async () => {}),
+  emptyProgress: vi.fn(() => ({ refunds: [], refundLeft: 0, complete: false })),
+}))
+
 vi.mock('@/lib/notifications', () => ({
   createNotification: mocks.notificationCreate,
   NotificationType: {
@@ -104,6 +112,7 @@ let completeBooking: typeof import('./bookings').completeBooking
 let markNoShow: typeof import('./bookings').markNoShow
 let initializePaystackPayment: MockedFunction<typeof import('@/lib/paystack').initializePaystackPayment>
 let refundBookingPayment: MockedFunction<typeof import('./payments').refundBookingPayment>
+let claimRefundBooking: MockedFunction<typeof import('./refund-guard').claimRefundBooking>
 let refundBooking: typeof import('./bookings').refundBooking
 
 beforeAll(async () => {
@@ -120,6 +129,8 @@ beforeAll(async () => {
     initializePaystackPayment = vi.mocked(paystackMod.initializePaystackPayment)
     const paymentsMod = await import('./payments')
     refundBookingPayment = vi.mocked(paymentsMod.refundBookingPayment)
+    const guardMod = await import('./refund-guard')
+    claimRefundBooking = vi.mocked(guardMod.claimRefundBooking)
   })
 
 function resetMocks() {
@@ -976,6 +987,7 @@ describe('refundBooking', () => {
     resetMocks()
     mocks.bookingStatusHistoryCreate.mockResolvedValue({})
     refundBookingPayment.mockResolvedValue({ success: true })
+    claimRefundBooking.mockResolvedValue({ claimed: true, claimToken: 'token-test', existingProgress: null })
   })
 
   it('transitions to REFUNDED, stamps refundedAt, writes history, and releases no slot', async () => {
@@ -1026,7 +1038,7 @@ describe('refundBooking', () => {
     const result = await refundBooking('booking_1', 'admin_1', 'Customer satisfaction')
 
     expect(result.error).toBeDefined()
-    expect(result.error).toContain('Refund amount exceeds remaining refundable amount')
+    expect(result.error).toContain('Refund incomplete')
     expect(result.booking).toBeNull()
     expect(refundBookingPayment).toHaveBeenCalledTimes(1)
     // Booking is left untransitioned; no history row written.
@@ -1057,6 +1069,15 @@ describe('refundBooking', () => {
     mocks.bookingFindUnique.mockResolvedValueOnce(mockBooking({ status: 'COMPLETED', payments: [payment1Refunded, payment2] }))
     mocks.bookingUpdate.mockResolvedValue(mockBooking({ status: 'REFUNDED', refundedAt: new Date() }))
     mocks.bookingStatusHistoryCreate.mockResolvedValue({})
+    claimRefundBooking.mockResolvedValue({
+      claimed: true,
+      claimToken: 'token-test',
+      existingProgress: {
+        refunds: [{ paymentId: 'payment_1', amountPesewas: 5000, online: true, success: true }],
+        refundLeft: 5000,
+        complete: false,
+      },
+    })
 
     const retry = await refundBooking('booking_1', 'admin_1', 'Customer satisfaction')
 

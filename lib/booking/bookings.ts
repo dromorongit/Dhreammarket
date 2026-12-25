@@ -1,5 +1,6 @@
 import { getPrisma } from '@/lib/prisma'
 import { Prisma } from '@prisma/client'
+import { randomUUID } from 'crypto'
 import { PerformanceLogger } from '@/lib/performance'
 import { logInfo, logError } from '@/lib/logger'
 import { createNotification } from '@/lib/notifications'
@@ -24,6 +25,13 @@ import {
   type RefundAction,
   type RefundInputBooking,
 } from './policy'
+import {
+  claimRefundBooking,
+  updateRefundClaimProgress,
+  releaseRefundClaim,
+  emptyProgress,
+  type RefundClaimProgress,
+} from './refund-guard'
 
 async function writeStatusHistory(
   tx: Prisma.TransactionClient,
@@ -613,6 +621,19 @@ export async function cancelBooking(
     const { refundBookingPayment } = await import('./payments')
     const refundReason = reason || (role === 'CUSTOMER' ? 'Cancelled by customer' : 'Cancelled by vendor')
 
+    const claimToken = `refund-${bookingId}-${randomUUID()}`
+    const intent = {
+      outcome: 'CANCEL',
+      reason: refundReason,
+      claimToken,
+      claimedAt: new Date().toISOString(),
+    }
+    const claim = await claimRefundBooking(bookingId, intent)
+    if (!claim.claimed) {
+      logInfo('Cancellation refund already being processed for this booking', { bookingId, action })
+      return result
+    }
+
     const refund = await applyComputedRefund({
       booking,
       action,
@@ -623,11 +644,13 @@ export async function cancelBooking(
     })
 
     if (refund.error) {
+      await releaseRefundClaim(bookingId)
       logError('Cancellation refund initiation failed', new Error(refund.error), {
         bookingId,
         action,
         applied: refund.applied,
       })
+      return result
     }
 
     await getPrisma().$transaction(async (tx) => {
@@ -828,6 +851,20 @@ export async function markNoShow(
     }
 
     const { refundBookingPayment } = await import('./payments')
+
+    const claimToken = `refund-${bookingId}-${randomUUID()}`
+    const intent = {
+      outcome: 'NO_SHOW',
+      reason: 'Customer did not show up',
+      claimToken,
+      claimedAt: new Date().toISOString(),
+    }
+    const claim = await claimRefundBooking(bookingId, intent)
+    if (!claim.claimed) {
+      logInfo('No-show refund already being processed for this booking', { bookingId, action })
+      return result
+    }
+
     const refund = await applyComputedRefund({
       booking,
       action,
@@ -838,7 +875,9 @@ export async function markNoShow(
     })
 
     if (refund.error) {
+      await releaseRefundClaim(bookingId)
       logError('No-show refund initiation failed', new Error(refund.error), { bookingId, action, applied: refund.applied })
+      return result
     }
 
     if (action === 'PROVIDER_NO_SHOW') {
@@ -1447,7 +1486,7 @@ export async function refundBooking(
       where: { id: bookingId },
       include: {
         slot: { select: { id: true, startAt: true, service: { select: { title: true } } } },
-        payments: { select: { id: true, status: true, amount: true, reference: true, refundedAmount: true } },
+        payments: { select: { id: true, status: true, amount: true, reference: true, paystackRef: true, refundedAmount: true } },
       },
     })
 
@@ -1485,17 +1524,62 @@ export async function refundBooking(
       return { booking: null, error: 'No paid payments to refund' }
     }
 
+    const claimToken = `refund-${bookingId}-${randomUUID()}`
+    const intent = {
+      outcome: 'REFUND',
+      reason,
+      claimToken,
+      claimedAt: new Date().toISOString(),
+    }
+
+    const claim = await claimRefundBooking(bookingId, intent)
+    if (!claim.claimed) {
+      return { booking: null, error: 'Refund is already being processed for this booking' }
+    }
+
     const { refundBookingPayment } = await import('./payments')
 
+    const progress: RefundClaimProgress = emptyProgress(
+      paidPayments.reduce((sum, p) => sum + (Math.round(Number(p.amount) * 100) - Math.round(Number(p.refundedAmount ?? 0) * 100)), 0)
+    )
+    if (claim.existingProgress) {
+      progress.refunds = claim.existingProgress.refunds
+      progress.refundLeft = claim.existingProgress.refundLeft
+      progress.complete = claim.existingProgress.complete
+    }
+
+    const refundedIds = new Set(progress.refunds.map((r) => r.paymentId))
+
+    let allSucceeded = true
     for (const payment of paidPayments) {
+      if (refundedIds.has(payment.id)) continue
       const amountPesewas = Math.round(Number(payment.amount) * 100)
       const refundedPesewas = Math.round(Number(payment.refundedAmount ?? 0) * 100)
       const remaining = amountPesewas - refundedPesewas
       if (remaining <= 0) continue
       const result = await refundBookingPayment(payment.id, remaining, reason, perf)
+      progress.refunds.push({
+        paymentId: payment.id,
+        amountPesewas: remaining,
+        online: !!payment.paystackRef,
+        success: result.success,
+        error: result.error,
+      })
+      refundedIds.add(payment.id)
       if (!result.success) {
-        return { booking: null, error: `Refund failed for payment ${payment.id}: ${result.error}` }
+        allSucceeded = false
+        progress.refundLeft -= remaining
+      } else {
+        progress.refundLeft -= remaining
       }
+      await updateRefundClaimProgress(bookingId, progress)
+    }
+
+    if (!allSucceeded || progress.refundLeft > 0) {
+      progress.complete = false
+      await updateRefundClaimProgress(bookingId, progress)
+      await releaseRefundClaim(bookingId)
+      return { booking: null, error: 'Refund incomplete; booking remains unchanged' }
     }
 
     // All refunds accepted: transition to REFUNDED, stamp refundedAt and write
@@ -1530,6 +1614,9 @@ export async function refundBooking(
       return updated
     })
 
+    progress.complete = true
+    await updateRefundClaimProgress(bookingId, progress)
+
     if (booking.customerId) {
       await createNotification(
         booking.customerId,
@@ -1550,6 +1637,9 @@ export async function refundBooking(
     logInfo('Booking refunded', { bookingId, adminId, reason })
     return { booking: updatedBooking }
   } catch (error) {
+    await releaseRefundClaim(bookingId).catch(() => {
+      // ignore
+    })
     perf?.markPrismaEnd(prismaPerfStart)
     logError('Error refunding booking', error)
     return { booking: null, error: 'Failed to refund booking' }
@@ -1599,12 +1689,49 @@ export async function declineBooking(
 
     const { refundBookingPayment } = await import('./payments')
 
-    const txResult = await getPrisma().$transaction(async (tx) => {
-      for (const payment of paidPayments) {
-        const amountPesewas = Math.round(Number(payment.amount) * 100)
-        await refundBookingPayment(payment.id, amountPesewas, reason, perf)
-      }
+    const claimToken = `refund-${bookingId}-${randomUUID()}`
+    const intent = {
+      outcome: 'DECLINE',
+      reason,
+      claimToken,
+      claimedAt: new Date().toISOString(),
+    }
+    const claim = await claimRefundBooking(bookingId, intent)
+    if (!claim.claimed) {
+      return { booking: null, error: 'Refund is already being processed for this booking' }
+    }
 
+    const progress: RefundClaimProgress = emptyProgress(
+      paidPayments.reduce((sum, p) => sum + Math.round(Number(p.amount) * 100), 0)
+    )
+    const refundedIds = new Set<string>()
+
+    let allSucceeded = true
+    for (const payment of paidPayments) {
+      if (refundedIds.has(payment.id)) continue
+      const amountPesewas = Math.round(Number(payment.amount) * 100)
+      const result = await refundBookingPayment(payment.id, amountPesewas, reason, perf)
+      progress.refunds.push({
+        paymentId: payment.id,
+        amountPesewas,
+        online: !!payment.paystackRef,
+        success: result.success,
+        error: result.error,
+      })
+      refundedIds.add(payment.id)
+      if (!result.success) {
+        allSucceeded = false
+      }
+    }
+
+    if (!allSucceeded) {
+      progress.complete = false
+      await updateRefundClaimProgress(bookingId, progress)
+      await releaseRefundClaim(bookingId)
+      return { booking: null, error: 'Refund incomplete; booking remains unchanged' }
+    }
+
+    const txResult = await getPrisma().$transaction(async (tx) => {
       await tx.bookingSlot.update({
         where: { id: booking.slotId },
         data: {
@@ -1642,6 +1769,9 @@ export async function declineBooking(
 
       return updated
     })
+
+    progress.complete = true
+    await updateRefundClaimProgress(bookingId, progress)
 
     if (booking.customerId) {
       await createNotification(

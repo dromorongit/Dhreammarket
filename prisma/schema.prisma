@@ -523,6 +523,7 @@ model Booking {
   payments           BookingPayment[]
   statusHistory      BookingStatusHistory[]
   dispute            BookingDispute?
+  refundClaims       BookingRefundClaim[]
   serviceReviews     ServiceReview[]
   vendorPenalties    VendorPenalty[]
   bookingNotifications BookingNotification[]
@@ -635,6 +636,21 @@ model BookingDisputeEvidence {
   @@index([disputeId])
   @@index([uploadedById])
   @@map("booking_dispute_evidence")
+}
+
+model BookingRefundClaim {
+  id          String   @id @default(cuid())
+  bookingId   String   @unique
+  claimToken  String?  @unique
+  claimedAt   DateTime?
+  intent      Json?
+  progress    Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  booking     Booking  @relation(fields: [bookingId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@map("booking_refund_claims")
 }
 
 enum DisputeStatus {

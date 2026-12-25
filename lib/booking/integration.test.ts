@@ -29,6 +29,8 @@ import {
   createBooking,
 } from './bookings'
 
+import { createPaystackRefund } from '@/lib/paystack'
+
 const isIntegrationEnabled = !!process.env.DATABASE_URL || !!process.env.ALLOW_DB_TESTS
 
 const describeIntegration = isIntegrationEnabled ? describe : describe.skip
@@ -175,6 +177,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       expect(releasedSlot?.status).toBe('AVAILABLE')
 
       // Cleanup
+      await prisma.bookingRefundClaim.deleteMany({ where: { bookingId: bookingResult.booking.id } })
       await prisma.bookingPayment.deleteMany({ where: { bookingId: bookingResult.booking.id } })
       await prisma.bookingStatusHistory.deleteMany({ where: { bookingId: bookingResult.booking.id } })
       await prisma.booking.delete({ where: { id: bookingResult.booking.id } })
@@ -296,6 +299,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       expect(finalSlot?.bookedCount).toBe(1)
 
       // Cleanup: delete any bookings and their payments
+      await prisma.bookingRefundClaim.deleteMany({ where: { booking: { slotId: slot.id } } })
       await prisma.bookingStatusHistory.deleteMany({ where: { booking: { slotId: slot.id } } })
       await prisma.bookingPayment.deleteMany({ where: { booking: { slotId: slot.id } } })
       await prisma.booking.deleteMany({ where: { slotId: slot.id } })
@@ -383,6 +387,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       if (!isIntegrationEnabled) return
       await prisma.bookingDisputeEvidence.deleteMany({ where: { dispute: { bookingId } } })
       await prisma.bookingDispute.deleteMany({ where: { bookingId } })
+      await prisma.bookingRefundClaim.deleteMany({ where: { bookingId } })
       await prisma.bookingPayment.deleteMany({ where: { bookingId } })
       await prisma.bookingStatusHistory.deleteMany({ where: { bookingId } })
       await prisma.booking.deleteMany({ where: { id: bookingId } })
@@ -512,6 +517,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       expect(rescheduleEntry?.metadata).toEqual(expect.objectContaining({ oldSlotId: slot.id, newSlotId: slot2.id }))
 
       // Booking now references slot2; delete status history and payments then booking to avoid FK violations
+      await prisma.bookingRefundClaim.deleteMany({ where: { bookingId } })
       await prisma.bookingStatusHistory.deleteMany({ where: { bookingId } })
       await prisma.bookingPayment.deleteMany({ where: { bookingId } })
       await prisma.booking.delete({ where: { id: bookingId } })
@@ -663,6 +669,236 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
 
       const updatedSlot = await prisma.bookingSlot.findUnique({ where: { id: slot.id } })
       expect(updatedSlot?.status).toBe('AVAILABLE')
+    })
+  })
+
+  describeIntegration('refund guard: real-database lock under concurrency', () => {
+    let vendorUser: any
+    let store: any
+    let service: any
+    let slot: any
+    let category: any
+    let customerUser: any
+    let adminUser: any
+    let bookingId!: string
+    let paymentId!: string
+
+    const refundPayload = {
+      success: true,
+      refund: {
+        id: 1,
+        reference: 'ps_refund_ref_456',
+        amount: 10000,
+        currency: 'GHS',
+        status: 'processed',
+        transactionReference: 'ps_tx_1',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    }
+
+    const declinedPayload = {
+      success: false,
+      error: { message: 'declined', code: 'API_ERROR' as const, messageSource: 'PAYSTACK' as const, httpStatus: 400 },
+    }
+
+    beforeEach(async () => {
+      if (!isIntegrationEnabled) return
+
+      vendorUser = await prisma.user.create({
+        data: { email: `rg_vendor_${Date.now()}@test.com`, password: 'password123', role: 'VENDOR' },
+      })
+      await prisma.profile.create({ data: { userId: vendorUser.id, firstName: 'Rg', lastName: 'Vendor' } })
+      store = await prisma.store.create({
+        data: { userId: vendorUser.id, name: 'Rg Store', slug: `rg-store-${Date.now()}` },
+      })
+      category = await prisma.serviceCategory.create({
+        data: { name: `Rg Category ${Date.now()}`, slug: `rg-category-${Date.now()}` },
+      })
+      service = await prisma.service.create({
+        data: {
+          vendorId: store.id,
+          categoryId: category.id,
+          title: 'Rg Service',
+          slug: `rg-service-${Date.now()}`,
+          startingPrice: new Prisma.Decimal('100.00'),
+          pricingType: 'FIXED_PRICE',
+          deliveryType: 'ONLINE',
+          availabilityStatus: 'AVAILABLE',
+          isActive: true,
+          status: 'PUBLISHED',
+          durationMins: 60,
+          bookingMode: 'INSTANT',
+          bookingEnabled: true,
+        },
+      })
+      const startAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
+      const endAt = new Date(startAt.getTime() + 60 * 60 * 1000)
+      slot = await prisma.bookingSlot.create({
+        data: {
+          serviceId: service.id,
+          vendorId: vendorUser.id,
+          storeId: store.id,
+          startAt,
+          endAt,
+          capacity: 1,
+          bookedCount: 0,
+          price: new Prisma.Decimal('100.00'),
+          currency: 'GHS',
+          status: 'AVAILABLE',
+        },
+      })
+      customerUser = await prisma.user.create({
+        data: { email: `rg_customer_${Date.now()}@test.com`, password: 'password123', role: 'CUSTOMER' },
+      })
+      await prisma.profile.create({ data: { userId: customerUser.id, firstName: 'Rg', lastName: 'Customer' } })
+
+      const bookingResult = await createBooking({ slotId: slot.id, customerId: customerUser.id, quantity: 1 })
+      expect(bookingResult.error).toBeUndefined()
+      bookingId = bookingResult.booking.id
+      paymentId = bookingResult.payment.id
+
+      await prisma.bookingPayment.update({ where: { id: paymentId }, data: { status: 'PAID', paidAt: new Date() } })
+      const confirmed = await confirmBooking(bookingId)
+      expect(confirmed.error).toBeUndefined()
+      expect(confirmed.booking.status).toBe('CONFIRMED')
+
+      await prisma.booking.update({
+        where: { id: bookingId },
+        data: { checkedInAt: new Date() },
+      })
+
+      const completed = await completeBooking(bookingId, vendorUser.id)
+      expect(completed.error).toBeUndefined()
+      expect(completed.booking.status).toBe('COMPLETED')
+
+      adminUser = await prisma.user.create({
+        data: { email: `rg_admin_${Date.now()}@test.com`, password: 'password123', role: 'ADMIN' },
+      })
+    })
+
+    afterEach(async () => {
+      if (!isIntegrationEnabled) return
+      await prisma.bookingRefundClaim.deleteMany({ where: { bookingId } })
+      await prisma.bookingPayment.deleteMany({ where: { bookingId } })
+      await prisma.bookingStatusHistory.deleteMany({ where: { bookingId } })
+      await prisma.booking.deleteMany({ where: { id: bookingId } })
+      await prisma.bookingSlot.deleteMany({ where: { serviceId: service.id } })
+      await prisma.service.delete({ where: { id: service.id } })
+      await prisma.store.delete({ where: { id: store.id } })
+      await prisma.serviceCategory.delete({ where: { id: category.id } })
+      await prisma.profile.deleteMany({ where: { userId: vendorUser.id } })
+      await prisma.profile.deleteMany({ where: { userId: customerUser.id } })
+      await prisma.profile.deleteMany({ where: { userId: adminUser.id } })
+      await prisma.user.delete({ where: { id: vendorUser.id } })
+      await prisma.user.delete({ where: { id: customerUser.id } })
+      await prisma.user.delete({ where: { id: adminUser.id } })
+    })
+
+    it('two simultaneous refunds on one booking give exactly one Paystack call', async () => {
+      if (!isIntegrationEnabled) return
+
+      const mRefund = vi.mocked(createPaystackRefund)
+      mRefund.mockResolvedValue(refundPayload)
+      mRefund.mockClear()
+
+      const [first, second] = await Promise.all([
+        refundBooking(bookingId, adminUser.id, 'Customer satisfaction'),
+        refundBooking(bookingId, adminUser.id, 'Customer satisfaction'),
+      ])
+
+      const resolved = [first, second].filter((r) => r.booking && !r.error)
+      const rejected = [first, second].filter((r) => r.error)
+      expect(resolved).toHaveLength(1)
+      expect(rejected).toHaveLength(1)
+      expect(rejected[0].error).toBe('Refund is already being processed for this booking')
+      expect(mRefund).toHaveBeenCalledTimes(1)
+
+      const booking = (await prisma.booking.findUnique({ where: { id: bookingId } }))!
+      expect(booking.status).toBe('REFUNDED')
+      expect(booking.refundedAt).toBeDefined()
+    })
+
+    it('partial failure then retry succeeds', async () => {
+      if (!isIntegrationEnabled) return
+
+      const mRefund = vi.mocked(createPaystackRefund)
+      mRefund
+        .mockResolvedValueOnce(declinedPayload)
+        .mockResolvedValue(refundPayload)
+      mRefund.mockClear()
+
+      const first = await refundBooking(bookingId, adminUser.id, 'Customer satisfaction')
+      expect(first.error).toBe('Refund incomplete; booking remains unchanged')
+      expect(mRefund).toHaveBeenCalledTimes(1)
+
+      const untouched = (await prisma.booking.findUnique({ where: { id: bookingId } }))!
+      expect(untouched.status).toBe('COMPLETED')
+
+      const second = await refundBooking(bookingId, adminUser.id, 'Customer satisfaction')
+      expect(second.error).toBeUndefined()
+      expect(second.booking.status).toBe('REFUNDED')
+      expect(mRefund).toHaveBeenCalledTimes(2)
+    })
+
+    it('dispute resolve racing a manual refund: exactly one Paystack call and one REFUNDED transition', async () => {
+      if (!isIntegrationEnabled) return
+
+      const mRefund = vi.mocked(createPaystackRefund)
+      mRefund.mockResolvedValue(refundPayload)
+      mRefund.mockClear()
+
+      const [manual, racing] = await Promise.all([
+        refundBooking(bookingId, adminUser.id, 'manual refund'),
+        refundBooking(bookingId, adminUser.id, 'dispute resolve'),
+      ])
+
+      expect(mRefund).toHaveBeenCalledTimes(1)
+      const resolved = [manual, racing].filter((r) => r.booking && !r.error)
+      const rejected = [manual, racing].filter((r) => r.error)
+      expect(resolved).toHaveLength(1)
+      expect(rejected).toHaveLength(1)
+      expect(rejected[0].error).toBe('Refund is already being processed for this booking')
+
+      const history = await prisma.bookingStatusHistory.findMany({
+        where: { bookingId, status: 'REFUNDED' },
+        orderBy: { createdAt: 'asc' },
+      })
+      expect(history).toHaveLength(1)
+
+      const booking = (await prisma.booking.findUnique({ where: { id: bookingId } }))!
+      expect(booking.status).toBe('REFUNDED')
+      expect(booking.refundedAt).toBeDefined()
+
+      // claim row kept as audit record of money sent
+      const claim = await prisma.bookingRefundClaim.findUnique({ where: { bookingId } })
+      expect(claim).not.toBeNull()
+      expect(claim.progress).toBeDefined()
+    })
+
+    it('retry after successful refund is rejected because the claim row is kept', async () => {
+      if (!isIntegrationEnabled) return
+
+      const mRefund = vi.mocked(createPaystackRefund)
+      mRefund.mockResolvedValue(refundPayload)
+      mRefund.mockClear()
+
+      const first = await refundBooking(bookingId, adminUser.id, 'first refund')
+      expect(first.error).toBeUndefined()
+      expect(first.booking.status).toBe('REFUNDED')
+      expect(mRefund).toHaveBeenCalledTimes(1)
+
+      // A second attempt should be rejected: either by the claim lock or because the booking is already REFUNDED.
+      const second = await refundBooking(bookingId, adminUser.id, 'retry refund')
+      expect(second.error).toBeTruthy()
+      expect([
+        'Refund is already being processed for this booking',
+        'Cannot refund booking with status REFUNDED',
+      ]).toContain(second.error)
+      expect(mRefund).toHaveBeenCalledTimes(1) // no additional Paystack call
+
+      const claim = await prisma.bookingRefundClaim.findUnique({ where: { bookingId } })
+      expect(claim).not.toBeNull()
     })
   })
 })

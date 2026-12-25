@@ -53,6 +53,11 @@ vi.mock('@/lib/feature-flags', () => ({
   getVendorResponseHours: vi.fn(() => 12),
 }))
 
+vi.mock('@/lib/booking/refund-guard', () => ({
+  claimRefundBooking: vi.fn(async () => ({ claimed: true, claimToken: 'token-new', existingProgress: null })),
+  releaseRefundClaim: vi.fn(async () => {}),
+}))
+
 const SECRET = 'sk_test_booking_webhook_key'
 process.env.PAYSTACK_SECRET_KEY = SECRET
 
