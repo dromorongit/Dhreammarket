@@ -222,7 +222,8 @@ describe('POST /api/admin/bookings/[id]/refund', () => {
     expect(body.message).toBe('Manual refund processed')
     expect(body.booking.status).toBe('REFUNDED')
     expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-1', 1000000, expect.any(String), undefined, false)
-    expect(mockClearRefundClaim).toHaveBeenCalledWith('booking-1')
+    expect(mockReleaseRefundClaim).toHaveBeenCalledWith('booking-1')
+    expect(mockClearRefundClaim).not.toHaveBeenCalled()
   })
 
   it('partial failure: releases claim, returns 409, does NOT transition booking', async () => {
@@ -261,7 +262,8 @@ describe('POST /api/admin/bookings/[id]/refund', () => {
     // payment-1 skipped (already in progress), payment-2 refunded for remaining 500000.
     expect(mockRefundBookingPayment).toHaveBeenCalledTimes(1)
     expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-2', 500000, expect.any(String), undefined, false)
-    expect(mockClearRefundClaim).toHaveBeenCalledWith('booking-1')
+    expect(mockReleaseRefundClaim).toHaveBeenCalledWith('booking-1')
+    expect(mockClearRefundClaim).not.toHaveBeenCalled()
   })
 
   it('offline payment refunds without Paystack', async () => {
@@ -342,7 +344,8 @@ describe('POST /api/admin/bookings/[id]/refund', () => {
     const res = await post({ reason: 'retry same', amount: 10000 })
     expect(res.status).toBe(200)
     expect(mockRefundBookingPayment).not.toHaveBeenCalled()
-    expect(mockClearRefundClaim).toHaveBeenCalledWith('booking-1')
+    expect(mockReleaseRefundClaim).toHaveBeenCalledWith('booking-1')
+    expect(mockClearRefundClaim).not.toHaveBeenCalled()
   })
 
   it('400 on changed retry after partial failure released the claim, and changes nothing', async () => {
@@ -362,6 +365,150 @@ describe('POST /api/admin/bookings/[id]/refund', () => {
     expect(mockRefundBookingPayment).not.toHaveBeenCalled()
     expect(mockReleaseRefundClaim).not.toHaveBeenCalled()
     expect(mockUpdateRefundClaimProgress).not.toHaveBeenCalled()
+    expect(mockClearRefundClaim).not.toHaveBeenCalled()
+  })
+
+  it('accepts CANCELLED bookings: transitions to REFUNDED and keeps the claim row', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    mockClaimRefundBooking.mockResolvedValue({ claimed: true, claimToken: 'token-new', existingProgress: null })
+    mockFindTransitionRule.mockReturnValue({ from: 'CANCELLED', to: 'REFUNDED', actors: ['ADMIN'] })
+    prismaWith(buildBooking({ status: 'CANCELLED', cancellationReason: 'Cancelled by vendor', payments: [paidPayment({ amount: 10000, refundedAmount: 0 })] }))
+
+    const res = await post({ reason: 'vendor cancelled', amount: 10000 })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.booking.status).toBe('REFUNDED')
+    expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-1', 1000000, expect.any(String), undefined, false)
+    expect(mockReleaseRefundClaim).toHaveBeenCalledWith('booking-1')
+    expect(mockClearRefundClaim).not.toHaveBeenCalled()
+  })
+
+  it('accepts NO_SHOW bookings: transitions to REFUNDED and keeps the claim row', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    mockClaimRefundBooking.mockResolvedValue({ claimed: true, claimToken: 'token-new', existingProgress: null })
+    mockFindTransitionRule.mockReturnValue({ from: 'NO_SHOW', to: 'REFUNDED', actors: ['ADMIN'] })
+    prismaWith(buildBooking({ status: 'NO_SHOW', vendorPenalties: [{ type: 'PROVIDER_NO_SHOW' }], payments: [paidPayment({ amount: 10000, refundedAmount: 0 })] }))
+
+    const res = await post({ reason: 'provider no-show', amount: 10000 })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.booking.status).toBe('REFUNDED')
+    expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-1', 1000000, expect.any(String), undefined, false)
+    expect(mockReleaseRefundClaim).toHaveBeenCalledWith('booking-1')
+    expect(mockClearRefundClaim).not.toHaveBeenCalled()
+  })
+
+  it('keeps the claim row after a successful refund (release, never delete)', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    mockClaimRefundBooking.mockResolvedValue({ claimed: true, claimToken: 'token-new', existingProgress: null })
+    mockFindTransitionRule.mockReturnValue({ from: 'COMPLETED', to: 'REFUNDED', actors: ['ADMIN'] })
+    prismaWith(buildBooking())
+
+    const res = await post({ reason: 'customer satisfaction', amount: 10000 })
+    expect(res.status).toBe(200)
+    expect(mockReleaseRefundClaim).toHaveBeenCalledWith('booking-1')
+    expect(mockClearRefundClaim).not.toHaveBeenCalled()
+  })
+
+  describe('policy-owed guard', () => {
+    const futureStart = new Date('2027-01-01T10:00:00Z').toISOString()
+
+    function cancelledBooking(overrides: Record<string, unknown> = {}) {
+      return buildBooking({
+        status: 'CANCELLED',
+        cancellationReason: 'Customer cancelled',
+        policySnapshot: { cancelRefundPct: 50 },
+        startAt: futureStart,
+        payments: [paidPayment({ amount: 100, refundedAmount: 0 })],
+        ...overrides,
+      })
+    }
+
+    it('400 when amount exceeds the policy-owed refund without override', async () => {
+      mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+      mockClaimRefundBooking.mockResolvedValue({ claimed: true, claimToken: 'token-new', existingProgress: null })
+      mockFindTransitionRule.mockReturnValue({ from: 'CANCELLED', to: 'REFUNDED', actors: ['ADMIN'] })
+      prismaWith(cancelledBooking())
+
+      const res = await post({ reason: 'customer cancelled', amount: 100 })
+      expect(res.status).toBe(400)
+      const body = await res.json()
+      expect(body.error).toContain('exceeds policy-owed refund')
+      expect(mockRefundBookingPayment).not.toHaveBeenCalled()
+      expect(mockReleaseRefundClaim).toHaveBeenCalled()
+      expect(mockCreateAuditLog).not.toHaveBeenCalled()
+    })
+
+    it('200 when amount equals the policy-owed refund (no override needed)', async () => {
+      mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+      mockClaimRefundBooking.mockResolvedValue({ claimed: true, claimToken: 'token-new', existingProgress: null })
+      mockFindTransitionRule.mockReturnValue({ from: 'CANCELLED', to: 'REFUNDED', actors: ['ADMIN'] })
+      prismaWith(cancelledBooking())
+
+      const res = await post({ reason: 'customer cancelled', amount: 50 })
+      expect(res.status).toBe(200)
+      expect(mockRefundBookingPayment).toHaveBeenCalled()
+      expect(mockReleaseRefundClaim).toHaveBeenCalledWith('booking-1')
+    })
+
+    it('200 when override: true allows an amount above policy-owed and audits it', async () => {
+      mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+      mockClaimRefundBooking.mockResolvedValue({ claimed: true, claimToken: 'token-new', existingProgress: null })
+      mockFindTransitionRule.mockReturnValue({ from: 'CANCELLED', to: 'REFUNDED', actors: ['ADMIN'] })
+      prismaWith(cancelledBooking())
+
+      const res = await post({ reason: 'goodwill', amount: 100, override: true })
+      expect(res.status).toBe(200)
+      expect(mockRefundBookingPayment).toHaveBeenCalled()
+      expect(mockCreateAuditLog).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'ORDER_REFUNDED', entityId: 'booking-1', afterData: expect.objectContaining({ override: true }) })
+      )
+      expect(mockReleaseRefundClaim).toHaveBeenCalledWith('booking-1')
+    })
+
+    it('400 when amount exceeds policy-owed even if override is false', async () => {
+      mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+      mockClaimRefundBooking.mockResolvedValue({ claimed: true, claimToken: 'token-new', existingProgress: null })
+      mockFindTransitionRule.mockReturnValue({ from: 'CANCELLED', to: 'REFUNDED', actors: ['ADMIN'] })
+      prismaWith(cancelledBooking())
+
+      const res = await post({ reason: 'customer cancelled', amount: 100, override: false })
+      expect(res.status).toBe(400)
+      expect(mockRefundBookingPayment).not.toHaveBeenCalled()
+    })
+  })
+
+  it('409 when booking is already REFUNDED and nothing is owed: rejected before any Paystack call', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    mockClaimRefundBooking.mockResolvedValue({ claimed: true, claimToken: 'token-new', existingProgress: null })
+    prismaWith(buildBooking({ status: 'REFUNDED', refundedAt: new Date(), payments: [paidPayment({ refundedAmount: 10000 })] }))
+
+    const res = await post({ reason: 'retry refund', amount: 10000 })
+    expect(res.status).toBe(409)
+    const body = await res.json()
+    expect(body.error).toBe('Nothing owed on this already-refunded booking')
+    // No Paystack call, no claim attempt: rejected at the guard.
+    expect(mockRefundBookingPayment).not.toHaveBeenCalled()
+    expect(mockClaimRefundBooking).not.toHaveBeenCalled()
+    expect(mockReleaseRefundClaim).not.toHaveBeenCalled()
+  })
+
+  it('REFUNDED booking with a shortfall is retryable for the shortfall only, status stays REFUNDED', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    mockClaimRefundBooking.mockResolvedValue({ claimed: true, claimToken: 'token-new', existingProgress: null })
+    mockFindTransitionRule.mockReturnValue({ from: 'REFUNDED', to: 'REFUNDED', actors: ['ADMIN'] })
+    // Booking is REFUNDED but the refund was rolled back: payment PAID, nothing confirmed, nothing pending.
+    prismaWith(buildBooking({ status: 'REFUNDED', refundedAt: new Date(), payments: [paidPayment({ refundedAmount: 0 })] }))
+
+    const res = await post({ reason: 'refund failed, retry shortfall', amount: 10000 })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.message).toBe('Manual refund processed')
+    // Booking status is NOT changed by the retry.
+    expect(body.booking.status).toBe('REFUNDED')
+    // Only the shortfall (10000 GHS = 1000000 pesewas) is paid to Paystack.
+    expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-1', 1000000, expect.any(String), undefined, false)
+    expect(mockReleaseRefundClaim).toHaveBeenCalledWith('booking-1')
     expect(mockClearRefundClaim).not.toHaveBeenCalled()
   })
 })

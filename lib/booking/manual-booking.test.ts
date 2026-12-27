@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   bookingPaymentFindUnique: vi.fn(),
   bookingPaymentUpdate: vi.fn(),
   bookingFindMany: vi.fn(),
+  vendorPayoutFindMany: vi.fn(),
   auditLogCreate: vi.fn(),
   notificationCreate: vi.fn(),
   executeRaw: vi.fn(),
@@ -38,6 +39,7 @@ vi.mock('@/lib/prisma', () => ({
       findFirst: mocks.bookingFindFirst,
       findMany: mocks.bookingFindMany,
     },
+    vendorPayout: { findMany: mocks.vendorPayoutFindMany },
     bookingPayment: {
       create: mocks.bookingPaymentCreate,
       findUnique: mocks.bookingPaymentFindUnique,
@@ -163,6 +165,7 @@ let createPaystackRefund: MockedFunction<typeof import('@/lib/paystack').createP
 
 beforeEach(async () => {
   vi.clearAllMocks()
+  mocks.vendorPayoutFindMany.mockResolvedValue([])
 
   mocks.getVendorContextMock.mockResolvedValue({ userId: 'vendor_1', storeId: 'store_1' })
   mocks.storeFindUnique.mockResolvedValue({ id: 'store_1', userId: 'vendor_1' })

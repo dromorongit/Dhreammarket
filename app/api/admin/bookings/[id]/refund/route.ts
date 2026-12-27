@@ -4,11 +4,11 @@ import { requireAdmin } from '@/lib/adminAuth'
 import { rateLimit } from '@/lib/rate-limit'
 import { findTransitionRule, getActorFromRole } from '@/lib/booking/state-machine'
 import { refundBookingPayment } from '@/lib/booking/payments'
+import { computePolicyOwed, type RefundAction } from '@/lib/booking/refunds-owed'
 import {
   claimRefundBooking,
   updateRefundClaimProgress,
   releaseRefundClaim,
-  clearRefundClaim,
   emptyProgress,
   getRefundClaim,
   refundMoneySent,
@@ -32,6 +32,33 @@ function toPesewas(amount: number): number {
 
 function paymentRemaining(amount: unknown, refundedAmount: unknown): number {
   return toPesewas(Number(amount)) - toPesewas(Number(refundedAmount ?? 0))
+}
+
+/**
+ * Derive the refund action used to compute the policy-owed figure for a booking
+ * the admin is refunding. Vendor-initiated / provider no-show / completed /
+ * disputed bookings are owed the full payable; customer-initiated cancel /
+ * no-show follow the policy percentage.
+ */
+function owedActionFor(
+  status: string,
+  cancellationReason: string | null,
+  vendorPenalties: Array<{ type: string }> | undefined
+): RefundAction {
+  if (status === 'CANCELLED') {
+    const reason = (cancellationReason ?? '').trim()
+    if (reason.startsWith('Declined by vendor') || reason === 'Cancelled by vendor') {
+      return 'VENDOR_CANCEL'
+    }
+    return 'CUSTOMER_CANCEL'
+  }
+  if (status === 'NO_SHOW') {
+    return vendorPenalties?.some((penalty) => penalty.type === 'PROVIDER_NO_SHOW')
+      ? 'PROVIDER_NO_SHOW'
+      : 'CUSTOMER_NO_SHOW'
+  }
+  // PENDING, COMPLETED, DISPUTED and any other status: the full payable is owed.
+  return 'VENDOR_CANCEL'
 }
 
 export async function POST(request: NextRequest, { params }: RouteParams) {
@@ -63,6 +90,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     const reason = typeof body.reason === 'string' ? body.reason.trim() : undefined
     const amount = typeof body.amount === 'number' ? body.amount : undefined
     const paymentId = typeof body.paymentId === 'string' ? body.paymentId : undefined
+    const override = typeof body.override === 'boolean' && body.override
 
     if (!reason) {
       return NextResponse.json({ error: 'Reason is required' }, { status: 400 })
@@ -93,15 +121,19 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             currency: true,
             paystackRef: true,
             refundedAmount: true,
+            refundPendingAmount: true,
           },
           orderBy: { createdAt: 'asc' },
         },
+        vendorPenalties: { select: { type: true } },
       },
     })
 
     if (!booking) {
       return NextResponse.json({ error: 'Booking not found' }, { status: 404 })
     }
+
+    const isAlreadyRefunded = booking.status === 'REFUNDED'
 
     // A claim row that already holds an intent and has sent money cannot be
     // re-opened with a different amount - lock or not.
@@ -118,14 +150,6 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             'This refund already has a different amount and money was sent; it cannot be changed',
         },
         { status: 400 },
-      )
-    }
-
-    const claim = await claimRefundBooking(id, intent)
-    if (!claim.claimed) {
-      return NextResponse.json(
-        { error: 'Refund is already being processed for this booking' },
-        { status: 409 },
       )
     }
 
@@ -148,7 +172,86 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       totalRemaining += paymentRemaining(payment.amount, payment.refundedAmount)
     }
 
-    if (amount !== undefined && toPesewas(amount) > totalRemaining) {
+    // A REFUNDED booking is not rejected outright. When a confirmed refund was
+    // later rolled back by Paystack (refund.failed), the booking still shows
+    // REFUNDED while the customer is unpaid. The shortfall (intended minus
+    // confirmed plus pending) is owed and retryable for the shortfall only,
+    // without changing the booking status. When nothing is owed it is still 409.
+    const confirmedTotal = targetPayments.reduce(
+      (sum, payment) => sum + toPesewas(Number(payment.refundedAmount ?? 0)),
+      0,
+    )
+    const pendingTotal = targetPayments.reduce(
+      (sum, payment) => sum + toPesewas(Number(payment.refundPendingAmount ?? 0)),
+      0,
+    )
+    const intendedPesewas = amount !== undefined ? toPesewas(amount) : totalRemaining
+    const shortfallPesewas = intendedPesewas - confirmedTotal - pendingTotal
+
+    if (isAlreadyRefunded && shortfallPesewas <= 0) {
+      return NextResponse.json(
+        { error: 'Nothing owed on this already-refunded booking' },
+        { status: 409 },
+      )
+    }
+
+    const claim = await claimRefundBooking(id, intent)
+    if (!claim.claimed) {
+      return NextResponse.json(
+        { error: 'Refund is already being processed for this booking' },
+        { status: 409 },
+      )
+    }
+
+    const owedResult = computePolicyOwed({
+      payments: booking.payments ?? [],
+      policySnapshot: booking.policySnapshot,
+      startAt: booking.startAt,
+      action: owedActionFor(booking.status, booking.cancellationReason, booking.vendorPenalties),
+      now: new Date(),
+    })
+    const owedPesewas = Math.round(owedResult.owed * 100)
+    const maxRefundablePesewas = isAlreadyRefunded ? shortfallPesewas : totalRemaining
+    const effectiveAmountPesewas = isAlreadyRefunded
+      ? Math.min(intendedPesewas, shortfallPesewas)
+      : amount !== undefined
+        ? toPesewas(amount)
+        : totalRemaining
+
+    if (effectiveAmountPesewas > owedPesewas && !override) {
+      await releaseRefundClaim(id)
+      return NextResponse.json(
+        { error: `amount exceeds policy-owed refund (owed ${owedResult.owed} ${booking.currency})` },
+        { status: 400 },
+      )
+    }
+
+    if (override && effectiveAmountPesewas > owedPesewas) {
+      await createAuditLog({
+        userId: admin.userId,
+        userRole: admin.role,
+        action: 'ORDER_REFUNDED',
+        entityType: 'BOOKING',
+        entityId: booking.id,
+        afterData: {
+          reason,
+          amount,
+          override: true,
+          owed: owedResult.owed,
+          currency: booking.currency,
+          effectiveAmountPesewas,
+          owedPesewas,
+        },
+      })
+    }
+
+    const targetPesewas = isAlreadyRefunded
+      ? Math.min(intendedPesewas, shortfallPesewas)
+      : amount !== undefined
+        ? toPesewas(amount)
+        : totalRemaining
+
+    if (amount !== undefined && toPesewas(amount) > maxRefundablePesewas) {
       await releaseRefundClaim(id)
       return NextResponse.json(
         { error: 'amount exceeds refundable amount' },
@@ -156,9 +259,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       )
     }
 
-    const progress: RefundClaimProgress = emptyProgress(
-      amount === undefined ? totalRemaining : toPesewas(amount),
-    )
+    const progress: RefundClaimProgress = emptyProgress(targetPesewas)
 
     if (claim.existingProgress) {
       progress.refunds = claim.existingProgress.refunds
@@ -166,7 +267,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       progress.complete = claim.existingProgress.complete
     }
 
-    let amountLeft = claim.existingProgress ? claim.existingProgress.refundLeft : (amount === undefined ? totalRemaining : toPesewas(amount))
+    let amountLeft = claim.existingProgress ? claim.existingProgress.refundLeft : targetPesewas
 
     for (const payment of targetPayments) {
       if (amountLeft <= 0) break
@@ -218,16 +319,25 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       )
     }
 
-    const rule = findTransitionRule(booking.status as any, 'REFUNDED', actorType)
-    if (!rule) {
-      await releaseRefundClaim(id)
-      return NextResponse.json(
-        { error: `Transition ${booking.status} -> REFUNDED not allowed for admin` },
-        { status: 409 },
-      )
+    // An already-REFUNDED booking keeps its status; only the shortfall is paid
+    // out, so no REFUNDED -> REFUNDED state-machine transition is required.
+    if (!isAlreadyRefunded) {
+      const rule = findTransitionRule(booking.status as any, 'REFUNDED', actorType)
+      if (!rule) {
+        await releaseRefundClaim(id)
+        return NextResponse.json(
+          { error: `Transition ${booking.status} -> REFUNDED not allowed for admin` },
+          { status: 409 },
+        )
+      }
     }
 
     const updatedBooking = await getPrisma().$transaction(async (tx) => {
+      if (isAlreadyRefunded) {
+        // Status unchanged: only the shortfall is paid out, no state transition.
+        return booking
+      }
+
       const updated = await tx.booking.update({
         where: { id: booking.id },
         data: { status: 'REFUNDED', refundedAt: new Date() },
@@ -253,7 +363,9 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     progress.complete = true
     await updateRefundClaimProgress(id, progress)
-    await clearRefundClaim(id)
+    // Keep the claim row for the audit trail: only release the claim lock,
+    // never delete the row.
+    await releaseRefundClaim(id)
 
     if (booking.customerId) {
       await createNotification(
@@ -288,11 +400,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       refunds: progress.refunds,
       booking: updatedBooking,
     })
-  } catch (error) {
-    await releaseRefundClaim(id).catch(() => {
-      // ignore
-    })
-    logError('Admin manual refund failed', error)
-    return NextResponse.json({ error: 'Failed to process refund' }, { status: 500 })
-  }
+    } catch (error) {
+      await releaseRefundClaim(id).catch(() => {
+        // ignore
+      })
+      logError('Admin manual refund failed', error)
+      return NextResponse.json({ error: 'Failed to process refund' }, { status: 500 })
+    }
 }

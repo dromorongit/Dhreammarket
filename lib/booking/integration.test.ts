@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
+import crypto from 'crypto'
 import { Prisma } from '@prisma/client'
 import { getPrisma } from '@/lib/prisma'
 
@@ -16,6 +17,7 @@ vi.mock('@/lib/paystack', () => ({
     success: true,
     refund: { reference: 'ps_refund_ref_456' },
   }),
+  listPaystackRefunds: vi.fn().mockResolvedValue({ success: true, refunds: [] }),
 }))
 
 import {
@@ -29,7 +31,11 @@ import {
   createBooking,
 } from './bookings'
 
-import { createPaystackRefund } from '@/lib/paystack'
+import { createPaystackRefund, listPaystackRefunds } from '@/lib/paystack'
+import { refundBookingPayment } from './payments'
+import { getPayoutEligibleBookings } from './payouts'
+import { handleBookingWebhook } from './payments-webhook'
+import { detectOwed, type RefundOwedBooking } from './refunds-owed'
 
 const isIntegrationEnabled = !!process.env.DATABASE_URL || !!process.env.ALLOW_DB_TESTS
 
@@ -899,6 +905,404 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
 
       const claim = await prisma.bookingRefundClaim.findUnique({ where: { bookingId } })
       expect(claim).not.toBeNull()
+    })
+  })
+
+  describeIntegration('refund lifecycle: partial refund + timeout → not-refunded → retry → payout', () => {
+    let vendorUser: any
+    let store: any
+    let service: any
+    let slot: any
+    let category: any
+    let customerUser: any
+    let adminUser: any
+    let bookingId!: string
+    let paymentId!: string
+
+    const mRefund = vi.mocked(createPaystackRefund)
+
+    beforeEach(async () => {
+      if (!isIntegrationEnabled) return
+
+      vendorUser = await prisma.user.create({
+        data: { email: `fl_vendor_${Date.now()}@test.com`, password: 'password123', role: 'VENDOR' },
+      })
+      await prisma.profile.create({ data: { userId: vendorUser.id, firstName: 'Fl', lastName: 'Vendor' } })
+      store = await prisma.store.create({
+        data: { userId: vendorUser.id, name: 'Fl Store', slug: `fl-store-${Date.now()}` },
+      })
+      category = await prisma.serviceCategory.create({
+        data: { name: `Fl Category ${Date.now()}`, slug: `fl-category-${Date.now()}` },
+      })
+      service = await prisma.service.create({
+        data: {
+          vendorId: store.id,
+          categoryId: category.id,
+          title: 'Fl Service',
+          slug: `fl-service-${Date.now()}`,
+          startingPrice: new Prisma.Decimal('100.00'),
+          pricingType: 'FIXED_PRICE',
+          deliveryType: 'ONLINE',
+          availabilityStatus: 'AVAILABLE',
+          isActive: true,
+          status: 'PUBLISHED',
+          durationMins: 60,
+          bookingMode: 'INSTANT',
+          bookingEnabled: true,
+        },
+      })
+      const startAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
+      const endAt = new Date(startAt.getTime() + 60 * 60 * 1000)
+      slot = await prisma.bookingSlot.create({
+        data: {
+          serviceId: service.id,
+          vendorId: vendorUser.id,
+          storeId: store.id,
+          startAt,
+          endAt,
+          capacity: 1,
+          bookedCount: 0,
+          price: new Prisma.Decimal('100.00'),
+          currency: 'GHS',
+          status: 'AVAILABLE',
+        },
+      })
+      customerUser = await prisma.user.create({
+        data: { email: `fl_customer_${Date.now()}@test.com`, password: 'password123', role: 'CUSTOMER' },
+      })
+      await prisma.profile.create({ data: { userId: customerUser.id, firstName: 'Fl', lastName: 'Customer' } })
+
+      const bookingResult = await createBooking({ slotId: slot.id, customerId: customerUser.id, quantity: 1 })
+      expect(bookingResult.error).toBeUndefined()
+      bookingId = bookingResult.booking.id
+      paymentId = bookingResult.payment.id
+
+      await prisma.bookingPayment.update({ where: { id: paymentId }, data: { status: 'PAID', paidAt: new Date() } })
+      const confirmed = await confirmBooking(bookingId)
+      expect(confirmed.error).toBeUndefined()
+
+      await prisma.booking.update({ where: { id: bookingId }, data: { checkedInAt: new Date() } })
+      const completed = await completeBooking(bookingId, vendorUser.id)
+      expect(completed.error).toBeUndefined()
+      expect(completed.booking.status).toBe('COMPLETED')
+
+      adminUser = await prisma.user.create({
+        data: { email: `fl_admin_${Date.now()}@test.com`, password: 'password123', role: 'ADMIN' },
+      })
+
+      mRefund.mockReset()
+    })
+
+    afterEach(async () => {
+      if (!isIntegrationEnabled) return
+      await prisma.bookingRefundClaim.deleteMany({ where: { bookingId } })
+      await prisma.bookingPayment.deleteMany({ where: { bookingId } })
+      await prisma.bookingStatusHistory.deleteMany({ where: { bookingId } })
+      await prisma.booking.deleteMany({ where: { id: bookingId } })
+      await prisma.bookingSlot.deleteMany({ where: { serviceId: service.id } })
+      await prisma.service.delete({ where: { id: service.id } })
+      await prisma.store.delete({ where: { id: store.id } })
+      await prisma.serviceCategory.delete({ where: { id: category.id } })
+      await prisma.profile.deleteMany({ where: { userId: vendorUser.id } })
+      await prisma.profile.deleteMany({ where: { userId: customerUser.id } })
+      await prisma.profile.deleteMany({ where: { userId: adminUser.id } })
+      await prisma.user.delete({ where: { id: vendorUser.id } })
+      await prisma.user.delete({ where: { id: customerUser.id } })
+      await prisma.user.delete({ where: { id: adminUser.id } })
+    })
+
+    it('releases only the unconfirmed slice on not-refunded, then retry and payout exclude the customer money', async () => {
+      if (!isIntegrationEnabled) return
+
+      mRefund.mockResolvedValue({
+        success: true,
+        refund: { id: 1, reference: 'ps_ref_confirmed', amount: 3000, currency: 'GHS', status: 'processed', transactionReference: 'ps_tx_1', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+      })
+
+      // 1. Earlier confirmed partial refund of 30 GHS: refundedAmount=30, refundPendingAmount=0
+      const firstRefund = await refundBookingPayment(paymentId, 3000, 'Earlier partial refund')
+      expect(firstRefund.success).toBe(true)
+      expect(mRefund).toHaveBeenCalledTimes(1)
+
+      let payment = await prisma.bookingPayment.findUnique({ where: { id: paymentId } })
+      expect(payment!.refundedAmount).toEqual(new Prisma.Decimal('30.00'))
+      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('0.00'))
+
+      mRefund.mockReset()
+
+      // 2. New partial refund of 40 GHS times out: refundedAmount=70, refundPendingAmount=40, flagged manual check
+      mRefund.mockResolvedValue({
+        success: false,
+        error: { code: 'TIMEOUT', message: 'Paystack refund request timed out' },
+      })
+
+      const secondRefund = await refundBookingPayment(paymentId, 4000, 'Later partial refund timeout')
+      expect(secondRefund.success).toBe(false)
+      expect(secondRefund.needsManualCheck).toBe(true)
+      expect(mRefund).toHaveBeenCalledTimes(1)
+
+      payment = await prisma.bookingPayment.findUnique({ where: { id: paymentId } })
+      expect(payment!.refundedAmount).toEqual(new Prisma.Decimal('70.00'))
+      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('40.00'))
+      expect(payment!.paystackRefundRef).toBe('paystack-refund-manual-check')
+
+      mRefund.mockReset()
+
+      // 3. mark-not-refunded releases only the pending slice (40): confirmed 30 stays intact
+      // Simulate the admin action via the route SQL directly (the route is Next.js, call the DB logic)
+      const released = await prisma.$executeRaw`
+        UPDATE "booking_payments"
+        SET "refundedAmount" = GREATEST("refundedAmount" - "refundPendingAmount", 0),
+            "refundPendingAmount" = 0,
+            "paystackRefundRef" = NULL,
+            "updatedAt" = NOW()
+        WHERE "id" = ${paymentId}
+          AND "bookingId" = ${bookingId}
+          AND "paystackRefundRef" = 'paystack-refund-manual-check'
+      `
+
+      payment = await prisma.bookingPayment.findUnique({ where: { id: paymentId } })
+      expect(payment!.refundedAmount).toEqual(new Prisma.Decimal('30.00')) // confirmed 30 preserved
+      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('0.00')) // pending 40 released
+      expect(payment!.paystackRefundRef).toBeNull()
+
+      // 4. Retry the 40 GHS refund: Paystack succeeds → refundedAmount=70, refundPendingAmount=0
+      mRefund.mockResolvedValue({
+        success: true,
+        refund: { id: 2, reference: 'ps_ref_retry', amount: 4000, currency: 'GHS', status: 'processed', transactionReference: 'ps_tx_2', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+      })
+
+      const retryRefund = await refundBookingPayment(paymentId, 4000, 'Retry after not-refunded')
+      expect(retryRefund.success).toBe(true)
+      expect(mRefund).toHaveBeenCalledTimes(1)
+
+      payment = await prisma.bookingPayment.findUnique({ where: { id: paymentId } })
+      expect(payment!.refundedAmount).toEqual(new Prisma.Decimal('70.00'))
+      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('0.00'))
+
+      // 5. Transition booking to REFUNDED (all payments fully refunded)
+      const refunded = await refundBooking(bookingId, adminUser.id, 'Retry completed')
+      expect(refunded.error).toBeUndefined()
+      expect(refunded.booking.status).toBe('REFUNDED')
+
+      // 6. Payout: REFUNDED booking is listed but the customer's 70 GHS is withheld from the vendor
+      const payouts = await getPayoutEligibleBookings(vendorUser.id)
+      const payoutBooking = payouts.find((b) => b.id === bookingId)
+      expect(payoutBooking).toBeDefined()
+      expect(payoutBooking!.onlinePaidPesewas).toBe(10000)
+      expect(payoutBooking!.refundedPesewas).toBe(7000)
+      // Kept = 10000 - 7000 = 3000; the customer's 70 GHS never goes to the vendor
+      expect(payoutBooking!.payoutPesewas).toBe(3000)
+
+      // 7. Retry on a REFUNDED booking is rejected (no state-machine transition REFUNDED → REFUNDED)
+      const retry = await refundBooking(bookingId, adminUser.id, 'Retry on already refunded')
+      expect(retry.error).toBeTruthy()
+      expect([
+        'Cannot refund booking with status REFUNDED',
+        'Refund is already being processed for this booking',
+      ]).toContain(retry.error)
+      expect(mRefund).toHaveBeenCalledTimes(1) // no additional Paystack call from step 4
+    })
+  })
+
+  describeIntegration('refund failed after acceptance: stranded customer listed, retried, never paid to vendor', () => {
+    let vendorUser: any
+    let store: any
+    let service: any
+    let slot: any
+    let category: any
+    let customerUser: any
+    let adminUser: any
+    let bookingId!: string
+    let paymentId!: string
+
+    const mRefund = vi.mocked(createPaystackRefund)
+    const mList = vi.mocked(listPaystackRefunds)
+
+    const secret = 'sk_test_integration_refund_flow'
+    process.env.PAYSTACK_SECRET_KEY = secret
+
+    function signBody(body: string): string {
+      return crypto.createHmac('sha512', secret).update(body).digest('hex')
+    }
+
+    async function webhook(refundId: string, amount: number, status: string): Promise<any> {
+      const payment = await getPrisma().bookingPayment.findUnique({ where: { id: paymentId } })
+      const body = JSON.stringify({
+        event: `refund.${status}`,
+        data: { transaction_reference: payment!.paystackRef, status, amount },
+      })
+      mList.mockResolvedValue({ success: true, refunds: [{ id: refundId, amount, status }] })
+      return handleBookingWebhook(body, signBody(body), JSON.parse(body))
+    }
+
+    beforeEach(async () => {
+      if (!isIntegrationEnabled) return
+
+      vendorUser = await prisma!.user.create({
+        data: { email: `sf_vendor_${Date.now()}@test.com`, password: 'password123', role: 'VENDOR' },
+      })
+      await prisma!.profile.create({ data: { userId: vendorUser.id, firstName: 'Sf', lastName: 'Vendor' } })
+      store = await prisma!.store.create({
+        data: { userId: vendorUser.id, name: 'Sf Store', slug: `sf-store-${Date.now()}` },
+      })
+      category = await prisma!.serviceCategory.create({
+        data: { name: `Sf Category ${Date.now()}`, slug: `sf-category-${Date.now()}` },
+      })
+      service = await prisma!.service.create({
+        data: {
+          vendorId: store.id,
+          categoryId: category.id,
+          title: 'Sf Service',
+          slug: `sf-service-${Date.now()}`,
+          startingPrice: new Prisma.Decimal('100.00'),
+          pricingType: 'FIXED_PRICE',
+          deliveryType: 'ONLINE',
+          availabilityStatus: 'AVAILABLE',
+          isActive: true,
+          status: 'PUBLISHED',
+          durationMins: 60,
+          bookingMode: 'INSTANT',
+          bookingEnabled: true,
+        },
+      })
+      const startAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
+      const endAt = new Date(startAt.getTime() + 60 * 60 * 1000)
+      slot = await prisma!.bookingSlot.create({
+        data: {
+          serviceId: service.id,
+          vendorId: vendorUser.id,
+          storeId: store.id,
+          startAt,
+          endAt,
+          capacity: 1,
+          bookedCount: 0,
+          price: new Prisma.Decimal('100.00'),
+          currency: 'GHS',
+          status: 'AVAILABLE',
+        },
+      })
+      customerUser = await prisma!.user.create({
+        data: { email: `sf_customer_${Date.now()}@test.com`, password: 'password123', role: 'CUSTOMER' },
+      })
+      await prisma!.profile.create({ data: { userId: customerUser.id, firstName: 'Sf', lastName: 'Customer' } })
+
+      const bookingResult = await createBooking({ slotId: slot.id, customerId: customerUser.id, quantity: 1 })
+      expect(bookingResult.error).toBeUndefined()
+      bookingId = bookingResult.booking.id
+      paymentId = bookingResult.payment.id
+
+      await prisma!.bookingPayment.update({ where: { id: paymentId }, data: { status: 'PAID', paidAt: new Date() } })
+      await confirmBooking(bookingId)
+      await prisma!.booking.update({ where: { id: bookingId }, data: { checkedInAt: new Date() } })
+      const completed = await completeBooking(bookingId, vendorUser.id)
+      expect(completed.error).toBeUndefined()
+      expect(completed.booking.status).toBe('COMPLETED')
+
+      adminUser = await prisma!.user.create({
+        data: { email: `sf_admin_${Date.now()}@test.com`, password: 'password123', role: 'ADMIN' },
+      })
+
+      mRefund.mockResolvedValue({
+        success: true,
+        refund: { id: 1, reference: 'ps_refund_ref', amount: 10000, currency: 'GHS', status: 'processed', transactionReference: 'ps_tx_1', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
+      })
+      mList.mockResolvedValue({ success: true, refunds: [] })
+    })
+
+    afterEach(async () => {
+      if (!isIntegrationEnabled) return
+      await prisma!.bookingRefundClaim.deleteMany({ where: { bookingId } })
+      await prisma!.bookingPayment.deleteMany({ where: { bookingId } })
+      await prisma!.bookingStatusHistory.deleteMany({ where: { bookingId } })
+      await prisma!.booking.deleteMany({ where: { id: bookingId } })
+      await prisma!.bookingSlot.deleteMany({ where: { serviceId: service.id } })
+      await prisma!.service.delete({ where: { id: service.id } })
+      await prisma!.store.delete({ where: { id: store.id } })
+      await prisma!.serviceCategory.delete({ where: { id: category.id } })
+      await prisma!.profile.deleteMany({ where: { userId: vendorUser.id } })
+      await prisma!.profile.deleteMany({ where: { userId: customerUser.id } })
+      await prisma!.profile.deleteMany({ where: { userId: adminUser.id } })
+      await prisma!.user.delete({ where: { id: vendorUser.id } })
+      await prisma!.user.delete({ where: { id: customerUser.id } })
+      await prisma!.user.delete({ where: { id: adminUser.id } })
+    })
+
+    it('refund accepted -> REFUNDED -> refund.failed -> listed -> retried -> processed, never paid to vendor', async () => {
+      if (!isIntegrationEnabled) return
+
+      // 1. Refund accepted: booking REFUNDED, payment reserved (refundedAmount=100, pending=100)
+      const refunded = await refundBooking(bookingId, adminUser.id, 'Full refund')
+      expect(refunded.error).toBeUndefined()
+      expect(refunded.booking.status).toBe('REFUNDED')
+      expect(mRefund).toHaveBeenCalledTimes(1)
+
+      let payment = await getPrisma().bookingPayment.findUnique({ where: { id: paymentId } })
+      expect(payment!.refundedAmount).toEqual(new Prisma.Decimal('100.00'))
+      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('100.00'))
+
+      // 2. refund.processed webhook confirms: pending cleared, stays REFUNDED
+      const res1 = await webhook('refund_1', 1000000, 'processed')
+      expect((await res1.json()).reconciled).toBe(1)
+      payment = await getPrisma().bookingPayment.findUnique({ where: { id: paymentId } })
+      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('0.00'))
+      expect(payment!.status).toBe('REFUNDED')
+
+      // 3. refund.failed arrives: money never sent, payment back to PAID, manual check, booking stays REFUNDED
+      const res2 = await webhook('refund_1', 1000000, 'failed')
+      expect((await res2.json()).reconciled).toBe(0)
+      const booking = await getPrisma().booking.findUnique({ where: { id: bookingId } })
+      expect(booking!.status).toBe('REFUNDED')
+      payment = await getPrisma().bookingPayment.findUnique({ where: { id: paymentId } })
+      expect(payment!.status).toBe('PAID')
+      expect(payment!.refundedAmount).toEqual(new Prisma.Decimal('0.00'))
+      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('0.00'))
+      expect(payment!.paystackRefundRef).toBe('paystack-refund-manual-check')
+
+      // 4. Listed as owed (manual check) by the refunds-owed detection
+      const fetched = await getPrisma().booking.findUnique({
+        where: { id: bookingId },
+        select: {
+          id: true, status: true, startAt: true, cancelledAt: true, noShowAt: true, cancellationReason: true,
+          policySnapshot: true, currency: true, createdAt: true,
+          customer: { select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } },
+          vendor: { select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } },
+          store: { select: { name: true } },
+          service: { select: { title: true } },
+          payments: {
+            select: { id: true, status: true, amount: true, currency: true, reference: true, paystackRef: true, paystackRefundRef: true, refundedAmount: true },
+          },
+          refundClaims: { select: { progress: true } },
+          vendorPenalties: { select: { type: true } },
+        },
+      })
+      const owed = detectOwed(fetched as unknown as RefundOwedBooking, new Date('2026-12-25T10:00:00Z'))
+      expect(owed).not.toBeNull()
+      expect(owed!.kind).toBe('manual-check')
+      expect(owed!.owed).toBe(100)
+
+      // 5. Retried for the shortfall only (100 GHS), booking status unchanged (REFUNDED)
+      const retry = await refundBookingPayment(paymentId, 10000, 'Retry shortfall after refund.failed')
+      expect(retry.success).toBe(true)
+      payment = await getPrisma().bookingPayment.findUnique({ where: { id: paymentId } })
+      expect(payment!.refundedAmount).toEqual(new Prisma.Decimal('100.00'))
+      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('100.00'))
+
+      // 6. Processed: confirmed, never paid to the vendor
+      const res3 = await webhook('refund_2', 1000000, 'processed')
+      expect((await res3.json()).reconciled).toBe(1)
+      payment = await getPrisma().bookingPayment.findUnique({ where: { id: paymentId } })
+      expect(payment!.status).toBe('REFUNDED')
+      expect(payment!.refundedAmount).toEqual(new Prisma.Decimal('100.00'))
+      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('0.00'))
+
+      // The customer's 100 GHS is withheld from the vendor payout.
+      const payouts = await getPayoutEligibleBookings(vendorUser.id)
+      const payoutBooking = payouts.find((b) => b.id === bookingId)
+      expect(payoutBooking).toBeDefined()
+      expect(payoutBooking!.onlinePaidPesewas).toBe(10000)
+      expect(payoutBooking!.refundedPesewas).toBe(10000)
+      expect(payoutBooking!.payoutPesewas).toBe(0)
     })
   })
 })

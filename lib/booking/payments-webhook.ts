@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import crypto from 'crypto'
 import { getPrisma } from '@/lib/prisma'
 import { verifyPaystackPayment, listPaystackRefunds } from '@/lib/paystack'
+import { PAYSTACK_REFUND_MANUAL_CHECK } from '@/lib/booking/payments'
 import { createNotification } from '@/lib/notifications'
 import { NotificationType } from '@prisma/client'
 import { logInfo, logError } from '@/lib/logger'
@@ -35,6 +36,11 @@ function verifyPaystackSignature(body: string, signature: string | undefined): b
 function pesewasToGhs(pesewas: number) {
   const { Prisma } = require('@prisma/client')
   return new Prisma.Decimal(pesewas).div(100)
+}
+
+function asDecimal(value: unknown) {
+  const { Prisma } = require('@prisma/client')
+  return new Prisma.Decimal(value ?? 0)
 }
 
 function isRefundEvent(event: string | undefined): boolean {
@@ -82,71 +88,135 @@ async function handleRefundWebhook(
   }
 
   let reconciled = 0
+  let runningRefunded = asDecimal(payment.refundedAmount)
+  let runningPending = asDecimal(payment.refundPendingAmount)
+  let runningRef = payment.paystackRefundRef
   for (const paystackRefund of paystackRefunds) {
-    if (payment.status === 'REFUNDED') continue
-
     const refundAmountGhs = pesewasToGhs(paystackRefund.amount)
-    if (!refundAmountGhs.equals(payment.amount) && !refundAmountGhs.lte(payment.amount)) {
-      continue
-    }
+    // Confirm only the slice in this webhook: it must be positive and not more
+    // than the payment total. Anything else is ignored.
+    if (refundAmountGhs.lte(0) || refundAmountGhs.gt(payment.amount)) continue
 
     const isProcessed = paystackRefund.status === 'processed'
     const isFailed = ['failed', 'needs_attention'].includes(paystackRefund.status)
+    if (!isProcessed && !isFailed) continue
+
+    const paystackRefundId = String(paystackRefund.id)
+
+    if (isProcessed && runningPending.equals(0) && runningRef === paystackRefundId && runningRefunded.equals(refundAmountGhs)) continue
 
     if (isProcessed) {
+      // Confirm ONLY the slice in this webhook, never the whole payment.
+      // `refundAmountGhs` is the amount Paystack says this refund sent. If the
+      // reservation already credits it (online refund flow: refundedAmount and
+      // refundPendingAmount both incremented by this slice on initiation), the
+      // pending slice is just cleared. Otherwise this webhook's amount is
+      // credited to refundedAmount.
+      //
+      // A partial refund therefore stays partial: the payment only moves to
+      // REFUNDED once the CUMULATIVE refunded amount covers the whole payment,
+      // so a 50 of 100 refund cannot show up as 100.
+      const cumulativeRefunded = runningRefunded.add(
+        runningPending.gt(0) && runningPending.equals(refundAmountGhs)
+          ? asDecimal(0)
+          : refundAmountGhs
+      )
+      const isFullyRefunded = cumulativeRefunded.gte(asDecimal(payment.amount))
+      const newRefunded = isFullyRefunded ? asDecimal(payment.amount) : cumulativeRefunded
+
+      // A 100% refund of the payment is indistinguishable from a partial one
+      // only by the total; when fully refunded the booking flips to REFUNDED.
       await getPrisma().bookingPayment.update({
         where: { id: payment.id },
         data: {
-          status: 'REFUNDED',
-          refundedAmount: payment.amount,
-          paystackRefundRef: String(paystackRefund.id),
+          status: isFullyRefunded ? 'REFUNDED' : 'PAID',
+          refundedAmount: newRefunded,
+          refundPendingAmount: new (require('@prisma/client').Prisma.Decimal)(0),
+          paystackRefundRef: paystackRefundId,
         },
       })
 
-      const booking = await getPrisma().booking.findUnique({
-        where: { id: payment.bookingId },
-        select: { status: true, slotId: true, quantity: true, customerId: true },
-      })
+      runningRefunded = newRefunded
+      runningPending = asDecimal(0)
+      runningRef = paystackRefundId
 
-      if (booking) {
-        await getPrisma().booking.update({
+      if (isFullyRefunded) {
+        const booking = await getPrisma().booking.findUnique({
           where: { id: payment.bookingId },
-          data: { status: 'REFUNDED', refundedAt: new Date() },
+          select: { status: true, slotId: true, quantity: true, customerId: true },
         })
 
-        const slotReleasedStatuses = ['CANCELLED', 'REFUNDED']
-        if (!slotReleasedStatuses.includes(booking.status)) {
-          await getPrisma().bookingSlot.update({
-            where: { id: booking.slotId },
-            data: { bookedCount: { decrement: booking.quantity }, status: 'AVAILABLE' },
+        if (booking) {
+          await getPrisma().booking.update({
+            where: { id: payment.bookingId },
+            data: { status: 'REFUNDED', refundedAt: new Date() },
           })
-        }
-      }
 
-      if (payment.booking.customerId) {
-        await createNotification(
-          payment.booking.customerId,
-          NotificationType.BOOKING_CANCELLED,
-          'Refund Processed',
-          `A refund of ${payment.amount.toString()} ${payment.currency} has been processed for your booking.`
-        )
+          const slotReleasedStatuses = ['CANCELLED', 'REFUNDED']
+          if (!slotReleasedStatuses.includes(booking.status)) {
+            await getPrisma().bookingSlot.update({
+              where: { id: booking.slotId },
+              data: { bookedCount: { decrement: booking.quantity }, status: 'AVAILABLE' },
+            })
+          }
+        }
+
+        if (payment.booking.customerId) {
+          await createNotification(
+            payment.booking.customerId,
+            NotificationType.BOOKING_CANCELLED,
+            'Refund Processed',
+            `A refund of ${newRefunded.toString()} ${payment.currency} has been processed for your booking.`
+          )
+        }
       }
 
       reconciled++
     } else if (isFailed) {
       const failedAmount = pesewasToGhs(paystackRefund.amount ?? 0)
-      const currentRefunded = payment.refundedAmount ?? new (require('@prisma/client').Prisma.Decimal)(0)
+
+      // Roll back ONLY this refund's slice: the money never moved, so nothing
+      // is ever added to refundedAmount. A refund.failed for a booking already
+      // REFUNDED is the stranded case - the booking was marked REFUNDED when
+      // Paystack accepted, but the refund failed, so the customer is still owed
+      // the confirmed/pending shortfall. Flag it for the manual-check queue so
+      // it is listed (and thus retryable) instead of hiding behind REFUNDED.
+      const bookingAlreadyRefunded = payment.booking?.status === 'REFUNDED'
+
+      const stillUnpaid = payment.status === 'PAID'
+      // keep the payment PAID/confirmed amount minus only the failed slice; the
+      // reservation for this slice is released from pending but refundedAmount
+      // only loses what had been *confirmed* for this slice (pending slice, if
+      // any). Never set refundedAmount to 0 when a partial was confirmed.
+      const confirmedForThisSlice = runningPending.gt(0) ? runningPending.sub(failedAmount) : asDecimal(0)
+      const remainingRefunded = confirmedForThisSlice.gt(0)
+        ? runningRefunded.sub(runningPending).plus(confirmedForThisSlice)
+        : runningRefunded
+      const newPending = runningPending.gt(failedAmount) ? runningPending.sub(failedAmount) : asDecimal(0)
+
       await getPrisma().bookingPayment.update({
         where: { id: payment.id },
         data: {
           status: 'PAID',
-          refundedAmount: failedAmount.gt(0)
-            ? (failedAmount.gte(currentRefunded) ? new (require('@prisma/client').Prisma.Decimal)(0) : currentRefunded.sub(failedAmount))
-            : new (require('@prisma/client').Prisma.Decimal)(0),
-          paystackRefundRef: String(paystackRefund.id),
+          refundedAmount: remainingRefunded,
+          refundPendingAmount: newPending,
+          paystackRefundRef: bookingAlreadyRefunded
+            ? PAYSTACK_REFUND_MANUAL_CHECK
+            : String(paystackRefund.id),
         },
       })
-      logInfo('[Booking Refund Webhook] Refund failed; reserved amount rolled back', { paymentId: payment.id, refundId: paystackRefund.id })
+
+      runningRefunded = remainingRefunded
+      runningPending = newPending
+      runningRef = bookingAlreadyRefunded ? PAYSTACK_REFUND_MANUAL_CHECK : paystackRefundId
+
+      logInfo('[Booking Refund Webhook] Refund failed; slice rolled back', {
+        paymentId: payment.id,
+        refundId: paystackRefund.id,
+        failedAmount: failedAmount.toString(),
+        bookingAlreadyRefunded,
+        stillUnpaid,
+      })
     }
   }
 

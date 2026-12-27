@@ -10,7 +10,7 @@ import { BOOKING_STATUSES, type BookingPaymentInput, ghsToPesewas, pesewasToGhs,
 // Stored in paystackRefundRef when a refund could not be confirmed as accepted or
 // definitely rejected by Paystack. The reservation is kept (never rolled back) and
 // createPaystackRefund is never re-sent for such a payment - an admin must resolve it manually.
-const PAYSTACK_REFUND_MANUAL_CHECK = 'paystack-refund-manual-check'
+export const PAYSTACK_REFUND_MANUAL_CHECK = 'paystack-refund-manual-check'
 
 export async function createBookingPayment(
   input: BookingPaymentInput,
@@ -365,6 +365,7 @@ export async function refundBookingPayment(
       const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
         UPDATE "booking_payments"
         SET "refundedAmount" = "refundedAmount" + ${refundAmountDecimal},
+            "refundPendingAmount" = "refundPendingAmount" + ${refundAmountDecimal},
             "updatedAt" = NOW()
         WHERE "id" = ${paymentId}
           AND "status" = 'PAID'
@@ -424,6 +425,7 @@ export async function refundBookingPayment(
         await tx.$executeRaw(Prisma.sql`
           UPDATE "booking_payments"
           SET "refundedAmount" = GREATEST("refundedAmount" - ${refundAmountDecimal}, 0),
+              "refundPendingAmount" = GREATEST("refundPendingAmount" - ${refundAmountDecimal}, 0),
               "updatedAt" = NOW()
           WHERE "id" = ${paymentId}
         `)

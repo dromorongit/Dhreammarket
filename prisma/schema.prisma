@@ -715,7 +715,8 @@ model BookingPayment {
     method           String?     // payment method: e.g. 'OFFLINE' for walk-in/WhatsApp manual bookings
     authorizationUrl String?
     refundedAmount   Decimal       @default(0) @db.Decimal(12,2)
-  paidAt           DateTime?
+    refundPendingAmount Decimal   @default(0) @db.Decimal(12,2)
+    paidAt           DateTime?
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
   booking          Booking       @relation(fields: [bookingId], references: [id], onDelete: Restrict)

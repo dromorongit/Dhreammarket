@@ -116,6 +116,8 @@ function mockPayment(overrides: Record<string, unknown> = {}) {
     paidAt: null,
     createdAt: new Date(),
     updatedAt: new Date(),
+    refundedAmount: new Prisma.Decimal(0),
+    refundPendingAmount: new Prisma.Decimal(0),
     booking: mockBooking(),
     ...overrides,
   }
@@ -500,10 +502,10 @@ describe('refundBookingPayment', () => {
     expect(result.error).toBe('Refund declined')
     expect(result.needsManualCheck).toBeUndefined()
     expect(mocks.createPaystackRefund).toHaveBeenCalledTimes(1)
-    // Reservation rolled back: refundedAmount decremented by the refund amount.
+    // Reservation rolled back: both refundedAmount and refundPendingAmount decremented.
     const rollbackCall = mocks.executeRaw.mock.calls.find((c: any) => {
       const sql = (c[0] as any)?.strings?.join('') ?? ''
-      return typeof sql === 'string' && sql.includes('GREATEST("refundedAmount" -')
+      return typeof sql === 'string' && sql.includes('GREATEST("refundedAmount" -') && sql.includes('GREATEST("refundPendingAmount" -')
     })
     expect(rollbackCall).toBeTruthy()
     expect(mocks.bookingPaymentUpdate).not.toHaveBeenCalled()
@@ -611,5 +613,45 @@ describe('refundBookingPayment', () => {
     expect(result.needsManualCheck).toBe(true)
     expect(mocks.createPaystackRefund).not.toHaveBeenCalled()
     expect(mocks.executeRaw).not.toHaveBeenCalled()
+  })
+
+  it('reserves both refundedAmount and refundPendingAmount when initiating a refund', async () => {
+    await refundBookingPayment('payment_1', 5000, 'Customer request')
+
+    const reserveCall = mocks.executeRaw.mock.calls.find((c: any) => {
+      const sql = (c[0] as any)?.strings?.join('') ?? ''
+      return typeof sql === 'string' && sql.includes('"refundPendingAmount" = "refundPendingAmount" +')
+    })
+    expect(reserveCall).toBeTruthy()
+  })
+
+  it('keeps both refundedAmount and refundPendingAmount when Paystack accepts (acceptance is not confirmation)', async () => {
+    await refundBookingPayment('payment_1', 5000, 'Customer request')
+
+    // After acceptance, only the paystackRefundRef update runs; no reset of refundPendingAmount.
+    const refundPendingResetCall = mocks.bookingPaymentUpdate.mock.calls.find((c: any) => {
+      const data = c[0]?.data ?? {}
+      return data.refundPendingAmount === 0
+    })
+    expect(refundPendingResetCall).toBeUndefined()
+    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'payment_1' }, data: { paystackRefundRef: 'REF-123' } })
+    )
+  })
+
+  it('releases both refundedAmount and refundPendingAmount when Paystack fails', async () => {
+    mocks.createPaystackRefund.mockResolvedValue({
+      success: false,
+      error: { code: 'API_ERROR', message: 'Refund failed', httpStatus: 422, messageSource: 'PAYSTACK' },
+    })
+    mocks.executeRaw.mockResolvedValue([{ id: 'payment_1' }])
+
+    await refundBookingPayment('payment_1', 5000, 'Test')
+
+    const rollbackCall = mocks.executeRaw.mock.calls.find((c: any) => {
+      const sql = (c[0] as any)?.strings?.join('') ?? ''
+      return typeof sql === 'string' && sql.includes('GREATEST("refundedAmount" -') && sql.includes('GREATEST("refundPendingAmount" -')
+    })
+    expect(rollbackCall).toBeTruthy()
   })
 })

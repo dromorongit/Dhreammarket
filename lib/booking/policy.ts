@@ -75,7 +75,7 @@ function asNumber(value: unknown, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback
 }
 
-function toDecimal(value: Prisma.Decimal | number | string): Prisma.Decimal {
+export function toDecimal(value: Prisma.Decimal | number | string): Prisma.Decimal {
   if (value instanceof Prisma.Decimal) return value
   return new Prisma.Decimal(value)
 }
