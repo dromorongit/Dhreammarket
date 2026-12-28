@@ -32,10 +32,7 @@ import {
 } from './bookings'
 
 import { createPaystackRefund, listPaystackRefunds } from '@/lib/paystack'
-import { refundBookingPayment } from './payments'
 import { getPayoutEligibleBookings } from './payouts'
-import { handleBookingWebhook } from './payments-webhook'
-import { detectOwed, type RefundOwedBooking } from './refunds-owed'
 
 const isIntegrationEnabled = !!process.env.DATABASE_URL || !!process.env.ALLOW_DB_TESTS
 
@@ -606,7 +603,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       expect(result.booking).toBeNull()
     })
 
-    it('writes history row on refund by admin', async () => {
+    it('records refund due via claim without transitioning to REFUNDED', async () => {
       if (!isIntegrationEnabled) return
 
       await confirmBooking(bookingId)
@@ -619,15 +616,24 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
 
       const adminUser = await prisma.user.create({ data: { email: `admin_${Date.now()}@test.com`, password: 'password123', role: 'ADMIN' } })
 
+      const mRefund = vi.mocked(createPaystackRefund)
+      mRefund.mockClear()
+
       const result = await refundBooking(bookingId, adminUser.id, 'Customer satisfaction')
       expect(result.error).toBeUndefined()
-      expect(result.booking.status).toBe('REFUNDED')
-      expect(result.booking.refundedAt).toBeDefined()
+      // Manual at launch: booking is NOT transitioned to REFUNDED by refundBooking.
+      expect(result.booking.status).toBe('COMPLETED')
+      expect(result.booking.refundedAt).toBeNull()
+      expect(mRefund).not.toHaveBeenCalled()
 
-      const history = await prisma.bookingStatusHistory.findMany({ where: { bookingId }, orderBy: { createdAt: 'asc' } })
-      const lastEntry = history[history.length - 1]
-      expect(lastEntry.status).toBe('REFUNDED')
-      expect(lastEntry.changedBy).toBe(adminUser.id)
+      // The amount due is recorded on the refund claim for the admin to mark later.
+      const claim = await prisma.bookingRefundClaim.findUnique({ where: { bookingId } })
+      expect(claim).not.toBeNull()
+      expect(claim.intent).toMatchObject({ amountDueGhs: 50, outcome: 'REFUND' })
+
+      // No REFUNDED history row is written by refundBooking.
+      const history = await prisma.bookingStatusHistory.findMany({ where: { bookingId } })
+      expect(history.some((h) => h.status === 'REFUNDED')).toBe(false)
 
       await prisma.user.delete({ where: { id: adminUser.id } })
     })
@@ -801,7 +807,7 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       await prisma.user.delete({ where: { id: adminUser.id } })
     })
 
-    it('two simultaneous refunds on one booking give exactly one Paystack call', async () => {
+    it('two admins marking at once record one claim', async () => {
       if (!isIntegrationEnabled) return
 
       const mRefund = vi.mocked(createPaystackRefund)
@@ -818,36 +824,44 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       expect(resolved).toHaveLength(1)
       expect(rejected).toHaveLength(1)
       expect(rejected[0].error).toBe('Refund is already being processed for this booking')
-      expect(mRefund).toHaveBeenCalledTimes(1)
+      // Manual at launch: claim recording makes no Paystack call.
+      expect(mRefund).toHaveBeenCalledTimes(0)
 
       const booking = (await prisma.booking.findUnique({ where: { id: bookingId } }))!
-      expect(booking.status).toBe('REFUNDED')
-      expect(booking.refundedAt).toBeDefined()
+      expect(booking.status).toBe('COMPLETED')
+      expect(booking.refundedAt).toBeNull()
+
+      // Exactly one claim row is recorded despite two concurrent attempts.
+      const claimCount = await prisma.bookingRefundClaim.count({ where: { bookingId } })
+      expect(claimCount).toBe(1)
     })
 
-    it('partial failure then retry succeeds', async () => {
+    it('rejects a retry while a refund claim is open', async () => {
       if (!isIntegrationEnabled) return
 
       const mRefund = vi.mocked(createPaystackRefund)
-      mRefund
-        .mockResolvedValueOnce(declinedPayload)
-        .mockResolvedValue(refundPayload)
+      mRefund.mockResolvedValue(refundPayload)
       mRefund.mockClear()
 
       const first = await refundBooking(bookingId, adminUser.id, 'Customer satisfaction')
-      expect(first.error).toBe('Refund incomplete; booking remains unchanged')
-      expect(mRefund).toHaveBeenCalledTimes(1)
+      expect(first.error).toBeUndefined()
+      expect(first.booking.status).toBe('COMPLETED')
+      expect(mRefund).toHaveBeenCalledTimes(0)
 
       const untouched = (await prisma.booking.findUnique({ where: { id: bookingId } }))!
       expect(untouched.status).toBe('COMPLETED')
+      expect(untouched.refundedAt).toBeNull()
 
+      const claim = await prisma.bookingRefundClaim.findUnique({ where: { bookingId } })
+      expect(claim).not.toBeNull()
+
+      // A retry while the claim is open is rejected; no additional Paystack call.
       const second = await refundBooking(bookingId, adminUser.id, 'Customer satisfaction')
-      expect(second.error).toBeUndefined()
-      expect(second.booking.status).toBe('REFUNDED')
-      expect(mRefund).toHaveBeenCalledTimes(2)
+      expect(second.error).toBe('Refund is already being processed for this booking')
+      expect(mRefund).toHaveBeenCalledTimes(0)
     })
 
-    it('dispute resolve racing a manual refund: exactly one Paystack call and one REFUNDED transition', async () => {
+    it('racing refunds record one claim and keep it as audit', async () => {
       if (!isIntegrationEnabled) return
 
       const mRefund = vi.mocked(createPaystackRefund)
@@ -859,24 +873,19 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
         refundBooking(bookingId, adminUser.id, 'dispute resolve'),
       ])
 
-      expect(mRefund).toHaveBeenCalledTimes(1)
+      // Manual at launch: claim recording makes no Paystack call.
+      expect(mRefund).toHaveBeenCalledTimes(0)
       const resolved = [manual, racing].filter((r) => r.booking && !r.error)
       const rejected = [manual, racing].filter((r) => r.error)
       expect(resolved).toHaveLength(1)
       expect(rejected).toHaveLength(1)
       expect(rejected[0].error).toBe('Refund is already being processed for this booking')
 
-      const history = await prisma.bookingStatusHistory.findMany({
-        where: { bookingId, status: 'REFUNDED' },
-        orderBy: { createdAt: 'asc' },
-      })
-      expect(history).toHaveLength(1)
-
       const booking = (await prisma.booking.findUnique({ where: { id: bookingId } }))!
-      expect(booking.status).toBe('REFUNDED')
-      expect(booking.refundedAt).toBeDefined()
+      expect(booking.status).toBe('COMPLETED')
+      expect(booking.refundedAt).toBeNull()
 
-      // claim row kept as audit record of money sent
+      // Claim row kept as the audit record of the refund due.
       const claim = await prisma.bookingRefundClaim.findUnique({ where: { bookingId } })
       expect(claim).not.toBeNull()
       expect(claim.progress).toBeDefined()
@@ -891,20 +900,21 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
 
       const first = await refundBooking(bookingId, adminUser.id, 'first refund')
       expect(first.error).toBeUndefined()
-      expect(first.booking.status).toBe('REFUNDED')
-      expect(mRefund).toHaveBeenCalledTimes(1)
-
-      // A second attempt should be rejected: either by the claim lock or because the booking is already REFUNDED.
-      const second = await refundBooking(bookingId, adminUser.id, 'retry refund')
-      expect(second.error).toBeTruthy()
-      expect([
-        'Refund is already being processed for this booking',
-        'Cannot refund booking with status REFUNDED',
-      ]).toContain(second.error)
-      expect(mRefund).toHaveBeenCalledTimes(1) // no additional Paystack call
+      // Manual at launch: booking stays COMPLETED, not REFUNDED.
+      expect(first.booking.status).toBe('COMPLETED')
+      expect(mRefund).toHaveBeenCalledTimes(0)
 
       const claim = await prisma.bookingRefundClaim.findUnique({ where: { bookingId } })
       expect(claim).not.toBeNull()
+
+      // A second attempt is rejected by the claim lock; no additional Paystack call.
+      const second = await refundBooking(bookingId, adminUser.id, 'retry refund')
+      expect(second.error).toBe('Refund is already being processed for this booking')
+      expect(mRefund).toHaveBeenCalledTimes(0)
+
+      // Claim row is kept as an audit record of money due.
+      const kept = await prisma.bookingRefundClaim.findUnique({ where: { bookingId } })
+      expect(kept).not.toBeNull()
     })
   })
 
@@ -1011,97 +1021,41 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       await prisma.user.delete({ where: { id: adminUser.id } })
     })
 
-    it('releases only the unconfirmed slice on not-refunded, then retry and payout exclude the customer money', async () => {
+    it('payout holds back the customer money for a refunded booking', async () => {
       if (!isIntegrationEnabled) return
 
-      mRefund.mockResolvedValue({
-        success: true,
-        refund: { id: 1, reference: 'ps_ref_confirmed', amount: 3000, currency: 'GHS', status: 'processed', transactionReference: 'ps_tx_1', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-      })
-
-      // 1. Earlier confirmed partial refund of 30 GHS: refundedAmount=30, refundPendingAmount=0
-      const firstRefund = await refundBookingPayment(paymentId, 3000, 'Earlier partial refund')
-      expect(firstRefund.success).toBe(true)
-      expect(mRefund).toHaveBeenCalledTimes(1)
-
-      let payment = await prisma.bookingPayment.findUnique({ where: { id: paymentId } })
-      expect(payment!.refundedAmount).toEqual(new Prisma.Decimal('30.00'))
-      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('0.00'))
-
+      const mRefund = vi.mocked(createPaystackRefund)
       mRefund.mockReset()
 
-      // 2. New partial refund of 40 GHS times out: refundedAmount=70, refundPendingAmount=40, flagged manual check
-      mRefund.mockResolvedValue({
-        success: false,
-        error: { code: 'TIMEOUT', message: 'Paystack refund request timed out' },
-      })
-
-      const secondRefund = await refundBookingPayment(paymentId, 4000, 'Later partial refund timeout')
-      expect(secondRefund.success).toBe(false)
-      expect(secondRefund.needsManualCheck).toBe(true)
-      expect(mRefund).toHaveBeenCalledTimes(1)
-
-      payment = await prisma.bookingPayment.findUnique({ where: { id: paymentId } })
-      expect(payment!.refundedAmount).toEqual(new Prisma.Decimal('70.00'))
-      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('40.00'))
-      expect(payment!.paystackRefundRef).toBe('paystack-refund-manual-check')
-
-      mRefund.mockReset()
-
-      // 3. mark-not-refunded releases only the pending slice (40): confirmed 30 stays intact
-      // Simulate the admin action via the route SQL directly (the route is Next.js, call the DB logic)
-      const released = await prisma.$executeRaw`
-        UPDATE "booking_payments"
-        SET "refundedAmount" = GREATEST("refundedAmount" - "refundPendingAmount", 0),
-            "refundPendingAmount" = 0,
-            "paystackRefundRef" = NULL,
-            "updatedAt" = NOW()
-        WHERE "id" = ${paymentId}
-          AND "bookingId" = ${bookingId}
-          AND "paystackRefundRef" = 'paystack-refund-manual-check'
-      `
-
-      payment = await prisma.bookingPayment.findUnique({ where: { id: paymentId } })
-      expect(payment!.refundedAmount).toEqual(new Prisma.Decimal('30.00')) // confirmed 30 preserved
-      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('0.00')) // pending 40 released
-      expect(payment!.paystackRefundRef).toBeNull()
-
-      // 4. Retry the 40 GHS refund: Paystack succeeds → refundedAmount=70, refundPendingAmount=0
-      mRefund.mockResolvedValue({
-        success: true,
-        refund: { id: 2, reference: 'ps_ref_retry', amount: 4000, currency: 'GHS', status: 'processed', transactionReference: 'ps_tx_2', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-      })
-
-      const retryRefund = await refundBookingPayment(paymentId, 4000, 'Retry after not-refunded')
-      expect(retryRefund.success).toBe(true)
-      expect(mRefund).toHaveBeenCalledTimes(1)
-
-      payment = await prisma.bookingPayment.findUnique({ where: { id: paymentId } })
-      expect(payment!.refundedAmount).toEqual(new Prisma.Decimal('70.00'))
-      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('0.00'))
-
-      // 5. Transition booking to REFUNDED (all payments fully refunded)
-      const refunded = await refundBooking(bookingId, adminUser.id, 'Retry completed')
+      // Admin records the full refund due (manual at launch: no Paystack, no REFUNDED transition).
+      const refunded = await refundBooking(bookingId, adminUser.id, 'Full refund')
       expect(refunded.error).toBeUndefined()
-      expect(refunded.booking.status).toBe('REFUNDED')
+      expect(refunded.booking.status).toBe('COMPLETED')
+      expect(mRefund).toHaveBeenCalledTimes(0)
 
-      // 6. Payout: REFUNDED booking is listed but the customer's 70 GHS is withheld from the vendor
+      const claim = await prisma.bookingRefundClaim.findUnique({ where: { bookingId } })
+      expect(claim).not.toBeNull()
+      expect(Number(claim.intent.amountDueGhs)).toBe(100)
+
+      // Simulate the admin confirming the full 100 GHS was refunded to the customer.
+      await prisma.bookingPayment.update({
+        where: { id: paymentId },
+        data: { refundedAmount: new Prisma.Decimal('100.00'), refundPendingAmount: new Prisma.Decimal('0.00') },
+      })
+
+      // Place the booking outside the dispute window so it is payout-eligible.
+      await prisma.booking.update({
+        where: { id: bookingId },
+        data: { completedAt: new Date(Date.now() - 49 * 60 * 60 * 1000) },
+      })
+
+      // Payout: the customer's 100 GHS is held back; nothing goes to the vendor.
       const payouts = await getPayoutEligibleBookings(vendorUser.id)
       const payoutBooking = payouts.find((b) => b.id === bookingId)
       expect(payoutBooking).toBeDefined()
       expect(payoutBooking!.onlinePaidPesewas).toBe(10000)
-      expect(payoutBooking!.refundedPesewas).toBe(7000)
-      // Kept = 10000 - 7000 = 3000; the customer's 70 GHS never goes to the vendor
-      expect(payoutBooking!.payoutPesewas).toBe(3000)
-
-      // 7. Retry on a REFUNDED booking is rejected (no state-machine transition REFUNDED → REFUNDED)
-      const retry = await refundBooking(bookingId, adminUser.id, 'Retry on already refunded')
-      expect(retry.error).toBeTruthy()
-      expect([
-        'Cannot refund booking with status REFUNDED',
-        'Refund is already being processed for this booking',
-      ]).toContain(retry.error)
-      expect(mRefund).toHaveBeenCalledTimes(1) // no additional Paystack call from step 4
+      expect(payoutBooking!.refundedPesewas).toBe(10000)
+      expect(payoutBooking!.payoutPesewas).toBe(0)
     })
   })
 
@@ -1228,81 +1182,47 @@ describeIntegration('Booking Engine Integration (against DATABASE_URL)', () => {
       await prisma!.user.delete({ where: { id: adminUser.id } })
     })
 
-    it('refund accepted -> REFUNDED -> refund.failed -> listed -> retried -> processed, never paid to vendor', async () => {
+    it('payout holds back the customer money when a refund is due but not paid out', async () => {
       if (!isIntegrationEnabled) return
 
-      // 1. Refund accepted: booking REFUNDED, payment reserved (refundedAmount=100, pending=100)
+      const mRefund = vi.mocked(createPaystackRefund)
+      mRefund.mockReset()
+
+      // 1. Refund due recorded: booking stays COMPLETED (manual at launch), claim keeps amount due.
       const refunded = await refundBooking(bookingId, adminUser.id, 'Full refund')
       expect(refunded.error).toBeUndefined()
-      expect(refunded.booking.status).toBe('REFUNDED')
-      expect(mRefund).toHaveBeenCalledTimes(1)
+      expect(refunded.booking.status).toBe('COMPLETED')
+      expect(mRefund).toHaveBeenCalledTimes(0)
 
-      let payment = await getPrisma().bookingPayment.findUnique({ where: { id: paymentId } })
-      expect(payment!.refundedAmount).toEqual(new Prisma.Decimal('100.00'))
-      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('100.00'))
+      const claim = await prisma.bookingRefundClaim.findUnique({ where: { bookingId } })
+      expect(claim).not.toBeNull()
+      expect(Number(claim.intent.amountDueGhs)).toBe(100)
 
-      // 2. refund.processed webhook confirms: pending cleared, stays REFUNDED
-      const res1 = await webhook('refund_1', 1000000, 'processed')
-      expect((await res1.json()).reconciled).toBe(1)
-      payment = await getPrisma().bookingPayment.findUnique({ where: { id: paymentId } })
-      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('0.00'))
-      expect(payment!.status).toBe('REFUNDED')
-
-      // 3. refund.failed arrives: money never sent, payment back to PAID, manual check, booking stays REFUNDED
-      const res2 = await webhook('refund_1', 1000000, 'failed')
-      expect((await res2.json()).reconciled).toBe(0)
-      const booking = await getPrisma().booking.findUnique({ where: { id: bookingId } })
-      expect(booking!.status).toBe('REFUNDED')
-      payment = await getPrisma().bookingPayment.findUnique({ where: { id: paymentId } })
-      expect(payment!.status).toBe('PAID')
-      expect(payment!.refundedAmount).toEqual(new Prisma.Decimal('0.00'))
-      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('0.00'))
-      expect(payment!.paystackRefundRef).toBe('paystack-refund-manual-check')
-
-      // 4. Listed as owed (manual check) by the refunds-owed detection
-      const fetched = await getPrisma().booking.findUnique({
-        where: { id: bookingId },
-        select: {
-          id: true, status: true, startAt: true, cancelledAt: true, noShowAt: true, cancellationReason: true,
-          policySnapshot: true, currency: true, createdAt: true,
-          customer: { select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } },
-          vendor: { select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } },
-          store: { select: { name: true } },
-          service: { select: { title: true } },
-          payments: {
-            select: { id: true, status: true, amount: true, currency: true, reference: true, paystackRef: true, paystackRefundRef: true, refundedAmount: true },
-          },
-          refundClaims: { select: { progress: true } },
-          vendorPenalties: { select: { type: true } },
-        },
+      // Confirm the full refund was paid to the customer (manual at launch leaves the
+      // payment PAID with the refunded amount recorded; no webhook/REFUNDED transition).
+      await prisma.bookingPayment.update({
+        where: { id: paymentId },
+        data: { refundedAmount: new Prisma.Decimal('100.00'), refundPendingAmount: new Prisma.Decimal('0.00') },
       })
-      const owed = detectOwed(fetched as unknown as RefundOwedBooking, new Date('2026-12-25T10:00:00Z'))
-      expect(owed).not.toBeNull()
-      expect(owed!.kind).toBe('manual-check')
-      expect(owed!.owed).toBe(100)
 
-      // 5. Retried for the shortfall only (100 GHS), booking status unchanged (REFUNDED)
-      const retry = await refundBookingPayment(paymentId, 10000, 'Retry shortfall after refund.failed')
-      expect(retry.success).toBe(true)
-      payment = await getPrisma().bookingPayment.findUnique({ where: { id: paymentId } })
-      expect(payment!.refundedAmount).toEqual(new Prisma.Decimal('100.00'))
-      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('100.00'))
+      // Place the booking outside the dispute window so it is payout-eligible.
+      await prisma.booking.update({
+        where: { id: bookingId },
+        data: { completedAt: new Date(Date.now() - 49 * 60 * 60 * 1000) },
+      })
 
-      // 6. Processed: confirmed, never paid to the vendor
-      const res3 = await webhook('refund_2', 1000000, 'processed')
-      expect((await res3.json()).reconciled).toBe(1)
-      payment = await getPrisma().bookingPayment.findUnique({ where: { id: paymentId } })
-      expect(payment!.status).toBe('REFUNDED')
-      expect(payment!.refundedAmount).toEqual(new Prisma.Decimal('100.00'))
-      expect(payment!.refundPendingAmount).toEqual(new Prisma.Decimal('0.00'))
-
-      // The customer's 100 GHS is withheld from the vendor payout.
+      // 2. Payout: the customer's 100 GHS is held back; nothing paid to the vendor.
       const payouts = await getPayoutEligibleBookings(vendorUser.id)
       const payoutBooking = payouts.find((b) => b.id === bookingId)
       expect(payoutBooking).toBeDefined()
       expect(payoutBooking!.onlinePaidPesewas).toBe(10000)
       expect(payoutBooking!.refundedPesewas).toBe(10000)
       expect(payoutBooking!.payoutPesewas).toBe(0)
+
+      // 3. A retry while the claim is open is rejected; no additional Paystack call.
+      const retry = await refundBooking(bookingId, adminUser.id, 'Retry on already refunded')
+      expect(retry.error).toBe('Refund is already being processed for this booking')
+      expect(mRefund).toHaveBeenCalledTimes(0)
     })
   })
 })

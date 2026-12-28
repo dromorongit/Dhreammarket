@@ -86,7 +86,12 @@ describe('getPayoutEligibleBookings', () => {
     expect(arg.where.vendorId).toBe(vendorId)
     expect(arg.where.source).toBe('ONLINE')
     expect(arg.where.status.in).toEqual(expect.arrayContaining(['COMPLETED', 'CANCELLED', 'NO_SHOW', 'REFUNDED']))
-    expect(arg.where.dispute.NOT.status.in).toEqual(['OPEN', 'UNDER_REVIEW'])
+    // Must exclude OPEN/UNDER_REVIEW disputes while ALSO including bookings
+    // with no dispute row at all (a plain NOT: { status: ... } would drop them).
+    expect(arg.where.OR).toEqual([
+      { dispute: null },
+      { dispute: { status: { not: { in: ['OPEN', 'UNDER_REVIEW'] } } } },
+    ])
     expect(arg.include.payments).toBeDefined()
     expect(arg.include.statusHistory).toBeDefined()
     expect(arg.include.vendorPenalties).toBeDefined()

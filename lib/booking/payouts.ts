@@ -60,11 +60,14 @@ export async function getPayoutEligibleBookings(vendorId: string): Promise<Payou
       vendorId,
       status: { in: ['COMPLETED', 'CANCELLED', 'NO_SHOW', 'REFUNDED'] },
       source: 'ONLINE',
-      dispute: {
-        NOT: {
-          status: { in: ['OPEN', 'UNDER_REVIEW'] },
-        },
-      },
+      // Include bookings with no dispute row as well as bookings whose dispute
+      // is closed. A plain `NOT: { status: ... }` on the relation wrongly
+      // requires a dispute row to exist (LEFT JOIN ... IS NOT NULL), which
+      // would drop every dispute-free COMPLETED/REFUNDED booking.
+      OR: [
+        { dispute: null },
+        { dispute: { status: { not: { in: ['OPEN', 'UNDER_REVIEW'] } } } },
+      ],
     },
     include: {
       payments: {
