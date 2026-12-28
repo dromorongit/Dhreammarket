@@ -215,47 +215,23 @@ export interface RefundApplicationOptions {
 }
 
 /**
- * Initiate Paystack refunds for the computed amount, paying out of paid and
- * not-yet-refunded payments until the computed amount is covered. The booking
- * only moves to REFUNDED once Paystack confirms via the existing webhook flow.
+ * Record the computed refund as an amount due (intent) without calling Paystack.
+ * Refunds are manual at launch: the booking only moves to REFUNDED when an admin
+ * marks it refunded via the mark-refunded endpoint.
  */
 export async function applyComputedRefund(options: RefundApplicationOptions): Promise<{
   result: ComputeRefundResult
-  applied: number // pesewas actually sent to Paystack
+  applied: number // pesewas recorded as due
   skipped: boolean
   error?: string
 }> {
-  const { booking, action, now, reason, refundBookingPayment } = options
+  const { booking, action, now, reason } = options
   const result = computeRefund(booking, action, now)
 
   if (action === 'RESCHEDULE' || result.refundAmount.isZero()) {
     return { result, applied: 0, skipped: true }
   }
 
-  let remaining = result.refundAmount
-  let appliedPesewas = 0
-
-  for (const payment of booking.payments ?? []) {
-    if (!payment || remaining.isZero()) break
-    if (payment.status !== 'PAID') continue
-
-    const amount = new Prisma.Decimal(payment.amount)
-    const alreadyRefunded = payment.refundedAmount ? new Prisma.Decimal(payment.refundedAmount) : new Prisma.Decimal(0)
-    const paymentPayable = amount.minus(alreadyRefunded)
-    if (!paymentPayable.gt(0)) continue
-
-    const chunk = remaining.lessThan(paymentPayable) ? remaining : paymentPayable
-    const amountPesewas = ghsToPesewas(chunk)
-    if (amountPesewas <= 0) continue
-
-    const refundResult = await refundBookingPayment(payment.id, amountPesewas, reason)
-    if (!refundResult.success) {
-      return { result, applied: appliedPesewas, skipped: false, error: `Refund failed for payment ${payment.id}: ${refundResult.error}` }
-    }
-
-    appliedPesewas += amountPesewas
-    remaining = remaining.minus(chunk)
-  }
-
-  return { result, applied: appliedPesewas, skipped: false }
+  const amountPesewas = ghsToPesewas(result.refundAmount)
+  return { result, applied: amountPesewas, skipped: false }
 }

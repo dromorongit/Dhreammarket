@@ -17,20 +17,16 @@ import {
 import { getDisputeWindowHours, getDisputeResponseHours } from '@/lib/feature-flags'
 import { calculateBookingDeposit, buildPolicySnapshot } from './deposit'
 import {
-  applyComputedRefund,
   getMaxReschedules,
   getPolicyFields,
   hoursBeforeStart,
   minutesSinceStart,
+  paidNotRefunded,
   type RefundAction,
   type RefundInputBooking,
 } from './policy'
 import {
   claimRefundBooking,
-  updateRefundClaimProgress,
-  releaseRefundClaim,
-  emptyProgress,
-  type RefundClaimProgress,
 } from './refund-guard'
 
 async function writeStatusHistory(
@@ -556,7 +552,7 @@ export async function cancelBooking(
         status: true,
         startAt: true,
         policySnapshot: true,
-        slot: { select: { startAt: true } },
+        slot: { select: { startAt: true, service: { select: { title: true } } } },
         payments: { select: { id: true, status: true, amount: true, refundedAmount: true } },
       },
     })
@@ -617,13 +613,19 @@ export async function cancelBooking(
       return result
     }
 
+    // Record the amount due in the refund claim intent. Refunds are manual at
+    // launch: no Paystack call, no transition to REFUNDED here. Admins are
+    // notified and mark the refund separately via the mark-refunded endpoint.
     const action: RefundAction = role === 'VENDOR' ? 'VENDOR_CANCEL' : 'CUSTOMER_CANCEL'
-    const { refundBookingPayment } = await import('./payments')
     const refundReason = reason || (role === 'CUSTOMER' ? 'Cancelled by customer' : 'Cancelled by vendor')
+
+    const payable = paidNotRefunded(booking.payments as any)
+    const amountDueGhs = Number(payable.toNumber())
 
     const claimToken = `refund-${bookingId}-${randomUUID()}`
     const intent = {
       outcome: 'CANCEL',
+      amountDueGhs,
       reason: refundReason,
       claimToken,
       claimedAt: new Date().toISOString(),
@@ -631,25 +633,6 @@ export async function cancelBooking(
     const claim = await claimRefundBooking(bookingId, intent)
     if (!claim.claimed) {
       logInfo('Cancellation refund already being processed for this booking', { bookingId, action })
-      return result
-    }
-
-    const refund = await applyComputedRefund({
-      booking,
-      action,
-      now: new Date(),
-      reason: refundReason,
-      refundBookingPayment: (paymentId, amountPesewas, refundReason) =>
-        refundBookingPayment(paymentId, amountPesewas, refundReason, perf),
-    })
-
-    if (refund.error) {
-      await releaseRefundClaim(bookingId)
-      logError('Cancellation refund initiation failed', new Error(refund.error), {
-        bookingId,
-        action,
-        applied: refund.applied,
-      })
       return result
     }
 
@@ -678,8 +661,32 @@ export async function cancelBooking(
       }
     })
 
+    if (booking.customerId) {
+      await createNotification(
+        booking.customerId,
+        NotificationType.BOOKING_CANCELLED,
+        'Cancellation Recorded',
+        `Your booking for "${booking.slot?.service?.title || 'service'}" has been cancelled. A refund of GHS ${amountDueGhs.toFixed(2)} is due and will be processed.`
+      )
+    }
+    if (booking.vendorId) {
+      await createNotification(
+        booking.vendorId,
+        NotificationType.BOOKING_CANCELLED,
+        'Cancellation Recorded',
+        `A booking for your service "${booking.slot?.service?.title || 'service'}" has been cancelled. A refund of GHS ${amountDueGhs.toFixed(2)} is due and will be processed.`
+      )
+    }
+
+    await createNotification(
+      'system',
+      NotificationType.SYSTEM_ALERT,
+      'Refund Due',
+      `Booking ${booking.id} (${booking.customerId ? booking.customerId : 'unknown customer'}): GHS ${amountDueGhs.toFixed(2)} refund due for ${refundReason}.`
+    )
+
     perf?.markPrismaEnd(prismaPerfStart)
-    logInfo('Booking cancelled', { bookingId, action, role, refundPct: refund.result.refundPct, refund: refund.result.refundAmount.toString() })
+    logInfo('Booking cancelled', { bookingId, action, role, amountDueGhs })
     return result
   } catch (error) {
     perf?.markPrismaEnd(prismaPerfStart)
@@ -850,11 +857,16 @@ export async function markNoShow(
       return result
     }
 
-    const { refundBookingPayment } = await import('./payments')
+    // Record the amount due in the refund claim intent. Refunds are manual at
+    // launch: no Paystack call, no transition to REFUNDED here. Admins are
+    // notified and mark the refund separately via the mark-refunded endpoint.
+    const payable = paidNotRefunded(booking.payments as any)
+    const amountDueGhs = Number(payable.toNumber())
 
     const claimToken = `refund-${bookingId}-${randomUUID()}`
     const intent = {
-      outcome: 'NO_SHOW',
+      outcome: action,
+      amountDueGhs,
       reason: 'Customer did not show up',
       claimToken,
       claimedAt: new Date().toISOString(),
@@ -862,21 +874,6 @@ export async function markNoShow(
     const claim = await claimRefundBooking(bookingId, intent)
     if (!claim.claimed) {
       logInfo('No-show refund already being processed for this booking', { bookingId, action })
-      return result
-    }
-
-    const refund = await applyComputedRefund({
-      booking,
-      action,
-      now: new Date(),
-      reason: 'Customer did not show up',
-      refundBookingPayment: (paymentId, amountPesewas, reason) =>
-        refundBookingPayment(paymentId, amountPesewas, reason, perf),
-    })
-
-    if (refund.error) {
-      await releaseRefundClaim(bookingId)
-      logError('No-show refund initiation failed', new Error(refund.error), { bookingId, action, applied: refund.applied })
       return result
     }
 
@@ -900,12 +897,27 @@ export async function markNoShow(
         booking.customerId,
         NotificationType.BOOKING_CANCELLED,
         'Booking Marked as No-Show',
-        `Your booking for "${booking.slot?.service?.title || 'service'}" was marked as no-show.`
+        `Your booking for "${booking.slot?.service?.title || 'service'}" was marked as no-show. A refund of GHS ${amountDueGhs.toFixed(2)} is due and will be processed.`
+      )
+    }
+    if (booking.vendorId) {
+      await createNotification(
+        booking.vendorId,
+        NotificationType.BOOKING_CANCELLED,
+        'Booking Marked as No-Show',
+        `A booking for your service "${booking.slot?.service?.title || 'service'}" was marked as no-show. A refund of GHS ${amountDueGhs.toFixed(2)} is due and will be processed.`
       )
     }
 
+    await createNotification(
+      'system',
+      NotificationType.SYSTEM_ALERT,
+      'Refund Due',
+      `Booking ${booking.id}: GHS ${amountDueGhs.toFixed(2)} refund due for no-show (${action}).`
+    )
+
     perf?.markPrismaEnd(prismaPerfStart)
-    logInfo('Booking marked no-show', { bookingId, vendorId, action, refundPct: refund.result.refundPct })
+    logInfo('Booking marked no-show', { bookingId, vendorId, action, amountDueGhs })
     return result
   } catch (error) {
     perf?.markPrismaEnd(prismaPerfStart)
@@ -1498,35 +1510,21 @@ export async function refundBooking(
       return { booking: null, error: `Cannot refund booking with status ${booking.status}` }
     }
 
-    const context: TransitionContext = {
-      booking: {
-        id: booking.id,
-        status: booking.status as any,
-        slotId: booking.slotId,
-        customerId: booking.customerId,
-        vendorId: booking.vendorId,
-        startAt: booking.startAt,
-        source: booking.source,
-        checkedInAt: booking.checkedInAt,
-        slot: booking.slot as any,
-      },
-      actorId: adminId,
-      actorRole: 'ADMIN',
-    }
-
-    const validation = validateTransition(booking.status as any, 'REFUNDED', 'ADMIN', context)
-    if (!validation.valid) {
-      return { booking: null, error: validation.error }
-    }
-
     const paidPayments = booking.payments?.filter((p) => p.status === 'PAID') || []
     if (paidPayments.length === 0) {
       return { booking: null, error: 'No paid payments to refund' }
     }
 
+    // Record the amount due in the refund claim intent. Refunds are manual at
+    // launch: no Paystack call, no transition to REFUNDED here. The admin marks
+    // the refund separately via the mark-refunded endpoint.
+    const payable = paidNotRefunded(booking.payments as any)
+    const amountDueGhs = Number(payable.toNumber())
+
     const claimToken = `refund-${bookingId}-${randomUUID()}`
     const intent = {
       outcome: 'REFUND',
+      amountDueGhs,
       reason,
       claimToken,
       claimedAt: new Date().toISOString(),
@@ -1537,109 +1535,33 @@ export async function refundBooking(
       return { booking: null, error: 'Refund is already being processed for this booking' }
     }
 
-    const { refundBookingPayment } = await import('./payments')
-
-    const progress: RefundClaimProgress = emptyProgress(
-      paidPayments.reduce((sum, p) => sum + (Math.round(Number(p.amount) * 100) - Math.round(Number(p.refundedAmount ?? 0) * 100)), 0)
-    )
-    if (claim.existingProgress) {
-      progress.refunds = claim.existingProgress.refunds
-      progress.refundLeft = claim.existingProgress.refundLeft
-      progress.complete = claim.existingProgress.complete
-    }
-
-    const refundedIds = new Set(progress.refunds.map((r) => r.paymentId))
-
-    let allSucceeded = true
-    for (const payment of paidPayments) {
-      if (refundedIds.has(payment.id)) continue
-      const amountPesewas = Math.round(Number(payment.amount) * 100)
-      const refundedPesewas = Math.round(Number(payment.refundedAmount ?? 0) * 100)
-      const remaining = amountPesewas - refundedPesewas
-      if (remaining <= 0) continue
-      const result = await refundBookingPayment(payment.id, remaining, reason, perf)
-      progress.refunds.push({
-        paymentId: payment.id,
-        amountPesewas: remaining,
-        online: !!payment.paystackRef,
-        success: result.success,
-        error: result.error,
-      })
-      refundedIds.add(payment.id)
-      if (!result.success) {
-        allSucceeded = false
-        progress.refundLeft -= remaining
-      } else {
-        progress.refundLeft -= remaining
-      }
-      await updateRefundClaimProgress(bookingId, progress)
-    }
-
-    if (!allSucceeded || progress.refundLeft > 0) {
-      progress.complete = false
-      await updateRefundClaimProgress(bookingId, progress)
-      await releaseRefundClaim(bookingId)
-      return { booking: null, error: 'Refund incomplete; booking remains unchanged' }
-    }
-
-    // All refunds accepted: transition to REFUNDED, stamp refundedAt and write
-    // the status history row in one transaction. Never release the booking slot
-    // here (a refund does not free a past booking's slot).
-    const updatedBooking = await getPrisma().$transaction(async (tx) => {
-      const updated = await tx.booking.update({
-        where: { id: bookingId },
-        data: {
-          status: 'REFUNDED',
-          refundedAt: new Date(),
-        },
-        include: {
-          slot: { select: { id: true, startAt: true, endAt: true } },
-          service: { select: { id: true, title: true } },
-          customer: { select: { id: true, email: true } },
-          vendor: { select: { id: true, email: true } },
-        },
-      })
-
-      await writeStatusHistory(
-        tx,
-        bookingId,
-        booking.status,
-        'REFUNDED',
-        adminId,
-        'ADMIN',
-        `Admin refund: ${reason}`,
-        { reason }
-      )
-
-      return updated
-    })
-
-    progress.complete = true
-    await updateRefundClaimProgress(bookingId, progress)
-
     if (booking.customerId) {
       await createNotification(
         booking.customerId,
         NotificationType.BOOKING_CANCELLED,
-        'Refund Initiated',
-        `A refund has been initiated for your booking "${booking.slot?.service?.title || 'service'}". Reason: ${reason}`
+        'Refund Will Be Processed',
+        `A refund of GHS ${amountDueGhs.toFixed(2)} has been recorded for your booking "${booking.slot?.service?.title || 'service'}". Reason: ${reason}. It will be processed by an admin.`
       )
     }
 
     await createNotification(
       booking.vendorId,
       NotificationType.BOOKING_CANCELLED,
-      'Refund Initiated',
-      `A refund has been initiated for booking "${booking.slot?.service?.title || 'service'}". Reason: ${reason}`
+      'Refund Will Be Processed',
+      `A refund of GHS ${amountDueGhs.toFixed(2)} has been recorded for booking "${booking.slot?.service?.title || 'service'}". Reason: ${reason}.`
+    )
+
+    await createNotification(
+      'system',
+      NotificationType.SYSTEM_ALERT,
+      'Refund Due',
+      `Booking ${booking.id}: GHS ${amountDueGhs.toFixed(2)} admin refund due (${reason}).`
     )
 
     perf?.markPrismaEnd(prismaPerfStart)
-    logInfo('Booking refunded', { bookingId, adminId, reason })
-    return { booking: updatedBooking }
+    logInfo('Booking refund recorded (manual at launch)', { bookingId, adminId, reason, amountDueGhs })
+    return { booking }
   } catch (error) {
-    await releaseRefundClaim(bookingId).catch(() => {
-      // ignore
-    })
     perf?.markPrismaEnd(prismaPerfStart)
     logError('Error refunding booking', error)
     return { booking: null, error: 'Failed to refund booking' }
@@ -1687,11 +1609,16 @@ export async function declineBooking(
       return { booking: null, error: 'No paid deposit to refund' }
     }
 
-    const { refundBookingPayment } = await import('./payments')
+    // Record the amount due in the refund claim intent. Refunds are manual at
+    // launch: no Paystack call. Booking is set to CANCELLED and the slot is
+    // released so nobody can accept it later. Admins mark the refund separately.
+    const payable = paidNotRefunded(booking.payments as any)
+    const amountDueGhs = Number(payable.toNumber())
 
     const claimToken = `refund-${bookingId}-${randomUUID()}`
     const intent = {
       outcome: 'DECLINE',
+      amountDueGhs,
       reason,
       claimToken,
       claimedAt: new Date().toISOString(),
@@ -1699,36 +1626,6 @@ export async function declineBooking(
     const claim = await claimRefundBooking(bookingId, intent)
     if (!claim.claimed) {
       return { booking: null, error: 'Refund is already being processed for this booking' }
-    }
-
-    const progress: RefundClaimProgress = emptyProgress(
-      paidPayments.reduce((sum, p) => sum + Math.round(Number(p.amount) * 100), 0)
-    )
-    const refundedIds = new Set<string>()
-
-    let allSucceeded = true
-    for (const payment of paidPayments) {
-      if (refundedIds.has(payment.id)) continue
-      const amountPesewas = Math.round(Number(payment.amount) * 100)
-      const result = await refundBookingPayment(payment.id, amountPesewas, reason, perf)
-      progress.refunds.push({
-        paymentId: payment.id,
-        amountPesewas,
-        online: !!payment.paystackRef,
-        success: result.success,
-        error: result.error,
-      })
-      refundedIds.add(payment.id)
-      if (!result.success) {
-        allSucceeded = false
-      }
-    }
-
-    if (!allSucceeded) {
-      progress.complete = false
-      await updateRefundClaimProgress(bookingId, progress)
-      await releaseRefundClaim(bookingId)
-      return { booking: null, error: 'Refund incomplete; booking remains unchanged' }
     }
 
     const txResult = await getPrisma().$transaction(async (tx) => {
@@ -1743,9 +1640,9 @@ export async function declineBooking(
       const updated = await tx.booking.update({
         where: { id: bookingId },
         data: {
-          status: 'REFUNDED',
+          status: 'CANCELLED',
           cancelledAt: new Date(),
-          refundedAt: new Date(),
+          refundedAt: null,
           cancellationReason: `Declined by vendor: ${reason}`,
         },
         include: {
@@ -1760,7 +1657,7 @@ export async function declineBooking(
         tx,
         bookingId,
         booking.status,
-        'REFUNDED',
+        'CANCELLED',
         vendorId,
         'VENDOR',
         `Declined by vendor: ${reason}`,
@@ -1770,15 +1667,12 @@ export async function declineBooking(
       return updated
     })
 
-    progress.complete = true
-    await updateRefundClaimProgress(bookingId, progress)
-
     if (booking.customerId) {
       await createNotification(
         booking.customerId,
         NotificationType.BOOKING_CANCELLED,
         'Booking Declined',
-        `Your booking request for "${booking.slot?.service?.title || 'service'}" was declined by the vendor. Your deposit has been refunded. Reason: ${reason}`
+        `Your booking request for "${booking.slot?.service?.title || 'service'}" was declined by the vendor. A refund of GHS ${amountDueGhs.toFixed(2)} is due and will be processed. Reason: ${reason}`
       )
     }
 
@@ -1786,11 +1680,18 @@ export async function declineBooking(
       booking.vendorId,
       NotificationType.BOOKING_CANCELLED,
       'Booking Declined',
-      `You declined the booking request for "${booking.slot?.service?.title || 'service'}". The customer's deposit has been refunded.`
+      `You declined the booking request for "${booking.slot?.service?.title || 'service'}". A refund of GHS ${amountDueGhs.toFixed(2)} is due and will be processed.`
+    )
+
+    await createNotification(
+      'system',
+      NotificationType.SYSTEM_ALERT,
+      'Refund Due',
+      `Booking ${booking.id}: GHS ${amountDueGhs.toFixed(2)} refund due for decline (${reason}).`
     )
 
     perf?.markPrismaEnd(prismaPerfStart)
-    logInfo('Booking declined by vendor', { bookingId, vendorId, reason })
+    logInfo('Booking declined by vendor', { bookingId, vendorId, reason, amountDueGhs })
     return { booking: txResult }
   } catch (error) {
     perf?.markPrismaEnd(prismaPerfStart)

@@ -414,23 +414,21 @@ describe('refundBookingPayment', () => {
   beforeEach(() => {
     resetMocks()
     mocks.bookingPaymentFindUnique.mockResolvedValue(mockPayment({ status: 'PAID', paystackRef: 'PS-abc123' }))
-    mocks.createPaystackRefund.mockResolvedValue({ success: true, refund: { id: 1, reference: 'REF-123', amount: 5000, status: 'processed' } })
     mocks.bookingPaymentUpdate.mockResolvedValue({})
     mocks.bookingUpdate.mockResolvedValue({})
     mocks.bookingSlotUpdate.mockResolvedValue({})
     mocks.executeRaw.mockResolvedValue([{ id: 'payment_1' }])
   })
 
-  it('processes full refund successfully', async () => {
+  it('processes refund successfully without calling Paystack', async () => {
     const result = await refundBookingPayment('payment_1', 5000, 'Customer request')
 
     expect(result.success).toBe(true)
-    expect(mocks.createPaystackRefund).toHaveBeenCalledWith('PS-abc123', 5000)
-    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'payment_1' }, data: { paystackRefundRef: 'REF-123' } })
-    )
+    expect(mocks.createPaystackRefund).not.toHaveBeenCalled()
+    expect(mocks.bookingPaymentUpdate).not.toHaveBeenCalled()
     expect(mocks.bookingUpdate).not.toHaveBeenCalled()
     expect(mocks.bookingSlotUpdate).not.toHaveBeenCalled()
+    expect(result.needsManualCheck).toBeUndefined()
   })
 
   it('rejects when payment not found', async () => {
@@ -458,200 +456,40 @@ describe('refundBookingPayment', () => {
     expect(result.error).toBe('Refund amount exceeds payment amount')
   })
 
-  it('rejects when Paystack refund fails', async () => {
-    mocks.createPaystackRefund.mockResolvedValue({ success: false, error: { message: 'Refund failed' } })
+  it('rejects when refund amount exceeds remaining', async () => {
+    mocks.bookingPaymentFindUnique.mockResolvedValue(mockPayment({
+      status: 'PAID',
+      amount: '100.00',
+      refundedAmount: '80.00',
+    }))
 
-    const result = await refundBookingPayment('payment_1', 5000, 'Test')
+    const result = await refundBookingPayment('payment_1', 3000, 'Test')
 
     expect(result.success).toBe(false)
-    expect(result.error).toBe('Refund failed')
+    expect(result.error).toBe('Refund amount exceeds remaining refundable amount')
   })
 
-  it('processes partial refund without cancelling booking', async () => {
-    const result = await refundBookingPayment('payment_1', 2500, 'Partial refund')
-
-    expect(result.success).toBe(true)
-    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'payment_1' }, data: { paystackRefundRef: 'REF-123' } })
-    )
-    expect(mocks.bookingUpdate).not.toHaveBeenCalled()
-    expect(mocks.bookingSlotUpdate).not.toHaveBeenCalled()
-  })
-
-  it('sends refund notification', async () => {
+  it('sends refund will be processed notification', async () => {
     await refundBookingPayment('payment_1', 5000, 'Test')
 
     expect(mocks.notificationCreate).toHaveBeenCalledWith(
       'customer_1',
       'BOOKING_CANCELLED',
-      'Refund Initiated',
-      'A refund of 50 GHS has been initiated for your booking. It will be completed once processed by the payment provider.'
+      'Refund Will Be Processed',
+      expect.stringContaining('will be processed')
     )
   })
 
-  it('rolls back the reservation only when Paystack definitely rejects the refund', async () => {
-    mocks.createPaystackRefund.mockResolvedValue({
-      success: false,
-      error: { code: 'API_ERROR', message: 'Refund declined', httpStatus: 422, messageSource: 'PAYSTACK' },
-    })
-    mocks.executeRaw.mockResolvedValue([{ id: 'payment_1' }])
+  it('does not send notification when no customer', async () => {
+    mocks.bookingPaymentFindUnique.mockResolvedValue(mockPayment({
+      status: 'PAID',
+      paystackRef: 'PS-abc123',
+      booking: { customerId: null },
+    }))
 
     const result = await refundBookingPayment('payment_1', 5000, 'Test')
 
-    expect(result.success).toBe(false)
-    expect(result.error).toBe('Refund declined')
-    expect(result.needsManualCheck).toBeUndefined()
-    expect(mocks.createPaystackRefund).toHaveBeenCalledTimes(1)
-    // Reservation rolled back: both refundedAmount and refundPendingAmount decremented.
-    const rollbackCall = mocks.executeRaw.mock.calls.find((c: any) => {
-      const sql = (c[0] as any)?.strings?.join('') ?? ''
-      return typeof sql === 'string' && sql.includes('GREATEST("refundedAmount" -') && sql.includes('GREATEST("refundPendingAmount" -')
-    })
-    expect(rollbackCall).toBeTruthy()
-    expect(mocks.bookingPaymentUpdate).not.toHaveBeenCalled()
-  })
-
-  it('keeps the reservation and marks manual check on Paystack timeout, never re-sends', async () => {
-    mocks.createPaystackRefund.mockResolvedValue({
-      success: false,
-      error: { code: 'TIMEOUT', message: 'Paystack refund request timed out' },
-    })
-
-    const result = await refundBookingPayment('payment_1', 5000, 'Test')
-
-    expect(result.success).toBe(false)
-    expect(result.needsManualCheck).toBe(true)
-    expect(mocks.createPaystackRefund).toHaveBeenCalledTimes(1)
-    // Reservation kept: only the initial reservation query ran, no rollback.
-    expect(mocks.executeRaw).toHaveBeenCalledTimes(1)
-    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'payment_1' }, data: { paystackRefundRef: 'paystack-refund-manual-check' } })
-    )
-  })
-
-  it('keeps the reservation and marks manual check on a network error, never re-sends', async () => {
-    mocks.createPaystackRefund.mockResolvedValue({
-      success: false,
-      error: { code: 'NETWORK_ERROR', message: 'connect ECONNREFUSED' },
-    })
-
-    const result = await refundBookingPayment('payment_1', 5000, 'Test')
-
-    expect(result.success).toBe(false)
-    expect(result.needsManualCheck).toBe(true)
-    expect(mocks.createPaystackRefund).toHaveBeenCalledTimes(1)
-    expect(mocks.executeRaw).toHaveBeenCalledTimes(1)
-    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { paystackRefundRef: 'paystack-refund-manual-check' } })
-    )
-  })
-
-  it('keeps the reservation and marks manual check on an unclear/generic Paystack response', async () => {
-    mocks.createPaystackRefund.mockResolvedValue({
-      success: false,
-      error: { code: 'API_ERROR', message: 'Refund failed', httpStatus: 500, messageSource: 'GENERIC' },
-    })
-
-    const result = await refundBookingPayment('payment_1', 5000, 'Test')
-
-    expect(result.success).toBe(false)
-    expect(result.needsManualCheck).toBe(true)
-    expect(mocks.createPaystackRefund).toHaveBeenCalledTimes(1)
-    expect(mocks.executeRaw).toHaveBeenCalledTimes(1)
-    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { paystackRefundRef: 'paystack-refund-manual-check' } })
-    )
-  })
-
-  it('keeps the reservation and marks manual check on a Paystack 5xx rejection, never re-sends', async () => {
-    mocks.createPaystackRefund.mockResolvedValue({
-      success: false,
-      error: { code: 'API_ERROR', message: 'Refund failed', httpStatus: 500, messageSource: 'PAYSTACK' },
-    })
-
-    const result = await refundBookingPayment('payment_1', 5000, 'Test')
-
-    expect(result.success).toBe(false)
-    expect(result.needsManualCheck).toBe(true)
-    expect(mocks.createPaystackRefund).toHaveBeenCalledTimes(1)
-    expect(mocks.executeRaw).toHaveBeenCalledTimes(1)
-    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { paystackRefundRef: 'paystack-refund-manual-check' } })
-    )
-  })
-
-  it('keeps the reservation and marks manual check on Paystack 429 and 408, never re-sends', async () => {
-    for (const httpStatus of [429, 408]) {
-      vi.clearAllMocks()
-      mocks.bookingPaymentFindUnique.mockResolvedValue(mockPayment({ status: 'PAID', paystackRef: 'PS-abc123' }))
-      mocks.executeRaw.mockResolvedValue([{ id: 'payment_1' }])
-      mocks.createPaystackRefund.mockResolvedValue({
-        success: false,
-        error: { code: 'API_ERROR', message: 'Refund failed', httpStatus, messageSource: 'PAYSTACK' },
-      })
-
-      const result = await refundBookingPayment('payment_1', 5000, 'Test')
-
-      expect(result.success).toBe(false)
-      expect(result.needsManualCheck).toBe(true)
-      expect(mocks.createPaystackRefund).toHaveBeenCalledTimes(1)
-      expect(mocks.executeRaw).toHaveBeenCalledTimes(1)
-      expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({ data: { paystackRefundRef: 'paystack-refund-manual-check' } })
-      )
-    }
-  })
-
-  it('never re-sends to Paystack when a refund is already pending manual check', async () => {
-    mocks.bookingPaymentFindUnique.mockResolvedValue(
-      mockPayment({ status: 'PAID', paystackRef: 'PS-abc123', paystackRefundRef: 'paystack-refund-manual-check' })
-    )
-
-    const result = await refundBookingPayment('payment_1', 5000, 'Test')
-
-    expect(result.success).toBe(false)
-    expect(result.needsManualCheck).toBe(true)
-    expect(mocks.createPaystackRefund).not.toHaveBeenCalled()
-    expect(mocks.executeRaw).not.toHaveBeenCalled()
-  })
-
-  it('reserves both refundedAmount and refundPendingAmount when initiating a refund', async () => {
-    await refundBookingPayment('payment_1', 5000, 'Customer request')
-
-    const reserveCall = mocks.executeRaw.mock.calls.find((c: any) => {
-      const sql = (c[0] as any)?.strings?.join('') ?? ''
-      return typeof sql === 'string' && sql.includes('"refundPendingAmount" = "refundPendingAmount" +')
-    })
-    expect(reserveCall).toBeTruthy()
-  })
-
-  it('keeps both refundedAmount and refundPendingAmount when Paystack accepts (acceptance is not confirmation)', async () => {
-    await refundBookingPayment('payment_1', 5000, 'Customer request')
-
-    // After acceptance, only the paystackRefundRef update runs; no reset of refundPendingAmount.
-    const refundPendingResetCall = mocks.bookingPaymentUpdate.mock.calls.find((c: any) => {
-      const data = c[0]?.data ?? {}
-      return data.refundPendingAmount === 0
-    })
-    expect(refundPendingResetCall).toBeUndefined()
-    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'payment_1' }, data: { paystackRefundRef: 'REF-123' } })
-    )
-  })
-
-  it('releases both refundedAmount and refundPendingAmount when Paystack fails', async () => {
-    mocks.createPaystackRefund.mockResolvedValue({
-      success: false,
-      error: { code: 'API_ERROR', message: 'Refund failed', httpStatus: 422, messageSource: 'PAYSTACK' },
-    })
-    mocks.executeRaw.mockResolvedValue([{ id: 'payment_1' }])
-
-    await refundBookingPayment('payment_1', 5000, 'Test')
-
-    const rollbackCall = mocks.executeRaw.mock.calls.find((c: any) => {
-      const sql = (c[0] as any)?.strings?.join('') ?? ''
-      return typeof sql === 'string' && sql.includes('GREATEST("refundedAmount" -') && sql.includes('GREATEST("refundPendingAmount" -')
-    })
-    expect(rollbackCall).toBeTruthy()
+    expect(result.success).toBe(true)
+    expect(mocks.notificationCreate).not.toHaveBeenCalled()
   })
 })

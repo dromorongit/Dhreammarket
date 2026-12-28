@@ -1,19 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
+import { Prisma } from '@prisma/client'
 import { requireAdmin } from '@/lib/adminAuth'
 import { rateLimit } from '@/lib/rate-limit'
-import { findTransitionRule, getActorFromRole } from '@/lib/booking/state-machine'
-import { refundBookingPayment } from '@/lib/booking/payments'
-import {
-  claimRefundBooking,
-  updateRefundClaimProgress,
-  releaseRefundClaim,
-  emptyProgress,
-  getRefundClaim,
-  refundMoneySent,
-  refundIntentChanged,
-  type RefundClaimProgress,
-} from '@/lib/booking/refund-guard'
+import { claimRefundBooking, getRefundClaim } from '@/lib/booking/refund-guard'
 import { createNotification } from '@/lib/notifications'
 import { NotificationType } from '@prisma/client'
 import { createAuditLog } from '@/lib/audit-log'
@@ -28,10 +18,6 @@ interface RouteParams {
 }
 
 type DisputeOutcome = 'CUSTOMER' | 'VENDOR' | 'SPLIT'
-
-function paymentRemaining(amount: unknown, refundedAmount: unknown): number {
-  return toPesewas(Number(amount)) - toPesewas(Number(refundedAmount ?? 0))
-}
 
 export async function POST(request: NextRequest, { params }: RouteParams) {
   const rateLimitCheck = rateLimit('admin-orders')(request)
@@ -121,22 +107,31 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Dispute has already been resolved' }, { status: 409 })
     }
 
-    const actorType = getActorFromRole(admin.role)
-
-    let targetStatus: 'REFUNDED' | 'COMPLETED'
-    if (outcome === 'CUSTOMER') {
-      targetStatus = 'REFUNDED'
-    } else {
-      targetStatus = 'COMPLETED'
+    // A claim row that already holds an intent and has money recorded cannot be
+    // re-opened with a different outcome, amount or percent.
+    const existingClaim = await getRefundClaim(bookingId)
+    const existingIntent = existingClaim?.intent as { outcome?: string; amountDueGhs?: number; amount?: number; percent?: number } | null
+    if (
+      existingClaim &&
+      existingIntent !== null &&
+      existingIntent.amountDueGhs !== undefined &&
+      (
+        existingIntent.outcome !== outcome ||
+        (amount !== undefined && Math.round(existingIntent.amountDueGhs * 100) !== toPesewas(amount)) ||
+        (percent !== undefined && existingIntent.percent !== percent)
+      )
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            'This dispute refund already has a different outcome, amount or percent recorded; it cannot be changed',
+        },
+        { status: 400 },
+      )
     }
 
-    const rule = findTransitionRule('DISPUTED', targetStatus, actorType)
-    if (!rule) {
-      return NextResponse.json({ error: `Transition DISPUTED -> ${targetStatus} not allowed for admin` }, { status: 409 })
-    }
-
-    const paidPayments = booking.payments.filter((p) => p.status === 'PAID')
-    const totalRemaining = totalRemainingPesewas(paidPayments as unknown as DisputePayment[])
+    const paidPayments = booking.payments.filter((p) => p.status === 'PAID') as unknown as DisputePayment[]
+    const totalRemaining = totalRemainingPesewas(paidPayments)
 
     const preview = computePreview({
       outcome,
@@ -152,30 +147,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     const intent = {
       outcome,
+      amountDueGhs: targetRefundPesewas / 100,
       amount,
       percent,
-      targetRefundPesewas,
       notes,
       claimToken,
       claimedAt: new Date().toISOString(),
-    }
-
-    // A claim row that already holds an intent and has sent money cannot be
-    // re-opened with a different outcome, amount or percent - lock or not.
-    const existingClaim = await getRefundClaim(bookingId)
-    if (
-      existingClaim &&
-      existingClaim.intent !== null &&
-      refundMoneySent(existingClaim.progress) &&
-      refundIntentChanged(existingClaim.intent, { outcome, amount, percent })
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            'This dispute refund already has a different outcome, amount or percent and money was sent; it cannot be changed',
-        },
-        { status: 400 },
-      )
     }
 
     const claim = await claimRefundBooking(bookingId, intent)
@@ -183,180 +160,103 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Dispute is already being resolved by another attempt' }, { status: 409 })
     }
 
-    // Re-read current payment state after claiming.
-    const claimedDispute = await getPrisma().bookingDispute.findUnique({
-      where: { id },
-      include: {
-        booking: {
-          include: {
-            payments: {
-              select: {
-                id: true,
-                status: true,
-                amount: true,
-                currency: true,
-                paystackRef: true,
-                refundedAmount: true,
-              },
-              orderBy: { createdAt: 'asc' },
-            },
-          },
-        },
-      },
-    })
-
-    if (!claimedDispute) {
-      await releaseRefundClaim(bookingId)
-      return NextResponse.json({ error: 'Dispute not found after claim' }, { status: 404 })
-    }
-
-    const claimedBooking = claimedDispute.booking
-    const paidPaymentsCurrent = claimedBooking.payments.filter((p) => p.status === 'PAID')
-
-    const progress: RefundClaimProgress = emptyProgress(targetRefundPesewas)
-    if (claim.existingProgress) {
-      progress.refunds = claim.existingProgress.refunds
-      progress.refundLeft = claim.existingProgress.refundLeft
-      progress.complete = claim.existingProgress.complete
-    }
-
-    let refundLeft = progress.refundLeft
-    if (refundLeft < 0) refundLeft = 0
-
-    const refundResults: {
-      paymentId: string
-      amountPesewas: number
-      online: boolean
-      success: boolean
-      error?: string
-    }[] = [...progress.refunds]
-
-    if (refundLeft > 0) {
-      for (const entry of paidPaymentsCurrent) {
-        if (refundLeft <= 0) break
-        const remaining = paymentRemaining(entry.amount, entry.refundedAmount)
-        if (remaining <= 0) continue
-        const amountPesewas = Math.min(remaining, refundLeft)
-        const online = !!entry.paystackRef
-        const result = await refundBookingPayment(
-          entry.id,
-          amountPesewas,
-          `Dispute resolved: ${outcome} - ${notes}`,
-          undefined,
-          !online
-        )
-        refundResults.push({
-          paymentId: entry.id,
-          amountPesewas,
-          online,
-          success: result.success,
-          error: result.error,
-        })
-        if (result.success) {
-          refundLeft -= amountPesewas
-          progress.refundLeft -= amountPesewas
-        }
-        await updateRefundClaimProgress(bookingId, {
-          refunds: refundResults,
-          refundLeft,
-          complete: refundLeft === 0,
-        })
-      }
-    }
-
-    const complete =
-      refundLeft === 0 && (refundResults.length === 0 || refundResults.every((r) => r.success))
-
-    if (!complete) {
-      progress.complete = false
-      await updateRefundClaimProgress(bookingId, progress)
-      await releaseRefundClaim(bookingId)
-      return NextResponse.json(
-        {
-          error: 'Refund incomplete; booking remains in dispute',
-          refunded: targetRefundPesewas - refundLeft,
-          target: targetRefundPesewas,
-          refunds: refundResults,
-        },
-        { status: 409 }
-      )
-    }
-
-    // Full target refunded: resolve booking and dispute, then clear the claim.
+    const actorType = 'ADMIN'
     const now = new Date()
+
+    // Determine target booking status:
+    // - CUSTOMER: stays DISPUTED until admin marks refunded (then REFUNDED)
+    // - SPLIT: COMPLETED, stays COMPLETED
+    // - VENDOR: COMPLETED
+    let targetStatus: 'DISPUTED' | 'COMPLETED'
+    if (outcome === 'CUSTOMER') {
+      targetStatus = 'DISPUTED'
+    } else {
+      targetStatus = 'COMPLETED'
+    }
+
+    const bookingIdNonNull = bookingId as string
+
     const updateData: Record<string, unknown> = {
       status: targetStatus,
     }
-    if (targetStatus === 'COMPLETED' && !claimedBooking.completedAt) {
+    if (targetStatus === 'COMPLETED' && !booking.completedAt) {
       updateData.completedAt = now
     }
-    if (targetStatus === 'REFUNDED') {
-      updateData.refundedAt = now
-    }
 
-    const updatedBooking = await getPrisma().booking.update({
-      where: { id: claimedBooking.id },
-      data: updateData,
-      include: {
-        customer: { select: { id: true, email: true } },
-        vendor: { select: { id: true, email: true } },
-      },
-    })
+    const disputeStatus =
+      outcome === 'CUSTOMER' ? 'RESOLVED_CUSTOMER'
+        : outcome === 'VENDOR' ? 'RESOLVED_VENDOR'
+        : 'RESOLVED_SPLIT'
 
-    await getPrisma().bookingStatusHistory.create({
-      data: {
-        bookingId: claimedBooking.id,
-        status: targetStatus,
-        changedBy: admin.userId,
-        actorType,
-        notes: `Dispute resolved: ${outcome}. ${notes}`,
-        metadata: {
-          outcome,
-          totalRefundPesewas: targetRefundPesewas,
-          refunds: refundResults,
-          disputeId: dispute.id,
+    const updatedBooking = await getPrisma().$transaction(async (tx) => {
+      const updated = await tx.booking.update({
+        where: { id: bookingIdNonNull },
+        data: updateData,
+        include: {
+          customer: { select: { id: true, email: true } },
+          vendor: { select: { id: true, email: true } },
         },
-      },
+      })
+
+      await tx.bookingStatusHistory.create({
+        data: {
+          bookingId: bookingIdNonNull,
+          status: targetStatus,
+          changedBy: admin.userId,
+          actorType,
+          notes: `Dispute resolved: ${outcome}. ${notes}`,
+          metadata: {
+            outcome,
+            totalRefundPesewas: targetRefundPesewas,
+            disputeId: dispute.id,
+          },
+        },
+      })
+
+      await tx.bookingDispute.update({
+        where: { id },
+        data: {
+          status: disputeStatus,
+          adminNotes: notes ?? null,
+          resolution: outcome,
+          resolvedAt: now,
+          description: null,
+        },
+      })
+
+      return updated
     })
 
-    await getPrisma().bookingDispute.update({
-      where: { id },
-      data: {
-        status: outcome === 'CUSTOMER' ? 'RESOLVED_CUSTOMER' : outcome === 'VENDOR' ? 'RESOLVED_VENDOR' : 'RESOLVED_SPLIT',
-        adminNotes: notes,
-        resolution: outcome,
-        resolvedAt: now,
-        description: null,
-      },
-    })
-
-    progress.complete = true
-    await updateRefundClaimProgress(bookingId, progress)
-    // keep the claim row as an audit record of money sent
-
-    if (claimedBooking.customerId) {
+    if (booking.customerId) {
       await createNotification(
-        claimedBooking.customerId,
+        booking.customerId,
         NotificationType.DISPUTE_RESOLVED,
         'Dispute Resolved',
-        `Your dispute for booking "${claimedBooking.id}" has been resolved: ${outcome}. ${notes}`
+        `Your dispute for booking "${booking.id}" has been resolved: ${outcome}. ${notes}`
       )
     }
-    if (claimedBooking.vendorId) {
+    if (booking.vendorId) {
       await createNotification(
-        claimedBooking.vendorId,
+        booking.vendorId,
         NotificationType.DISPUTE_RESOLVED,
         'Dispute Resolved',
-        `The dispute for booking "${claimedBooking.id}" has been resolved: ${outcome}. ${notes}`
+        `The dispute for booking "${booking.id}" has been resolved: ${outcome}. ${notes}`
       )
     }
+
+    await createNotification(
+      'system',
+      NotificationType.SYSTEM_ALERT,
+      'Refund Due',
+      `Booking ${booking.id}: GHS ${(targetRefundPesewas / 100).toFixed(2)} refund due for dispute ${outcome}.`
+    )
 
     await createAuditLog({
       userId: admin.userId,
       userRole: admin.role,
       action: 'DISPUTE_RESOLVED',
       entityType: 'BOOKING',
-      entityId: claimedBooking.id,
+      entityId: bookingId,
       beforeData: { status: booking.status, disputeStatus: dispute.status },
       afterData: { status: targetStatus, outcome, totalRefundPesewas: targetRefundPesewas, notes },
     })
@@ -369,14 +269,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       totalRefundPesewas: targetRefundPesewas,
       refunded: targetRefundPesewas,
       target: targetRefundPesewas,
-      refunds: refundResults,
       booking: updatedBooking,
     })
   } catch (error) {
     if (bookingId) {
-      await releaseRefundClaim(bookingId).catch(() => {
-        // ignore
-      })
+      // no claim release needed: claim row is kept as audit record
     }
     logError('Dispute resolution failed', error)
     return NextResponse.json({ error: 'Failed to resolve dispute' }, { status: 500 })

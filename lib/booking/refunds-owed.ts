@@ -1,5 +1,4 @@
-import { computeRefund, paidNotRefunded, toDecimal, type RefundAction } from './policy'
-import { PAYSTACK_REFUND_MANUAL_CHECK } from './payments'
+import { computeRefund, getPolicyFields, hoursBeforeStart, paidNotRefunded, toDecimal, type RefundAction } from './policy'
 import { Prisma } from '@prisma/client'
 
 export type { RefundAction }
@@ -37,7 +36,7 @@ export type RefundOwedBooking = {
   } | null
   store: { name: string } | null
   payments: RefundOwedPayment[]
-  refundClaims: Array<{ progress: Prisma.JsonValue | null }>
+  refundClaims: Array<{ intent: Prisma.JsonValue | null; progress: Prisma.JsonValue | null }>
   vendorPenalties: Array<{ type: string }>
 }
 
@@ -51,15 +50,11 @@ export type OwedBooking = {
   customerName: string
   vendorName: string
   storeName: string
-  owed: number // GHS, computed from the booking's policy snapshot, never the full deposit
+  owed: number // GHS, amount due (intent overrides policy)
   payable: number // GHS, paid and not yet refunded
-  reserved: number // GHS, the amount still held in a timed-out reservation (manual check only)
   detection: string // how this booking was detected as still owed
-  kind: 'cancel' | 'no-show' | 'incomplete' | 'manual-check'
-  manualCheck: boolean
-  paymentId: string | null // the manual-check payment (manual check only)
-  reference: string | null // Paystack reference to verify manually (manual check only)
-  reason: string // prefilled reason for the admin retry
+  kind: 'cancel' | 'no-show' | 'incomplete'
+  reason: string
 }
 
 function nameOf(user: { id: string; email: string; profile: { firstName: string | null; lastName: string | null } } | null): string {
@@ -80,16 +75,10 @@ function claimIncomplete(booking: RefundOwedBooking): boolean {
   }) ?? false
 }
 
-function manualCheckPayment(booking: RefundOwedBooking): RefundOwedPayment | undefined {
-  return booking.payments?.find(
-    (payment) => payment.status === 'PAID' && payment.paystackRefundRef === PAYSTACK_REFUND_MANUAL_CHECK
-  )
-}
-
 /**
  * Compute the policy-owed refund for a booking without any status gating.
  * Owed = (policy % of the total originally paid) minus what was already
- * refunded or reserved, never below zero. The policy % comes from computeRefund
+ * refunded, never below zero. The policy % comes from computeRefund
  * (which already accounts for travel fees and non-refundable parts) and is
  * applied to the total originally paid, not just the remaining payable.
  */
@@ -112,41 +101,44 @@ export function computePolicyOwed({
   now: Date
 }): { owed: number; payable: number; refundPct: number } {
   const paidPayments = payments.filter((payment) => payment.status === 'PAID')
-  const result = computeRefund(
-    {
-      id: '',
-      storeId: '',
-      startAt,
-      policySnapshot,
-      payments: paidPayments,
-    },
-    action,
-    now
-  )
+  const policy = getPolicyFields(policySnapshot)
+  const hours = hoursBeforeStart({ startAt } as any, now)
+  const payable = paidNotRefunded(payments)
 
-  const totalPaid = paidPayments.reduce(
-    (sum, payment) => sum.plus(toDecimal(payment.amount)),
-    new Prisma.Decimal(0)
-  )
-  const alreadyRefunded = paidPayments.reduce(
-    (sum, payment) =>
-      sum.plus(payment.refundedAmount ? toDecimal(payment.refundedAmount) : new Prisma.Decimal(0)),
-    new Prisma.Decimal(0)
-  )
-  const owed = Math.max(0, Number(totalPaid.mul(result.refundPct).div(100).minus(alreadyRefunded).toNumber()))
-  const payable = Number(paidNotRefunded(paidPayments).toNumber())
-  return { owed, payable, refundPct: result.refundPct }
+  let refundPct = 0
+  switch (action) {
+    case 'CUSTOMER_CANCEL':
+      if (hours >= policy.cancelWindowHours) {
+        refundPct = policy.cancelRefundPct
+      } else if (hours >= policy.lateCancelWindowHours) {
+        refundPct = policy.lateCancelRefundPct
+      }
+      break
+    case 'VENDOR_CANCEL':
+      refundPct = 100
+      break
+    case 'CUSTOMER_NO_SHOW':
+      refundPct = policy.noShowRefundPct
+      break
+    case 'PROVIDER_NO_SHOW':
+      refundPct = policy.providerNoShowRefundPct
+      break
+  }
+
+  const owed = Math.max(0, Number(payable.mul(refundPct).div(100).toNumber()))
+  return { owed, payable: Number(payable.toNumber()), refundPct }
 }
 
 /**
  * Decide whether the customer is still owed a refund for one booking, and
  * explain how that was detected. The amount owed always follows the booking's
- * policy snapshot (a percentage of what was paid and not yet refunded), never
- * the full deposit. Returns null when nothing is owed.
+ * policy snapshot (a percentage of what was paid and not yet refunded), unless
+ * a dispute or admin figure in the claim intent overrides it. The amount can
+ * never go below what's already refunded. Returns null when nothing is owed.
  *
- * A payment flagged for a manual check in Paystack is detected in ANY booking
- * status (not just PENDING / CANCELLED / NO_SHOW), because the reservation is
- * kept and never re-sent to Paystack - an admin must resolve it manually.
+ * Listed in any booking status: a booking with an unpaid amount due appears
+ * regardless of whether it is CANCELLED, NO_SHOW, PENDING, DISPUTED,
+ * COMPLETED or REFUNDED (partially).
  */
 export function detectOwed(booking: RefundOwedBooking, now: Date = new Date()): OwedBooking | null {
   const payments = booking.payments ?? []
@@ -154,19 +146,28 @@ export function detectOwed(booking: RefundOwedBooking, now: Date = new Date()): 
   const payable = paidNotRefunded(paidPayments)
   const payableGhs = Number(payable.toNumber())
 
-  const manual = manualCheckPayment(booking)
-  const reference = manual ? (manual.reference ?? manual.paystackRef ?? null) : null
   const incomplete = claimIncomplete(booking)
 
-  let action: RefundAction
-  let detected: string
+  // Amount due is the total target: a dispute or admin figure in the claim
+  // intent overrides the policy computation. Can't go below what's already
+  // refunded.
+  let policyOwed = 0
+  let action: RefundAction | null = null
+  let detected = ''
 
-  if (manual) {
-    // The reservation is kept and never re-sent to Paystack; it is owed
-    // regardless of the booking's current status.
-    action = 'VENDOR_CANCEL'
-    detected = 'Payment flagged for manual check in Paystack – verify the reference before releasing funds'
-  } else if (booking.status === 'CANCELLED') {
+  const intentAmountDueGhs = booking.refundClaims?.[0]?.intent
+    ? typeof booking.refundClaims[0].intent === 'object' && booking.refundClaims[0].intent !== null && !Array.isArray(booking.refundClaims[0].intent)
+      && typeof (booking.refundClaims[0].intent as { amountDueGhs?: number }).amountDueGhs === 'number'
+      ? (booking.refundClaims[0].intent as { amountDueGhs: number }).amountDueGhs
+      : 0
+    : 0
+
+  const alreadyRefundedGhs = paidPayments.reduce(
+    (sum, payment) => sum + Number(payment.refundedAmount ?? 0),
+    0
+  )
+
+  if (booking.status === 'CANCELLED') {
     const reason = (booking.cancellationReason ?? '').trim()
     if (reason.startsWith('Declined by vendor') || reason === 'Cancelled by vendor') {
       action = 'VENDOR_CANCEL'
@@ -182,24 +183,38 @@ export function detectOwed(booking: RefundOwedBooking, now: Date = new Date()): 
       ? 'Provider no-show – 100% of the payable amount is due under the no-show policy'
       : 'Customer no-show – no-show refund percentage under the policy applies to the payable amount'
   } else if (booking.status === 'PENDING' && incomplete) {
-    // A decline or a timed-out / webhook-interrupted refund was started but
-    // never finished; the paid deposit (or its remaining part) is still owed.
     action = 'VENDOR_CANCEL'
     detected = 'Refund was started but never completed (decline, timeout or webhook) – the paid deposit is still owed'
-  } else {
+  } else if (intentAmountDueGhs > 0) {
+    // A refund claim intent exists with an amount due, regardless of status.
+    action = 'VENDOR_CANCEL'
+    detected = 'Refund amount due recorded in claim intent'
+  }
+
+  if (action) {
+    const refundAt = new Date(booking.cancelledAt ?? booking.noShowAt ?? now)
+    const { owed: policyOwedNum } = computePolicyOwed({
+      payments: paidPayments,
+      policySnapshot: booking.policySnapshot,
+      startAt: booking.startAt,
+      action,
+      now: refundAt,
+    })
+    policyOwed = policyOwedNum
+  }
+
+  // Amount due is the total target: a dispute or admin figure in the claim
+  // intent overrides the policy computation. It can't go below what's already
+  // refunded. Owed = amountDue - alreadyRefunded.
+  let amountDue = Math.max(0, intentAmountDueGhs || policyOwed)
+  amountDue = Math.max(amountDue, alreadyRefundedGhs)
+  const owed = Math.max(0, amountDue - alreadyRefundedGhs)
+
+  if (!Number.isFinite(owed) || owed <= 0) {
     return null
   }
 
-  const refundAt = new Date(booking.cancelledAt ?? booking.noShowAt ?? now)
-  const { owed } = computePolicyOwed({
-    payments: paidPayments,
-    policySnapshot: booking.policySnapshot,
-    startAt: booking.startAt,
-    action,
-    now: refundAt,
-  })
-
-  const base: Omit<OwedBooking, 'reserved'> = {
+  return {
     bookingId: booking.id,
     status: booking.status,
     currency: booking.currency,
@@ -211,31 +226,14 @@ export function detectOwed(booking: RefundOwedBooking, now: Date = new Date()): 
     storeName: booking.store?.name ?? '',
     owed,
     payable: payableGhs,
-    detection: detected,
-    kind: manual ? 'manual-check' : incomplete ? 'incomplete' : booking.status === 'NO_SHOW' ? 'no-show' : 'cancel',
-    manualCheck: !!manual,
-    paymentId: manual ? manual.id : null,
-    reference,
-    reason: `Admin retry refund: ${detected}`,
+    detection: detected || 'Amount due recorded in refund claim intent',
+    kind: incomplete ? 'incomplete' : booking.status === 'NO_SHOW' ? 'no-show' : 'cancel',
+    reason: `Admin retry refund: ${detected || 'amount due recorded'}`,
   }
-
-  // A payment flagged for a manual check is listed in ANY booking status, even
-  // when nothing is left to refund. A timed-out refund keeps its reservation,
-  // so the reserved amount is shown and an admin must resolve it manually.
-  if (manual) {
-    const reserved = Number(toDecimal(manual.refundedAmount ?? 0).toNumber())
-    return { ...base, reserved }
-  }
-
-  if (!Number.isFinite(owed) || owed <= 0) {
-    return null
-  }
-
-  return base as OwedBooking
 }
 
 /**
- * Detect every booking on the page where the customer is still owed money.
+ * Detect every booking where the customer is still owed money.
  * Results are newest first.
  */
 export function detectOwedBookings(bookings: RefundOwedBooking[], now?: Date): OwedBooking[] {

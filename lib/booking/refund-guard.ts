@@ -7,6 +7,7 @@ export const REFUND_CLAIM_TTL_MS = 10 * 60 * 1000
 export interface RefundClaimIntent {
   outcome: string
   amount?: number
+  amountDueGhs?: number
   percent?: number
   targetRefundPesewas?: number
   reason?: string

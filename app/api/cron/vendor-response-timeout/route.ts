@@ -5,10 +5,7 @@ import { createNotification } from '@/lib/notifications'
 import { NotificationType } from '@prisma/client'
 import { randomUUID } from 'crypto'
 import { getVendorResponseHours } from '@/lib/feature-flags'
-import {
-  claimRefundBooking,
-  releaseRefundClaim,
-} from '@/lib/booking/refund-guard'
+import { claimRefundBooking } from '@/lib/booking/refund-guard'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -22,13 +19,6 @@ function safeEqual(a: string, b: string): boolean {
   } catch {
     return false
   }
-}
-
-async function autoRefundBookingPayment(paymentId: string, paystackRef: string, amount: any) {
-  const { createPaystackRefund } = await import('@/lib/paystack')
-  const pesewas = Math.round(Number(amount) * 100)
-  const refundResult = await createPaystackRefund(paystackRef, pesewas)
-  return refundResult
 }
 
 export async function POST(request: NextRequest) {
@@ -87,8 +77,27 @@ export async function POST(request: NextRequest) {
         continue
       }
 
+      // Release the future slot so nobody can accept it later.
+      await getPrisma().bookingSlot.update({
+        where: { id: booking.slotId },
+        data: {
+          bookedCount: { decrement: booking.quantity },
+          status: 'AVAILABLE',
+        },
+      })
+
+      // Record the amount due in the refund claim intent. Refunds are manual at
+      // launch: no Paystack call. The booking stays CANCELLED; an admin marks
+      // the refund separately via the mark-refunded endpoint.
+      const payable = booking.payments.reduce(
+        (sum, p) => sum + Number(p.amount),
+        0
+      )
+      const amountDueGhs = payable / 100
+
       const refundClaim = await claimRefundBooking(booking.id, {
         outcome: 'VENDOR_TIMEOUT',
+        amountDueGhs,
         reason: `Vendor did not respond within ${vendorResponseHours} hours`,
         claimToken: `refund-${booking.id}-${randomUUID()}`,
         claimedAt: new Date().toISOString(),
@@ -98,60 +107,12 @@ export async function POST(request: NextRequest) {
         continue
       }
 
-      await getPrisma().bookingSlot.update({
-        where: { id: booking.slotId },
-        data: {
-          bookedCount: { decrement: booking.quantity },
-          status: 'AVAILABLE',
-        },
-      })
-
-      let allRefunded = true
-      for (const payment of booking.payments) {
-        if (payment.paystackRef) {
-          const refundResult = await autoRefundBookingPayment(payment.id, payment.paystackRef, payment.amount)
-          if (refundResult.success) {
-            await getPrisma().bookingPayment.update({
-              where: { id: payment.id },
-              data: {
-                status: 'REFUNDED',
-                refundedAmount: payment.amount,
-                paystackRefundRef: refundResult.refund?.id ? String(refundResult.refund.id) : undefined,
-              },
-            })
-          } else {
-            await getPrisma().bookingPayment.update({
-              where: { id: payment.id },
-              data: { status: 'FAILED' },
-            })
-            allRefunded = false
-          }
-        } else {
-          await getPrisma().bookingPayment.update({
-            where: { id: payment.id },
-            data: { status: 'FAILED' },
-          })
-          allRefunded = false
-        }
-      }
-
-      await getPrisma().booking.update({
-        where: { id: booking.id },
-        data: { status: 'REFUNDED', refundedAt: new Date() },
-      })
-
-      if (allRefunded) {
-        // keep the claim row as an audit record of money sent
-      } else {
-        await releaseRefundClaim(booking.id)
-      }
-
       if (booking.customerId) {
         await createNotification(
           booking.customerId,
           NotificationType.BOOKING_CANCELLED,
           'Booking Cancelled - Vendor Timeout',
-          `Your booking for "${booking.slot.service.title}" was cancelled because the vendor did not respond within ${vendorResponseHours} hours. Your deposit has been refunded.`
+          `Your booking for "${booking.slot.service.title}" was cancelled because the vendor did not respond within ${vendorResponseHours} hours. A refund of GHS ${amountDueGhs.toFixed(2)} is due and will be processed.`
         )
       }
 
@@ -159,7 +120,14 @@ export async function POST(request: NextRequest) {
         booking.vendorId,
         NotificationType.BOOKING_CANCELLED,
         'Booking Cancelled - Response Timeout',
-        `A booking for your service "${booking.slot.service.title}" was cancelled because you did not respond within ${vendorResponseHours} hours. The customer's deposit has been refunded.`
+        `A booking for your service "${booking.slot.service.title}" was cancelled because you did not respond within ${vendorResponseHours} hours. A refund of GHS ${amountDueGhs.toFixed(2)} is due and will be processed.`
+      )
+
+      await createNotification(
+        'system',
+        NotificationType.SYSTEM_ALERT,
+        'Refund Due',
+        `Booking ${booking.id}: GHS ${amountDueGhs.toFixed(2)} refund due for vendor timeout.`
       )
 
       timedOut++

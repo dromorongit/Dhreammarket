@@ -2,24 +2,22 @@ import { getPrisma } from '@/lib/prisma'
 import { getDisputeWindowHours } from '@/lib/feature-flags'
 import { getCommissionRate } from '@/lib/revenue'
 import { computeRefund, type RefundAction } from './policy'
-import { PAYSTACK_REFUND_MANUAL_CHECK } from './payments'
 import { decimalToNumber } from './types'
+import { detectOwedBookings, type RefundOwedBooking } from './refunds-owed'
 
 /**
- * Extract the intended refund target (pesewas) from a booking's refund claim
- * intent. The intent stores the amount in GHS (`amount`) or directly in
- * pesewas (`targetRefundPesewas`). Returns 0 when there is no claim or the
- * intent is not a refund.
+ * A booking is payout-eligible when it is COMPLETED, a customer-initiated late
+ * cancel, a customer no-show, or a REFUNDED booking only partly refunded; the
+ * dispute window has passed; there is no open dispute; it was paid online; and
+ * it is not already part of a payout.
+ *
+ * Kept share = online paid minus the larger of the amount due to the customer
+ * and the amount already refunded. A failed or pending refund never pays out
+ * to the vendor.
+ *
+ * Excluded: vendor cancels, provider no-shows, open disputes, and anything
+ * already in a payout.
  */
-function intendedRefundPesewasFromClaim(claims: Array<{ intent: unknown } | null> | undefined): number {
-  const claim = claims?.[0]
-  if (!claim || !claim.intent || typeof claim.intent !== 'object' || Array.isArray(claim.intent)) return 0
-  const intent = claim.intent as { amount?: number; targetRefundPesewas?: number; outcome?: string }
-  if (intent.outcome !== 'REFUND') return 0
-  if (typeof intent.targetRefundPesewas === 'number') return intent.targetRefundPesewas
-  if (typeof intent.amount === 'number') return Math.round(intent.amount * 100)
-  return 0
-}
 
 export interface PayoutEligibleBooking {
   id: string
@@ -41,19 +39,6 @@ export interface PayoutEligibleBooking {
   }>
 }
 
-/**
- * A booking is payout-eligible when it is COMPLETED, a customer-initiated late
- * cancel, a customer no-show, or a REFUNDED booking only partly refunded; the
- * dispute window has passed; there is no open dispute; it was paid online; and
- * it is not already part of a payout.
- *
- * Kept share = online paid minus the policy refund due to the customer (or
- * minus what was actually refunded, if more). A failed or pending refund never
- * pays out to the vendor.
- *
- * Excluded: vendor cancels, provider no-shows, offline/manual-check payments,
- * open disputes, and anything already in a payout.
- */
 export async function getPayoutEligibleBookings(vendorId: string): Promise<PayoutEligibleBooking[]> {
   const windowHours = getDisputeWindowHours()
   const windowMs = windowHours * 60 * 60 * 1000
@@ -105,9 +90,6 @@ export async function getPayoutEligibleBookings(vendorId: string): Promise<Payou
   const results: PayoutEligibleBooking[] = []
   for (const booking of bookings) {
     if (paidOutBookingIds.has(booking.id)) continue
-
-    // Money reserved for a refund pending manual check must never pay out.
-    if (booking.payments.some((p) => p.paystackRefundRef === PAYSTACK_REFUND_MANUAL_CHECK)) continue
 
     let terminalAt: Date | null = null
     let action: RefundAction | null = null
@@ -168,22 +150,24 @@ export async function getPayoutEligibleBookings(vendorId: string): Promise<Payou
       policyRefundDuePesewas = Math.round((onlinePaidPesewas * result.refundPct) / 100)
     }
 
-    // The customer is still owed up to the claim intent target (the refund the
-    // admin asked Paystack to send). A REFUNDED booking with 30 confirmed plus
-    // 20 failed (intent 50) must not pay the vendor the customer's 20. Use the
-    // intended target, not just "refunded > 0".
-    const intendedRefundPesewas = intendedRefundPesewasFromClaim(booking.refundClaims)
+    // Amount due is the total target: a dispute or admin figure overrides
+    // policy. Read from the claim intent if present. Can't go below what's
+    // already refunded.
+    const intentAmountPesewas = booking.refundClaims?.[0]?.intent
+      ? typeof booking.refundClaims[0].intent === 'object' && booking.refundClaims[0].intent !== null && !Array.isArray(booking.refundClaims[0].intent)
+        && typeof (booking.refundClaims[0].intent as { amountDueGhs?: number }).amountDueGhs === 'number'
+        ? Math.round((booking.refundClaims[0].intent as { amountDueGhs: number }).amountDueGhs * 100)
+        : 0
+      : 0
+    const amountDuePesewas = Math.max(intentAmountPesewas, policyRefundDuePesewas, refundedPesewas)
 
     // A REFUNDED booking whose refund was never actually confirmed
-    // (refundedAmount === 0 and no claim intent, e.g. a released/failed refund
-    // with no remaining intent) still owes the customer. Never pay the vendor
-    // until the refund lands.
-    if (booking.status === 'REFUNDED' && refundedPesewas === 0 && intendedRefundPesewas === 0) continue
+    // (refundedAmount === 0 and no claim intent) still owes the customer.
+    if (booking.status === 'REFUNDED' && refundedPesewas === 0 && intentAmountPesewas === 0) continue
 
-    // Kept share = online paid minus the policy refund due, minus the confirmed
-    // refunds, minus the intended-but-unconfirmed refund target. A failed or
-    // pending refund never pays out to the vendor.
-    const keptPesewas = Math.max(0, onlinePaidPesewas - Math.max(policyRefundDuePesewas, refundedPesewas, intendedRefundPesewas))
+    // Held back = larger of amount due and amount refunded.
+    const heldBackPesewas = Math.max(amountDuePesewas, refundedPesewas)
+    const keptPesewas = Math.max(0, onlinePaidPesewas - heldBackPesewas)
     const platformFeePesewas = Math.round(keptPesewas * commissionRate)
     const payoutPesewas = keptPesewas - platformFeePesewas
 

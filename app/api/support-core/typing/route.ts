@@ -4,11 +4,13 @@ import {
   isSupportCoreAccessAllowed,
   supportCoreNotFound,
   isSameOrigin,
-  isLoggedIn,
   getGuaranteedClientIp,
 } from '@/lib/support-core/proxy'
+import { resolveSupportIdentity, supportIdentityKey } from '@/lib/support-core/identity'
+import { checkRateLimit } from '@/lib/rate-limit'
 import { getTyping } from '@/lib/support-core/typing'
 import { guestRateLimit, isValidGuestTokenFormat } from '@/lib/support-core/guest-rate-limit'
+import { findOpenUserConversation } from '@/lib/support-core/user-ticket'
 
 export const dynamic = 'force-dynamic'
 
@@ -35,8 +37,28 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  if (isLoggedIn(request)) {
+  const identity = await resolveSupportIdentity(request)
+  if (identity.kind === 'denied') {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
+  if (identity.kind === 'user') {
+    const userKey = supportIdentityKey(identity)
+    if (userKey) {
+      const userRateLimit = checkRateLimit(`${userKey}:typing-get`, { windowMs: 60 * 1000, maxRequests: 120 })
+      if (!userRateLimit.success) {
+        const retryAfter = Math.ceil((userRateLimit.resetTime! - Date.now()) / 1000)
+        return NextResponse.json({ error: 'Too many requests' }, { status: 429, headers: { 'Retry-After': String(retryAfter) } })
+      }
+    }
+
+    const prisma = getPrisma()
+    const conversation = await findOpenUserConversation(prisma, identity.userId)
+    if (!conversation) {
+      return NextResponse.json({ typing: false })
+    }
+
+    return NextResponse.json(getTyping(conversation.ticketId))
   }
 
   const guestToken = guestCookie(request)

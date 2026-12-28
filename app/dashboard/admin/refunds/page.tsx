@@ -11,7 +11,6 @@ import { formatCurrency } from '@/lib/currency'
 import { getPrisma } from '@/lib/prisma'
 import { detectOwedBookings, type OwedBooking, type RefundOwedBooking } from '@/lib/booking/refunds-owed'
 import { RefundConfirmDialog } from './RefundConfirmDialog'
-import { ManualCheckActionDialog } from './ManualCheckActionDialog'
 export const dynamic = 'force-dynamic'
 
 function formatDate(value: string | Date | null): string {
@@ -34,8 +33,6 @@ function statusVariant(status: string): 'default' | 'success' | 'warning' | 'dan
 
 function kindVariant(kind: OwedBooking['kind']): 'default' | 'success' | 'warning' | 'danger' | 'info' {
   switch (kind) {
-    case 'manual-check':
-      return 'danger'
     case 'incomplete':
       return 'warning'
     case 'no-show':
@@ -101,7 +98,6 @@ export default async function AdminRefundsPage() {
 
   const owed = detectOwedBookings(bookings)
   const totalOwed = owed.reduce((sum, entry) => sum + entry.owed, 0)
-  const manualCheckCount = owed.filter((entry) => entry.manualCheck).length
 
   return (
     <div className="min-h-screen bg-slate-50 py-6 sm:py-12">
@@ -142,14 +138,8 @@ export default async function AdminRefundsPage() {
           </Card>
           <Card variant="outline" padding="md">
             <CardContent className="space-y-2">
-              <p className="text-xs text-slate-500">Manual check in Paystack</p>
-              <p className="text-lg font-bold text-slate-900">{manualCheckCount}</p>
-            </CardContent>
-          </Card>
-          <Card variant="outline" padding="md">
-            <CardContent className="space-y-2">
               <p className="text-xs text-slate-500">Status filter</p>
-              <p className="text-sm font-medium text-slate-900">Any status (manual check can appear in any booking status)</p>
+              <p className="text-sm font-medium text-slate-900">Any status</p>
             </CardContent>
           </Card>
         </div>
@@ -202,52 +192,21 @@ export default async function AdminRefundsPage() {
                     </p>
                     <p className="text-xs text-slate-500">
                       Of {formatCurrency(entry.payable)} paid and not yet refunded
-                      {entry.manualCheck && entry.reserved > 0 ? `, ${formatCurrency(entry.reserved)} reserved` : ''}
                     </p>
                   </div>
 
                   <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
                     <p className="text-xs font-medium text-slate-700 mb-1">How this was detected</p>
                     <p className="text-sm text-slate-600">{entry.detection}</p>
-                    {entry.manualCheck && entry.paymentId && (
-                      <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
-                        <p className="text-xs font-medium text-amber-800 mb-1">
-                          Manual check — do not resend to Paystack
-                        </p>
-                        <p className="text-xs font-mono text-amber-700 truncate sm:max-w-xs mb-1">
-                          {entry.reference}
-                        </p>
-                        <p className="text-xs text-amber-600 mb-3">
-                          Reserved: {formatCurrency(entry.reserved)}. Verify this reference in Paystack before
-                          releasing any funds.
-                        </p>
-                        <ManualCheckActionDialog
-                          bookingId={entry.bookingId}
-                          paymentId={entry.paymentId}
-                          reserved={entry.reserved}
-                          currency={entry.currency}
-                          action="refunded"
-                        />
-                        <ManualCheckActionDialog
-                          bookingId={entry.bookingId}
-                          paymentId={entry.paymentId}
-                          reserved={entry.reserved}
-                          currency={entry.currency}
-                          action="not-refunded"
-                        />
-                      </div>
-                    )}
                   </div>
 
-                  {!entry.manualCheck && (
-                    <RefundConfirmDialog
-                      bookingId={entry.bookingId}
-                      owed={entry.owed}
-                      currency={entry.currency}
-                      reason={entry.reason}
-                      detection={entry.detection}
-                    />
-                  )}
+                  <RefundConfirmDialog
+                    bookingId={entry.bookingId}
+                    owed={entry.owed}
+                    currency={entry.currency}
+                    reason={entry.reason}
+                    detection={entry.detection}
+                  />
                 </CardContent>
               </Card>
             ))}

@@ -2,15 +2,10 @@ import { getPrisma } from '@/lib/prisma'
 import { Prisma } from '@prisma/client'
 import { PerformanceLogger } from '@/lib/performance'
 import { logInfo, logError } from '@/lib/logger'
-import { verifyPaystackPayment, createPaystackRefund } from '@/lib/paystack'
+import { verifyPaystackPayment } from '@/lib/paystack'
 import { createNotification } from '@/lib/notifications'
 import { NotificationType } from '@prisma/client'
 import { BOOKING_STATUSES, type BookingPaymentInput, ghsToPesewas, pesewasToGhs, decimalToNumber } from './types'
-
-// Stored in paystackRefundRef when a refund could not be confirmed as accepted or
-// definitely rejected by Paystack. The reservation is kept (never rolled back) and
-// createPaystackRefund is never re-sent for such a payment - an admin must resolve it manually.
-export const PAYSTACK_REFUND_MANUAL_CHECK = 'paystack-refund-manual-check'
 
 export async function createBookingPayment(
   input: BookingPaymentInput,
@@ -314,158 +309,25 @@ export async function refundBookingPayment(
       return { success: false, error: 'Refund amount exceeds remaining refundable amount' }
     }
 
-    // Never re-send a refund already marked for a manual check.
-    if (payment.paystackRefundRef === PAYSTACK_REFUND_MANUAL_CHECK) {
-      return {
-        success: false,
-        error: 'Refund already pending manual check; do not retry',
-        needsManualCheck: true,
-      }
+    // Refunds are manual at launch: no Paystack call, no reservation, no pending
+    // amount. The amount due is recorded in booking_refund_claims.intent by the
+    // caller; this function only validates the payment and confirms the refund
+    // can be recorded against it.
+    if (payment.booking.customerId) {
+      await createNotification(
+        payment.booking.customerId,
+        NotificationType.BOOKING_CANCELLED,
+        'Refund Will Be Processed',
+        `A refund of ${decimalToNumber(refundAmountDecimal)} ${payment.currency} will be processed for your booking.`
+      )
     }
-
-    // Offline payments (cash, walk-in, WhatsApp) are recorded without calling Paystack.
-    if (offline || !payment.paystackRef) {
-      const reserved = await getPrisma().$transaction(async (tx) => {
-        const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-          UPDATE "booking_payments"
-          SET "refundedAmount" = "refundedAmount" + ${refundAmountDecimal},
-              "status" = CASE WHEN ("refundedAmount" + ${refundAmountDecimal}) >= "amount" THEN 'REFUNDED'::"PaymentStatus" ELSE "status" END,
-              "updatedAt" = NOW()
-          WHERE "id" = ${paymentId}
-            AND "status" = 'PAID'
-            AND ("amount" - "refundedAmount") >= ${refundAmountDecimal}
-          RETURNING "id"
-        `)
-        return rows.length > 0
-      })
-
-      if (!reserved) {
-        return { success: false, error: 'Refund amount exceeds remaining refundable amount' }
-      }
-
-      const updated = await getPrisma().bookingPayment.findUnique({ where: { id: paymentId }, select: { refundedAmount: true, amount: true } })
-      const newRefunded = updated?.refundedAmount ?? refundedAmountDecimal.add(refundAmountDecimal)
-
-      if (payment.booking.customerId) {
-        await createNotification(
-          payment.booking.customerId,
-          NotificationType.BOOKING_CANCELLED,
-          'Refund Recorded',
-          `A refund of ${decimalToNumber(refundAmountDecimal)} ${payment.currency} has been recorded for your booking.`
-        )
-      }
-
-      perf?.markPrismaEnd(prismaPerfStart)
-      logInfo('Offline booking refund recorded', { paymentId, amount, reason, refundedAmount: newRefunded.toString() })
-      return { success: true }
-    }
-
-    // Reserve the refundable amount atomically before calling Paystack to prevent double refunds.
-    const reserved = await getPrisma().$transaction(async (tx) => {
-      const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-        UPDATE "booking_payments"
-        SET "refundedAmount" = "refundedAmount" + ${refundAmountDecimal},
-            "refundPendingAmount" = "refundPendingAmount" + ${refundAmountDecimal},
-            "updatedAt" = NOW()
-        WHERE "id" = ${paymentId}
-          AND "status" = 'PAID'
-          AND ("amount" - "refundedAmount") >= ${refundAmountDecimal}
-        RETURNING "id"
-      `)
-      return rows.length > 0
-    })
-
-    if (!reserved) {
-      return { success: false, error: 'Refund amount exceeds remaining refundable amount' }
-    }
-
-    const refundResult = await createPaystackRefund(payment.paystackRef || payment.reference, amount)
-
-    if (refundResult.success) {
-      // Paystack accepted the refund. Keep the reservation; the refund.processed webhook
-      // finalizes it. Record the Paystack refund reference.
-      await getPrisma().bookingPayment.update({
-        where: { id: paymentId },
-        data: {
-          paystackRefundRef: refundResult.refund?.reference ?? null,
-        },
-      })
-
-      if (payment.booking.customerId) {
-        await createNotification(
-          payment.booking.customerId,
-          NotificationType.BOOKING_CANCELLED,
-          'Refund Initiated',
-          `A refund of ${decimalToNumber(refundAmountDecimal)} ${payment.currency} has been initiated for your booking. It will be completed once processed by the payment provider.`
-        )
-      }
-
-      perf?.markPrismaEnd(prismaPerfStart)
-      logInfo('Booking refund initiated', { paymentId, amount, reason, paystackRefundRef: refundResult.refund?.reference })
-      return { success: true }
-    }
-
-    const error = refundResult.error
-    // Roll back the reservation only when Paystack definitely rejected the refund
-    // (a parsed Paystack error message, i.e. messageSource === 'PAYSTACK', on a 4xx
-    // status that is not a transient client error). 5xx, 408 and 429 are not definite:
-    // keep the reservation, mark for manual check, and never re-send to Paystack.
-    const httpStatus = error?.httpStatus
-    const definitelyRejected =
-      error?.code === 'API_ERROR' &&
-      error?.messageSource === 'PAYSTACK' &&
-      typeof httpStatus === 'number' &&
-      httpStatus >= 400 &&
-      httpStatus < 500 &&
-      httpStatus !== 408 &&
-      httpStatus !== 429
-
-    if (definitelyRejected) {
-      await getPrisma().$transaction(async (tx) => {
-        await tx.$executeRaw(Prisma.sql`
-          UPDATE "booking_payments"
-          SET "refundedAmount" = GREATEST("refundedAmount" - ${refundAmountDecimal}, 0),
-              "refundPendingAmount" = GREATEST("refundPendingAmount" - ${refundAmountDecimal}, 0),
-              "updatedAt" = NOW()
-          WHERE "id" = ${paymentId}
-        `)
-      })
-      perf?.markPrismaEnd(prismaPerfStart)
-      logInfo('Booking refund rejected by Paystack, reservation rolled back', {
-        paymentId,
-        amount,
-        reason,
-        code: error.code,
-        message: error.message,
-        httpStatus: error.httpStatus,
-      })
-      return { success: false, error: error.message || 'Refund rejected by payment provider' }
-    }
-
-    // Timeout, network error, or unclear response: keep the reservation, mark for
-    // manual check, never re-send to Paystack.
-    await getPrisma().bookingPayment.update({
-      where: { id: paymentId },
-      data: { paystackRefundRef: PAYSTACK_REFUND_MANUAL_CHECK },
-    })
 
     perf?.markPrismaEnd(prismaPerfStart)
-    logInfo('Booking refund kept for manual check; not re-sent to Paystack', {
-      paymentId,
-      amount,
-      reason,
-      code: error?.code,
-      message: error?.message,
-      httpStatus: error?.httpStatus,
-    })
-    return {
-      success: false,
-      error: error?.message || 'Refund could not be confirmed; pending manual check',
-      needsManualCheck: true,
-    }
+    logInfo('Booking refund recorded (manual at launch)', { paymentId, amount, reason })
+    return { success: true }
   } catch (error) {
     perf?.markPrismaEnd(prismaPerfStart)
-    logError('Error initiating booking refund', error)
-    return { success: false, error: 'Failed to initiate refund' }
+    logError('Error recording booking refund', error)
+    return { success: false, error: 'Failed to record refund' }
   }
 }

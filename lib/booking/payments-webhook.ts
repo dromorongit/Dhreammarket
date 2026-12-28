@@ -1,16 +1,12 @@
 import { NextResponse } from 'next/server'
 import crypto from 'crypto'
 import { getPrisma } from '@/lib/prisma'
-import { verifyPaystackPayment, listPaystackRefunds } from '@/lib/paystack'
-import { PAYSTACK_REFUND_MANUAL_CHECK } from '@/lib/booking/payments'
+import { verifyPaystackPayment } from '@/lib/paystack'
 import { createNotification } from '@/lib/notifications'
 import { NotificationType } from '@prisma/client'
 import { logInfo, logError } from '@/lib/logger'
 import { getVendorResponseHours } from '@/lib/feature-flags'
-import {
-  claimRefundBooking,
-  releaseRefundClaim,
-} from '@/lib/booking/refund-guard'
+import { decimalToNumber } from './types'
 
 const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY
 
@@ -66,214 +62,15 @@ async function handleRefundWebhook(
     return NextResponse.json({ error: 'Missing transaction reference' }, { status: 400 })
   }
 
-  const listResult = await listPaystackRefunds(transactionReference)
-  if (!listResult.success) {
-    logError('[Booking Refund Webhook] Failed to list refunds', new Error(listResult.error?.message ?? 'unknown'))
-    return NextResponse.json({ error: 'Failed to list refunds' }, { status: 502 })
-  }
-
-  const paystackRefunds = listResult.refunds
-  if (paystackRefunds.length === 0) {
-    return NextResponse.json({ received: true, reconciled: 0 })
-  }
-
-  const payment = await getPrisma().bookingPayment.findFirst({
-    where: { paystackRef: transactionReference },
-    include: { booking: { include: { slot: { select: { service: { select: { title: true } } } } } } },
+  // Booking refunds are manual at launch. Webhooks only log; they change no
+  // amounts, no payment status, no booking status, and release no slots.
+  logInfo('[Booking Refund Webhook] Refund webhook received (no action)', {
+    event,
+    transactionReference,
+    data,
   })
 
-  if (!payment) {
-    logError('[Booking Refund Webhook] Payment not found for transaction', { transactionReference })
-    return NextResponse.json({ received: true, reconciled: 0 })
-  }
-
-  let reconciled = 0
-  let runningRefunded = asDecimal(payment.refundedAmount)
-  let runningPending = asDecimal(payment.refundPendingAmount)
-  let runningRef = payment.paystackRefundRef
-  for (const paystackRefund of paystackRefunds) {
-    const refundAmountGhs = pesewasToGhs(paystackRefund.amount)
-    // Confirm only the slice in this webhook: it must be positive and not more
-    // than the payment total. Anything else is ignored.
-    if (refundAmountGhs.lte(0) || refundAmountGhs.gt(payment.amount)) continue
-
-    const isProcessed = paystackRefund.status === 'processed'
-    const isFailed = ['failed', 'needs_attention'].includes(paystackRefund.status)
-    if (!isProcessed && !isFailed) continue
-
-    const paystackRefundId = String(paystackRefund.id)
-
-    if (isProcessed && runningPending.equals(0) && runningRef === paystackRefundId && runningRefunded.equals(refundAmountGhs)) continue
-
-    if (isProcessed) {
-      // Confirm ONLY the slice in this webhook, never the whole payment.
-      // `refundAmountGhs` is the amount Paystack says this refund sent. If the
-      // reservation already credits it (online refund flow: refundedAmount and
-      // refundPendingAmount both incremented by this slice on initiation), the
-      // pending slice is just cleared. Otherwise this webhook's amount is
-      // credited to refundedAmount.
-      //
-      // A partial refund therefore stays partial: the payment only moves to
-      // REFUNDED once the CUMULATIVE refunded amount covers the whole payment,
-      // so a 50 of 100 refund cannot show up as 100.
-      const cumulativeRefunded = runningRefunded.add(
-        runningPending.gt(0) && runningPending.equals(refundAmountGhs)
-          ? asDecimal(0)
-          : refundAmountGhs
-      )
-      const isFullyRefunded = cumulativeRefunded.gte(asDecimal(payment.amount))
-      const newRefunded = isFullyRefunded ? asDecimal(payment.amount) : cumulativeRefunded
-
-      // A 100% refund of the payment is indistinguishable from a partial one
-      // only by the total; when fully refunded the booking flips to REFUNDED.
-      await getPrisma().bookingPayment.update({
-        where: { id: payment.id },
-        data: {
-          status: isFullyRefunded ? 'REFUNDED' : 'PAID',
-          refundedAmount: newRefunded,
-          refundPendingAmount: new (require('@prisma/client').Prisma.Decimal)(0),
-          paystackRefundRef: paystackRefundId,
-        },
-      })
-
-      runningRefunded = newRefunded
-      runningPending = asDecimal(0)
-      runningRef = paystackRefundId
-
-      if (isFullyRefunded) {
-        const booking = await getPrisma().booking.findUnique({
-          where: { id: payment.bookingId },
-          select: { status: true, slotId: true, quantity: true, customerId: true },
-        })
-
-        if (booking) {
-          await getPrisma().booking.update({
-            where: { id: payment.bookingId },
-            data: { status: 'REFUNDED', refundedAt: new Date() },
-          })
-
-          const slotReleasedStatuses = ['CANCELLED', 'REFUNDED']
-          if (!slotReleasedStatuses.includes(booking.status)) {
-            await getPrisma().bookingSlot.update({
-              where: { id: booking.slotId },
-              data: { bookedCount: { decrement: booking.quantity }, status: 'AVAILABLE' },
-            })
-          }
-        }
-
-        if (payment.booking.customerId) {
-          await createNotification(
-            payment.booking.customerId,
-            NotificationType.BOOKING_CANCELLED,
-            'Refund Processed',
-            `A refund of ${newRefunded.toString()} ${payment.currency} has been processed for your booking.`
-          )
-        }
-      }
-
-      reconciled++
-    } else if (isFailed) {
-      const failedAmount = pesewasToGhs(paystackRefund.amount ?? 0)
-
-      // Roll back ONLY this refund's slice: the money never moved, so nothing
-      // is ever added to refundedAmount. A refund.failed for a booking already
-      // REFUNDED is the stranded case - the booking was marked REFUNDED when
-      // Paystack accepted, but the refund failed, so the customer is still owed
-      // the confirmed/pending shortfall. Flag it for the manual-check queue so
-      // it is listed (and thus retryable) instead of hiding behind REFUNDED.
-      const bookingAlreadyRefunded = payment.booking?.status === 'REFUNDED'
-
-      const stillUnpaid = payment.status === 'PAID'
-      // keep the payment PAID/confirmed amount minus only the failed slice; the
-      // reservation for this slice is released from pending but refundedAmount
-      // only loses what had been *confirmed* for this slice (pending slice, if
-      // any). Never set refundedAmount to 0 when a partial was confirmed.
-      const confirmedForThisSlice = runningPending.gt(0) ? runningPending.sub(failedAmount) : asDecimal(0)
-      const remainingRefunded = confirmedForThisSlice.gt(0)
-        ? runningRefunded.sub(runningPending).plus(confirmedForThisSlice)
-        : runningRefunded
-      const newPending = runningPending.gt(failedAmount) ? runningPending.sub(failedAmount) : asDecimal(0)
-
-      await getPrisma().bookingPayment.update({
-        where: { id: payment.id },
-        data: {
-          status: 'PAID',
-          refundedAmount: remainingRefunded,
-          refundPendingAmount: newPending,
-          paystackRefundRef: bookingAlreadyRefunded
-            ? PAYSTACK_REFUND_MANUAL_CHECK
-            : String(paystackRefund.id),
-        },
-      })
-
-      runningRefunded = remainingRefunded
-      runningPending = newPending
-      runningRef = bookingAlreadyRefunded ? PAYSTACK_REFUND_MANUAL_CHECK : paystackRefundId
-
-      logInfo('[Booking Refund Webhook] Refund failed; slice rolled back', {
-        paymentId: payment.id,
-        refundId: paystackRefund.id,
-        failedAmount: failedAmount.toString(),
-        bookingAlreadyRefunded,
-        stillUnpaid,
-      })
-    }
-  }
-
-  return NextResponse.json({ received: true, reconciled })
-}
-
-async function releaseSlotIfNeeded(slotId: string, quantity: number, bookingStatus: string) {
-  const slotReleasedStatuses = ['CANCELLED', 'REFUNDED']
-  if (slotReleasedStatuses.includes(bookingStatus)) {
-    return false
-  }
-  await getPrisma().bookingSlot.update({
-    where: { id: slotId },
-    data: { bookedCount: { decrement: quantity }, status: 'AVAILABLE' },
-  })
-  return true
-}
-
-async function autoRefundDeposit(paymentId: string, bookingId: string, reason: string) {
-  const payment = await getPrisma().bookingPayment.findUnique({
-    where: { id: paymentId },
-    select: { paystackRef: true, amount: true, currency: true },
-  })
-
-  if (!payment?.paystackRef) {
-    logError('[Auto Refund] No paystackRef for payment', { paymentId })
-    return { success: false, error: 'No paystackRef' }
-  }
-
-  const claim = await claimRefundBooking(bookingId, {
-    outcome: 'WEBHOOK_REFUND',
-    reason,
-    claimToken: `refund-${paymentId}-${crypto.randomUUID()}`,
-    claimedAt: new Date().toISOString(),
-  })
-  if (!claim.claimed) {
-    return { success: false, error: 'Refund already being processed' }
-  }
-
-  const { createPaystackRefund } = await import('@/lib/paystack')
-  const refundResult = await createPaystackRefund(payment.paystackRef, Math.round(Number(payment.amount) * 100))
-
-  if (refundResult.success) {
-    await getPrisma().bookingPayment.update({
-      where: { id: paymentId },
-      data: { status: 'REFUNDED', refundedAmount: payment.amount, paystackRefundRef: refundResult.refund?.id ? String(refundResult.refund.id) : undefined },
-    })
-    await getPrisma().booking.update({
-      where: { id: bookingId },
-      data: { status: 'REFUNDED', refundedAt: new Date(), cancellationReason: reason },
-    })
-    return { success: true }
-  } else {
-    logError('[Auto Refund] Failed to create refund', new Error(refundResult.error?.message ?? 'unknown'), { paymentId })
-    await releaseRefundClaim(bookingId)
-    return { success: false, error: refundResult.error?.message }
-  }
+  return NextResponse.json({ received: true, reconciled: 0 })
 }
 
 export async function handleBookingWebhook(
@@ -345,8 +142,10 @@ export async function handleBookingWebhook(
           where: { id: payment.bookingId },
           data: { status: 'CANCELLED', cancelledAt: new Date(), cancellationReason: `Payment ${failedStatus.toLowerCase()}` },
         })
-
-        await releaseSlotIfNeeded(currentBooking.slotId, currentBooking.quantity, currentBooking.status)
+        await getPrisma().bookingSlot.update({
+          where: { id: currentBooking.slotId },
+          data: { bookedCount: { decrement: currentBooking.quantity }, status: 'AVAILABLE' },
+        })
       }
 
       if (payment.booking.customerId) {
@@ -381,8 +180,10 @@ export async function handleBookingWebhook(
           where: { id: payment.bookingId },
           data: { status: 'CANCELLED', cancelledAt: new Date(), cancellationReason: 'Payment amount mismatch' },
         })
-
-        await releaseSlotIfNeeded(currentBooking.slotId, currentBooking.quantity, currentBooking.status)
+        await getPrisma().bookingSlot.update({
+          where: { id: currentBooking.slotId },
+          data: { bookedCount: { decrement: currentBooking.quantity }, status: 'AVAILABLE' },
+        })
       }
 
       return NextResponse.json({ received: true, error: 'Amount mismatch' })
@@ -444,8 +245,23 @@ export async function handleBookingWebhook(
         }
       }
 
-      await autoRefundDeposit(payment.id, payment.bookingId, 'Slot no longer available for late payment')
-      return NextResponse.json({ received: true, autoRefunded: true })
+      // Late payment after expiry and slot no longer available: record the
+      // amount due and notify admins. No Paystack refund call at launch.
+      if (payment.booking.customerId) {
+        await createNotification(
+          payment.booking.customerId,
+          NotificationType.BOOKING_CANCELLED,
+          'Refund Will Be Processed',
+          `A refund of GHS ${decimalToNumber(payment.amount)} has been recorded for your booking. It will be processed by an admin.`
+        )
+      }
+      await createNotification(
+        'system',
+        NotificationType.SYSTEM_ALERT,
+        'Refund Due',
+        `Booking ${payment.bookingId}: late payment after expiry, GHS ${decimalToNumber(payment.amount)} refund due.`
+      )
+      return NextResponse.json({ received: true })
     }
 
     await getPrisma().bookingPayment.update({

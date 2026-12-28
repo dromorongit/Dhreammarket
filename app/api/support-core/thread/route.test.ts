@@ -61,9 +61,34 @@ vi.mock('@/lib/prisma', () => ({
   getPrisma: vi.fn(() => mockPrisma),
 }))
 
-const { findGuestConversation, appendGuestMessage, EmptyMessageError } = await import('@/lib/support-core/guest-message')
+vi.mock('@/lib/support-core/identity', () => ({
+  resolveSupportIdentity: vi.fn(),
+  supportIdentityKey: vi.fn(),
+}))
+
+vi.mock('@/lib/support-core/user-ticket', () => ({
+  findOpenUserConversation: vi.fn(),
+  appendUserMessage: vi.fn(),
+}))
+
+vi.mock('@/lib/sanitize', () => ({
+  sanitizeUserContent: vi.fn((message: string) => message),
+}))
+
+const { findGuestConversation, appendGuestMessage, EmptyMessageError, TicketClosedError } = await import('@/lib/support-core/guest-message')
 const mockFindGuestConversation = findGuestConversation as any
 const mockAppendGuestMessage = appendGuestMessage as any
+
+const { resolveSupportIdentity, supportIdentityKey } = await import('@/lib/support-core/identity')
+const mockResolveSupportIdentity = resolveSupportIdentity as any
+const mockSupportIdentityKey = supportIdentityKey as any
+
+const userTicketModule = await import('@/lib/support-core/user-ticket')
+const mockFindOpenUserConversation = vi.spyOn(userTicketModule, 'findOpenUserConversation')
+const mockAppendUserMessage = vi.spyOn(userTicketModule, 'appendUserMessage')
+
+const { sanitizeUserContent } = await import('@/lib/sanitize')
+const mockSanitizeUserContent = sanitizeUserContent as any
 
 const VALID_GUEST_TOKEN = 'a'.repeat(64)
 
@@ -129,6 +154,17 @@ describe('app/api/support-core/thread', () => {
     vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
     vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
     mockCheckRateLimit.mockReturnValue({ success: true })
+
+    mockResolveSupportIdentity.mockImplementation(async (request: NextRequest) => {
+      if (request.cookies.get('token')?.value) {
+        return { kind: 'denied' }
+      }
+      return { kind: 'guest', guestToken: null }
+    })
+    mockSupportIdentityKey.mockReturnValue(null)
+    mockFindOpenUserConversation.mockResolvedValue(null)
+    mockAppendUserMessage.mockResolvedValue({ appended: true, reopened: false })
+    mockSanitizeUserContent.mockImplementation((message: string) => message)
 
     mockFindGuestConversation.mockResolvedValue(baseConversation)
     mockAppendGuestMessage.mockResolvedValue({
@@ -729,9 +765,226 @@ describe('app/api/support-core/thread', () => {
        expect(res.status).toBe(201)
      }
      // 2 calls per request (IP + guest), 10 requests = 20 calls
-     expect(mockCheckRateLimit).toHaveBeenCalledTimes(20)
-   })
- })
+    expect(mockCheckRateLimit).toHaveBeenCalledTimes(20)
+  })
+
+  // --- User identity tests ---
+
+  const baseUserConversation = {
+    ticketId: 'ticket-1',
+    ticketStatus: 'OPEN',
+    ticketSubject: 'Help',
+    conversationId: 'conv-1',
+    conversationRef: 'ref-1',
+  }
+
+  const baseUserMessages = [
+    { senderType: 'CUSTOMER', message: 'hi there', createdAt: msgTime1, senderName: null },
+    { senderType: 'ADMIN', message: 'Hello from support', createdAt: msgTime2, senderName: 'Ada Lovelace', isRead: false },
+    { senderType: 'CUSTOMER', message: 'thanks', createdAt: msgTime3, senderName: null },
+  ]
+
+  function mockUserIdentity() {
+    mockResolveSupportIdentity.mockResolvedValue({ kind: 'user', userId: 'user-1', role: 'CUSTOMER' })
+    mockSupportIdentityKey.mockReturnValue('user:user-1')
+  }
+
+  it('GET user: denied returns 403 and makes no database call', async () => {
+    mockResolveSupportIdentity.mockResolvedValue({ kind: 'denied' })
+    const res = await GET(buildRequest({}))
+    expect(res.status).toBe(403)
+    expect(mockFindOpenUserConversation).not.toHaveBeenCalled()
+    expect(mockPrisma.supportMessage.findMany).not.toHaveBeenCalled()
+  })
+
+  it('GET user: no open conversation returns the empty shape', async () => {
+    mockUserIdentity()
+    mockFindOpenUserConversation.mockResolvedValue(null)
+    const res = await GET(buildRequest({}))
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.conversation).toBeNull()
+    expect(json.messages).toEqual([])
+    expect(mockFindOpenUserConversation).toHaveBeenCalledWith(mockPrisma, 'user-1')
+  })
+
+  it('GET user: open conversation returns messages with CUSTOMER mapped as visitor', async () => {
+    mockUserIdentity()
+    mockFindOpenUserConversation.mockResolvedValue(baseUserConversation)
+    mockPrisma.supportMessage.findMany.mockResolvedValue(baseUserMessages)
+
+    const res = await GET(buildRequest({}))
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.conversation).toEqual({ status: 'OPEN' })
+    expect(json.messages).toEqual([
+      { text: 'hi there', sender: 'visitor', time: msgTime1.toISOString() },
+      { text: 'Hello from support', sender: 'support', time: msgTime2.toISOString(), senderLabel: 'Ada · Dhream Market Support' },
+      { text: 'thanks', sender: 'visitor', time: msgTime3.toISOString() },
+    ])
+    expect(mockFindOpenUserConversation).toHaveBeenCalledWith(mockPrisma, 'user-1')
+  })
+
+  it('GET user: staff messages are marked read when the user opens the thread', async () => {
+    mockUserIdentity()
+    mockFindOpenUserConversation.mockResolvedValue(baseUserConversation)
+    mockPrisma.supportMessage.findMany.mockResolvedValue([
+      { senderType: 'ADMIN', message: 'Hello', createdAt: new Date() },
+    ])
+    await GET(buildRequest({}))
+    expect(mockPrisma.supportMessage.updateMany).toHaveBeenCalledWith({
+      where: {
+        ticketId: 'ticket-1',
+        senderType: { in: ['ADMIN', 'SUPER_ADMIN'] },
+        isRead: false,
+      },
+      data: { isRead: true },
+    })
+    expect(mockPrisma.supportConversation.update).toHaveBeenCalledWith({
+      where: { id: 'conv-1' },
+      data: { isReadByCustomer: true },
+    })
+  })
+
+  it('GET user: 61st request in a minute returns 429 before any database call', async () => {
+    const resetTime = Date.now() + 30_000
+    mockUserIdentity()
+    mockCheckRateLimit
+      .mockReturnValueOnce({ success: false, resetTime, limit: 60 })
+
+    const res = await GET(buildRequest({}))
+    expect(res.status).toBe(429)
+    const json = await res.json()
+    expect(json).toEqual({ error: 'Too many requests' })
+    expect(res.headers.get('Retry-After')).toBe('30')
+    expect(mockFindOpenUserConversation).not.toHaveBeenCalled()
+    expect(mockPrisma.supportMessage.findMany).not.toHaveBeenCalled()
+  })
+
+  it('POST user: appended returns guest-shaped success with text, time, status, sender visitor, reopened', async () => {
+    mockUserIdentity()
+    mockFindOpenUserConversation.mockResolvedValue(baseUserConversation)
+    mockAppendUserMessage.mockResolvedValue({ appended: true, reopened: false })
+    mockSanitizeUserContent.mockReturnValue('follow up')
+
+    const res = await POST(
+      buildRequest({ method: 'POST', body: { message: 'follow up' } }),
+    )
+    expect(res.status).toBe(201)
+    const json = await res.json()
+    expect(json.message).toBe('Reply sent')
+    expect(json.sender).toBe('visitor')
+    expect(json.text).toBe('follow up')
+    expect(typeof json.time).toBe('string')
+    expect(json.status).toBe('OPEN')
+    expect(json.reopened).toBe(false)
+    expect(json.appended).toBe(true)
+    expect(mockAppendUserMessage).toHaveBeenCalledWith(mockPrisma, {
+      userId: 'user-1',
+      ticketId: 'ticket-1',
+      conversationId: 'conv-1',
+      message: 'follow up',
+      ticketSubject: 'Help',
+      allowReopen: false,
+    })
+  })
+
+  it('POST user: none open returns 404', async () => {
+    mockUserIdentity()
+    mockFindOpenUserConversation.mockResolvedValue(null)
+    const res = await POST(
+      buildRequest({ method: 'POST', body: { message: 'hi' } }),
+    )
+    expect(res.status).toBe(404)
+    const json = await res.json()
+    expect(json).toEqual({ error: 'No open request' })
+    expect(mockAppendUserMessage).not.toHaveBeenCalled()
+  })
+
+  it('POST user: CLOSED ticket returns 409 closed', async () => {
+    mockUserIdentity()
+    mockFindOpenUserConversation.mockResolvedValue(baseUserConversation)
+    mockAppendUserMessage.mockRejectedValue(new TicketClosedError())
+    const res = await POST(
+      buildRequest({ method: 'POST', body: { message: 'follow up' } }),
+    )
+    expect(res.status).toBe(409)
+    const json = await res.json()
+    expect(json).toEqual({ error: 'closed' })
+  })
+
+  it('POST user: skipped not_open returns 409 closed', async () => {
+    mockUserIdentity()
+    mockFindOpenUserConversation.mockResolvedValue(baseUserConversation)
+    mockAppendUserMessage.mockResolvedValue({ appended: false, skipped: 'not_open' })
+    const res = await POST(
+      buildRequest({ method: 'POST', body: { message: 'follow up' } }),
+    )
+    expect(res.status).toBe(409)
+    const json = await res.json()
+    expect(json).toEqual({ error: 'closed' })
+  })
+
+  it('POST user: cap returns 429 Reply limit reached', async () => {
+    mockUserIdentity()
+    mockFindOpenUserConversation.mockResolvedValue(baseUserConversation)
+    mockAppendUserMessage.mockResolvedValue({ appended: false })
+    const res = await POST(
+      buildRequest({ method: 'POST', body: { message: 'follow up' } }),
+    )
+    expect(res.status).toBe(429)
+    const json = await res.json()
+    expect(json).toEqual({ error: 'Reply limit reached' })
+  })
+
+  it('POST user: empty message returns 400', async () => {
+    mockUserIdentity()
+    mockFindOpenUserConversation.mockResolvedValue(baseUserConversation)
+    mockAppendUserMessage.mockRejectedValue(new EmptyMessageError())
+    const res = await POST(
+      buildRequest({ method: 'POST', body: { message: '' } }),
+    )
+    expect(res.status).toBe(400)
+    expect(mockAppendUserMessage).not.toHaveBeenCalled()
+  })
+
+  it('POST user: 11th post in a minute returns 429 before any database call', async () => {
+    const resetTime = Date.now() + 20_000
+    mockUserIdentity()
+    mockCheckRateLimit
+      .mockReturnValueOnce({ success: true }) // IP limit via supportCoreRateLimit
+      .mockReturnValueOnce({ success: false, resetTime, limit: 10 }) // user limit
+
+    const res = await POST(
+      buildRequest({ method: 'POST', body: { message: 'hi' } }),
+    )
+    expect(res.status).toBe(429)
+    expect(res.headers.get('Retry-After')).toBe('20')
+    expect(mockFindOpenUserConversation).not.toHaveBeenCalled()
+    expect(mockAppendUserMessage).not.toHaveBeenCalled()
+  })
+
+  it('POST user: response types match guest POST response test assertions', async () => {
+    mockUserIdentity()
+    mockFindOpenUserConversation.mockResolvedValue(baseUserConversation)
+    mockAppendUserMessage.mockResolvedValue({ appended: true, reopened: true })
+    mockSanitizeUserContent.mockReturnValue('follow up')
+
+    const res = await POST(
+      buildRequest({ method: 'POST', body: { message: 'follow up' } }),
+    )
+    expect(res.status).toBe(201)
+    const json = await res.json()
+    expect(typeof json.message).toBe('string')
+    expect(json.sender).toBe('visitor')
+    expect(typeof json.text).toBe('string')
+    expect(typeof json.time).toBe('string')
+    expect(typeof json.status).toBe('string')
+    expect(typeof json.reopened).toBe('boolean')
+    expect(typeof json.appended).toBe('boolean')
+    expect(json.reopened).toBe(true)
+  })
+})
 
 // --- REAL rate limit integration tests (no mocks) ---
 describe('app/api/support-core/thread - real rate limit integration', () => {

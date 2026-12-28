@@ -21,8 +21,6 @@ vi.mock('@/lib/feature-flags', () => ({
   getDisputeWindowHours: vi.fn(() => 48),
 }))
 
-const PAYSTACK_REFUND_MANUAL_CHECK = 'paystack-refund-manual-check'
-
 const vendorId = 'vendor_1'
 const past = new Date('2020-01-01T00:00:00Z') // well outside the 48h dispute window
 const withinWindow = new Date(Date.now() - 24 * 60 * 60 * 1000) // 24h ago, still inside the 48h window
@@ -118,7 +116,6 @@ describe('getPayoutEligibleBookings', () => {
 
     const result = await getPayoutEligibleBookings(vendorId)
     expect(result).toHaveLength(1)
-    // 10h before start => late-cancel window => 50% refund due => vendor keeps 5000 pesewas
     expect(result[0].onlinePaidPesewas).toBe(10000)
     expect(result[0].platformFeePesewas).toBe(500)
     expect(result[0].payoutPesewas).toBe(4500)
@@ -131,7 +128,6 @@ describe('getPayoutEligibleBookings', () => {
 
     const result = await getPayoutEligibleBookings(vendorId)
     expect(result).toHaveLength(1)
-    // no-show refund pct is 0 => vendor keeps 10000 pesewas
     expect(result[0].onlinePaidPesewas).toBe(10000)
     expect(result[0].platformFeePesewas).toBe(1000)
     expect(result[0].payoutPesewas).toBe(9000)
@@ -150,6 +146,7 @@ describe('getPayoutEligibleBookings', () => {
     expect(result).toHaveLength(1)
     expect(result[0].onlinePaidPesewas).toBe(10000)
     expect(result[0].refundedPesewas).toBe(3000)
+    // heldBack = max(amountDue=0, amountRefunded=3000) = 3000; kept = 10000-3000 = 7000
     expect(result[0].platformFeePesewas).toBe(700)
     expect(result[0].payoutPesewas).toBe(6300)
   })
@@ -167,8 +164,8 @@ describe('getPayoutEligibleBookings', () => {
 
     const result = await getPayoutEligibleBookings(vendorId)
     expect(result).toHaveLength(1)
-    // policy refund due 5000, actually refunded 8000 => kept = 10000 - 8000 = 2000
     expect(result[0].refundedPesewas).toBe(8000)
+    // heldBack = max(policy=5000, refunded=8000) = 8000; kept = 10000-8000 = 2000
     expect(result[0].platformFeePesewas).toBe(200)
     expect(result[0].payoutPesewas).toBe(1800)
   })
@@ -192,20 +189,6 @@ describe('getPayoutEligibleBookings', () => {
       status: 'NO_SHOW',
       noShowAt: past,
       vendorPenalties: [{ type: 'PROVIDER_NO_SHOW' }],
-    })
-    mocks.bookingFindMany.mockResolvedValue([b])
-
-    const result = await getPayoutEligibleBookings(vendorId)
-    expect(result).toHaveLength(0)
-  })
-
-  it('excludes a booking with a manual-check (pending/failed) refund', async () => {
-    const { getPayoutEligibleBookings } = await import('./payouts')
-    const b = booking({
-      status: 'CANCELLED',
-      cancelledAt: past,
-      statusHistory: [{ status: 'CANCELLED', actorType: 'CUSTOMER', createdAt: past }],
-      payments: [paidPayment({ paystackRefundRef: PAYSTACK_REFUND_MANUAL_CHECK })],
     })
     mocks.bookingFindMany.mockResolvedValue([b])
 
@@ -258,14 +241,15 @@ describe('getPayoutEligibleBookings', () => {
     expect(result[0].payoutPesewas).toBe(9000)
   })
 
-  it('withholds the claim intent target from a REFUNDED booking even when only partly confirmed', async () => {
+  it('holds back the larger of amount due and amount refunded', async () => {
     const { getPayoutEligibleBookings } = await import('./payouts')
-    // Intent was to refund 50 GHS; only 30 confirmed. The customer is still owed 20.
+    // Intent was to refund 50 GHS (amountDueGhs); only 30 confirmed.
+    // heldBack = max(amountDue=5000, amountRefunded=3000) = 5000
     const b = booking({
       status: 'REFUNDED',
       refundedAt: past,
       payments: [paidPayment({ refundedAmount: new Prisma.Decimal('30.00') })],
-      refundClaims: [{ intent: { outcome: 'REFUND', amount: 50, reason: 'Customer satisfaction', claimToken: 'tok', claimedAt: '2020-01-01T00:00:00Z' } }],
+      refundClaims: [{ intent: { outcome: 'REFUND', amountDueGhs: 50, reason: 'Customer satisfaction', claimToken: 'tok', claimedAt: '2020-01-01T00:00:00Z' }, progress: null }],
     })
     mocks.bookingFindMany.mockResolvedValue([b])
 
@@ -273,7 +257,7 @@ describe('getPayoutEligibleBookings', () => {
     expect(result).toHaveLength(1)
     expect(result[0].onlinePaidPesewas).toBe(10000)
     expect(result[0].refundedPesewas).toBe(3000)
-    // Kept = 10000 - max(0, 3000, 5000) = 10000 - 5000 = 5000
+    // heldBack = max(5000, 3000) = 5000; kept = 10000-5000 = 5000
     expect(result[0].platformFeePesewas).toBe(500)
     expect(result[0].payoutPesewas).toBe(4500)
   })
@@ -292,7 +276,7 @@ describe('getPayoutEligibleBookings', () => {
     expect(result).toHaveLength(0)
   })
 
-  it('uses the intent target when it exceeds confirmed refunds on a CANCELLED booking', async () => {
+  it('uses the intent amountDueGhs when it exceeds confirmed refunds on a CANCELLED booking', async () => {
     const { getPayoutEligibleBookings } = await import('./payouts')
     const b = booking({
       status: 'CANCELLED',
@@ -300,13 +284,13 @@ describe('getPayoutEligibleBookings', () => {
       statusHistory: [{ status: 'CANCELLED', actorType: 'CUSTOMER', createdAt: lateCancelAt }],
       startAt,
       payments: [paidPayment({ refundedAmount: new Prisma.Decimal('10.00') })],
-      refundClaims: [{ intent: { outcome: 'REFUND', amount: 50, reason: 'Customer satisfaction', claimToken: 'tok', claimedAt: '2020-01-01T00:00:00Z' } }],
+      refundClaims: [{ intent: { outcome: 'REFUND', amountDueGhs: 50, reason: 'Customer satisfaction', claimToken: 'tok', claimedAt: '2020-01-01T00:00:00Z' }, progress: null }],
     })
     mocks.bookingFindMany.mockResolvedValue([b])
 
     const result = await getPayoutEligibleBookings(vendorId)
     expect(result).toHaveLength(1)
-    // policy refund due 5000, confirmed 1000, intent 5000 => kept = 10000 - max(5000, 1000, 5000) = 5000
+    // heldBack = max(amountDue=5000, amountRefunded=1000) = 5000; kept = 10000-5000 = 5000
     expect(result[0].refundedPesewas).toBe(1000)
     expect(result[0].platformFeePesewas).toBe(500)
     expect(result[0].payoutPesewas).toBe(4500)
