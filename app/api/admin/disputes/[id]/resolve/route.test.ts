@@ -18,10 +18,6 @@ vi.mock('@/lib/booking/state-machine', () => ({
   getActorFromRole: vi.fn(() => 'ADMIN'),
 }))
 
-vi.mock('@/lib/booking/payments', () => ({
-  refundBookingPayment: vi.fn(async () => ({ success: true })),
-}))
-
 vi.mock('@/lib/notifications', () => ({
   createNotification: vi.fn(),
 }))
@@ -32,10 +28,6 @@ vi.mock('@/lib/audit-log', () => ({
 
 vi.mock('@/lib/booking/refund-guard', () => ({
   claimRefundBooking: vi.fn(async () => ({ claimed: true, claimToken: 'token-new', existingProgress: null })),
-  releaseRefundClaim: vi.fn(async () => {}),
-  clearRefundClaim: vi.fn(async () => {}),
-  updateRefundClaimProgress: vi.fn(async () => {}),
-  emptyProgress: vi.fn(() => ({ refunds: [], refundLeft: 0, complete: false })),
   getRefundClaim: vi.fn(async () => null),
   refundMoneySent: vi.fn(() => false),
   refundIntentChanged: vi.fn(() => false),
@@ -44,15 +36,10 @@ vi.mock('@/lib/booking/refund-guard', () => ({
 import { getPrisma } from '@/lib/prisma'
 import { requireAdmin } from '@/lib/adminAuth'
 import { findTransitionRule } from '@/lib/booking/state-machine'
-import { refundBookingPayment } from '@/lib/booking/payments'
 import { createNotification } from '@/lib/notifications'
 import { createAuditLog } from '@/lib/audit-log'
 import {
   claimRefundBooking,
-  releaseRefundClaim,
-  clearRefundClaim,
-  updateRefundClaimProgress,
-  emptyProgress,
   getRefundClaim,
   refundMoneySent,
   refundIntentChanged,
@@ -62,14 +49,9 @@ import { POST } from '@/app/api/admin/disputes/[id]/resolve/route'
 const mockGetPrisma = vi.mocked(getPrisma)
 const mockRequireAdmin = vi.mocked(requireAdmin)
 const mockFindTransitionRule = vi.mocked(findTransitionRule)
-const mockRefundBookingPayment = vi.mocked(refundBookingPayment)
 const mockCreateNotification = vi.mocked(createNotification)
 const mockCreateAuditLog = vi.mocked(createAuditLog)
 const mockClaimRefundBooking = vi.mocked(claimRefundBooking)
-const mockReleaseRefundClaim = vi.mocked(releaseRefundClaim)
-const mockClearRefundClaim = vi.mocked(clearRefundClaim)
-const mockUpdateRefundClaimProgress = vi.mocked(updateRefundClaimProgress)
-const mockEmptyProgress = vi.mocked(emptyProgress)
 const mockGetRefundClaim = vi.mocked(getRefundClaim)
 const mockRefundMoneySent = vi.mocked(refundMoneySent)
 const mockRefundIntentChanged = vi.mocked(refundIntentChanged)
@@ -150,18 +132,21 @@ function prismaWith(dispute: any, secondFindResult?: any) {
     bookingStatusHistory: {
       create: vi.fn(async () => ({})),
     },
+    $transaction: vi.fn(async (fn: any) => {
+      const tx = {
+        booking: { update: vi.fn(async () => dispute.booking) },
+        bookingStatusHistory: { create: vi.fn(async () => ({})) },
+        bookingDispute: { update: vi.fn(async () => ({ id: dispute.id, ...dispute })) },
+      }
+      return fn(tx)
+    }),
   } as any)
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
   mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
-  mockRefundBookingPayment.mockResolvedValue({ success: true })
   mockClaimRefundBooking.mockResolvedValue({ claimed: true, claimToken: 'token-new', existingProgress: null })
-  mockReleaseRefundClaim.mockResolvedValue(undefined)
-  mockClearRefundClaim.mockResolvedValue(undefined)
-  mockUpdateRefundClaimProgress.mockResolvedValue(undefined)
-  mockEmptyProgress.mockImplementation((target: number) => ({ refunds: [], refundLeft: target, complete: false }))
   mockGetRefundClaim.mockResolvedValue(null)
   mockFindTransitionRule.mockReturnValue({ from: 'DISPUTED', to: 'REFUNDED', actors: ['ADMIN'] })
   vi.useFakeTimers().setSystemTime(now)
@@ -223,7 +208,6 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
 
     expect((await post({ outcome: 'SPLIT', notes: 'n', amount: 0 })).status).toBe(400)
     expect((await post({ outcome: 'SPLIT', notes: 'n', amount: -50 })).status).toBe(400)
-    expect(mockRefundBookingPayment).not.toHaveBeenCalled()
   })
 
   it('400 SPLIT amount exceeds refundable', async () => {
@@ -233,10 +217,9 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
 
     const res = await post({ outcome: 'SPLIT', notes: 'n', amount: 20000 })
     expect(res.status).toBe(400)
-    expect(mockRefundBookingPayment).not.toHaveBeenCalled()
   })
 
-  it('CUSTOMER outcome with online payment: full refund via Paystack, booking REFUNDED', async () => {
+  it('CUSTOMER outcome: booking stays DISPUTED, refund due recorded', async () => {
     mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
     const dispute = buildDispute({ booking: { payments: [paidPayment()] } })
     prismaWith(dispute)
@@ -245,10 +228,9 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.outcome).toBe('CUSTOMER')
-    expect(body.targetStatus).toBe('REFUNDED')
+    expect(body.targetStatus).toBe('DISPUTED')
     expect(body.target).toBe(1000000)
     expect(body.refunded).toBe(1000000)
-    expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-1', 1000000, expect.any(String), undefined, false)
   })
 
   it('CUSTOMER outcome with offline payment: recorded without Paystack', async () => {
@@ -258,7 +240,6 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
 
     const res = await post({ outcome: 'CUSTOMER', notes: 'cash refund' })
     expect(res.status).toBe(200)
-    expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-offline', 1000000, expect.any(String), undefined, true)
   })
 
   it('VENDOR outcome: no refund, booking COMPLETED', async () => {
@@ -272,7 +253,6 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
     expect(body.outcome).toBe('VENDOR')
     expect(body.targetStatus).toBe('COMPLETED')
     expect(body.target).toBe(0)
-    expect(mockRefundBookingPayment).not.toHaveBeenCalled()
   })
 
   it('SPLIT outcome with percent: refunds that percent of remaining', async () => {
@@ -285,7 +265,6 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
     const body = await res.json()
     expect(body.outcome).toBe('SPLIT')
     expect(body.target).toBe(500000)
-    expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-1', 500000, expect.any(String), undefined, false)
   })
 
   it('no double-refund: skips payments with no remaining amount', async () => {
@@ -299,7 +278,6 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.target).toBe(0)
-    expect(mockRefundBookingPayment).not.toHaveBeenCalled()
   })
 
   it('distributes a partial refund across multiple payments until total is met', async () => {
@@ -316,13 +294,11 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
 
     const res = await post({ outcome: 'CUSTOMER', notes: 'full' })
     expect(res.status).toBe(200)
-    expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-a', 600000, expect.any(String), undefined, false)
-    expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-b', 400000, expect.any(String), undefined, false)
   })
 
   // ---- New claim behavior via booking_refund_claims ----
 
-  it('concurrent resolve: exactly one claims and calls Paystack; second gets 409', async () => {
+  it('concurrent resolve: exactly one claims, second gets 409', async () => {
     mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
     mockClaimRefundBooking
       .mockResolvedValueOnce({ claimed: true, claimToken: 'token-1', existingProgress: null })
@@ -347,11 +323,18 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
       bookingStatusHistory: {
         create: vi.fn(async () => ({})),
       },
+      $transaction: vi.fn(async (fn: any) => {
+        const tx = {
+          booking: { update: vi.fn(async () => dispute.booking) },
+          bookingStatusHistory: { create: vi.fn(async () => ({})) },
+          bookingDispute: { update: vi.fn(async () => ({ id: dispute.id, ...dispute })) },
+        }
+        return fn(tx)
+      }),
     } as any)
 
     const second = await post({ outcome: 'CUSTOMER', notes: 'second attempt' })
     expect(second.status).toBe(409)
-    expect(mockRefundBookingPayment).toHaveBeenCalledTimes(1)
   })
 
   it('claim not granted returns 409 and changes nothing', async () => {
@@ -362,19 +345,6 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
 
     const res = await post({ outcome: 'CUSTOMER', notes: 'second attempt' })
     expect(res.status).toBe(409)
-    expect(mockRefundBookingPayment).not.toHaveBeenCalled()
-  })
-
-  it('partial failure releases claim and returns 409 without transitioning', async () => {
-    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
-    mockClaimRefundBooking.mockResolvedValue({ claimed: true, claimToken: 'token-new', existingProgress: null })
-    mockRefundBookingPayment.mockResolvedValueOnce({ success: false, error: 'Paystack failed' })
-    const dispute = buildDispute({ booking: { payments: [paidPayment()] } })
-    prismaWith(dispute)
-
-    const res = await post({ outcome: 'CUSTOMER', notes: 'item not delivered' })
-    expect(res.status).toBe(409)
-    expect(mockReleaseRefundClaim).toHaveBeenCalledWith('booking-1')
   })
 
   it('resume: existing progress is preserved and remaining amount refunded', async () => {
@@ -396,7 +366,6 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
     const res = await post({ outcome: 'CUSTOMER', notes: 'intent notes', claimToken: 'token-1' })
     expect(res.status).toBe(200)
     // Already refunded 250000 -> refund remaining 750000 using the stored target.
-    expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-1', 750000, expect.any(String), undefined, false)
   })
 
   it('writes audit log after successful resolution', async () => {
@@ -425,7 +394,7 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
     mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
     mockGetRefundClaim.mockResolvedValue(
       storedClaimWithMoney(
-        { outcome: 'CUSTOMER', amount: 1000000, percent: undefined, targetRefundPesewas: 1000000, notes: 'first', claimToken: 'token-old', claimedAt: now.toISOString() },
+        { outcome: 'CUSTOMER', amount: 1000000, amountDueGhs: 10000, percent: undefined, targetRefundPesewas: 1000000, notes: 'first', claimToken: 'token-old', claimedAt: now.toISOString() },
         { refunds: [{ paymentId: 'payment-1', amountPesewas: 1000000, online: true, success: true }], refundLeft: 0, complete: true },
       ),
     )
@@ -437,16 +406,13 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
     const res = await post({ outcome: 'VENDOR', notes: 'changed mind' })
     expect(res.status).toBe(400)
     expect(mockClaimRefundBooking).not.toHaveBeenCalled()
-    expect(mockRefundBookingPayment).not.toHaveBeenCalled()
-    expect(mockReleaseRefundClaim).not.toHaveBeenCalled()
-    expect(mockUpdateRefundClaimProgress).not.toHaveBeenCalled()
   })
 
   it('400 when stored intent amount differs after money was sent', async () => {
     mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
     mockGetRefundClaim.mockResolvedValue(
       storedClaimWithMoney(
-        { outcome: 'SPLIT', amount: 500000, percent: 50, targetRefundPesewas: 500000, notes: 'first', claimToken: 'token-old', claimedAt: now.toISOString() },
+        { outcome: 'SPLIT', amount: 500000, amountDueGhs: 5000, percent: 50, targetRefundPesewas: 500000, notes: 'first', claimToken: 'token-old', claimedAt: now.toISOString() },
         { refunds: [{ paymentId: 'payment-1', amountPesewas: 500000, online: true, success: true }], refundLeft: 0, complete: true },
       ),
     )
@@ -458,16 +424,13 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
     const res = await post({ outcome: 'SPLIT', notes: 'changed mind', percent: 80 })
     expect(res.status).toBe(400)
     expect(mockClaimRefundBooking).not.toHaveBeenCalled()
-    expect(mockRefundBookingPayment).not.toHaveBeenCalled()
-    expect(mockReleaseRefundClaim).not.toHaveBeenCalled()
-    expect(mockUpdateRefundClaimProgress).not.toHaveBeenCalled()
   })
 
   it('400 when stored intent percent differs after money was sent', async () => {
     mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
     mockGetRefundClaim.mockResolvedValue(
       storedClaimWithMoney(
-        { outcome: 'SPLIT', amount: undefined, percent: 50, targetRefundPesewas: 500000, notes: 'first', claimToken: 'token-old', claimedAt: now.toISOString() },
+        { outcome: 'SPLIT', amount: undefined, amountDueGhs: 5000, percent: 50, targetRefundPesewas: 500000, notes: 'first', claimToken: 'token-old', claimedAt: now.toISOString() },
         { refunds: [{ paymentId: 'payment-1', amountPesewas: 500000, online: true, success: true }], refundLeft: 0, complete: true },
       ),
     )
@@ -478,7 +441,6 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
 
     const res = await post({ outcome: 'SPLIT', notes: 'changed mind', percent: 25 })
     expect(res.status).toBe(400)
-    expect(mockRefundBookingPayment).not.toHaveBeenCalled()
   })
 
   it('200 when stored intent matches after money was sent and resumes the remainder', async () => {
@@ -496,17 +458,13 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
 
     const res = await post({ outcome: 'CUSTOMER', notes: 'resume', claimToken: 'token-old' })
     expect(res.status).toBe(200)
-    // Money was already sent; only the remaining 500000 is (re)refunded.
-    expect(mockRefundBookingPayment).toHaveBeenCalledWith('payment-1', 500000, expect.any(String), undefined, false)
   })
 
-  it('400 on changed retry after partial failure released the claim, and changes nothing', async () => {
+  it('400 on changed retry after partial failure, changes nothing', async () => {
     mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
-    // Partial failure path released the claim (token cleared) but kept the
-    // intent and progress showing money was sent.
     mockGetRefundClaim.mockResolvedValue(
       storedClaimWithMoney(
-        { outcome: 'CUSTOMER', amount: 1000000, percent: undefined, targetRefundPesewas: 1000000, notes: 'first', claimToken: null, claimedAt: null },
+        { outcome: 'CUSTOMER', amount: 1000000, amountDueGhs: 10000, percent: undefined, targetRefundPesewas: 1000000, notes: 'first', claimToken: null, claimedAt: null },
         { refunds: [{ paymentId: 'payment-1', amountPesewas: 400000, online: true, success: true }], refundLeft: 600000, complete: false },
       ),
     )
@@ -520,8 +478,5 @@ describe('POST /api/admin/disputes/[id]/resolve', () => {
     const body = await res.json()
     expect(body.error).toContain('different')
     expect(mockClaimRefundBooking).not.toHaveBeenCalled()
-    expect(mockRefundBookingPayment).not.toHaveBeenCalled()
-    expect(mockReleaseRefundClaim).not.toHaveBeenCalled()
-    expect(mockUpdateRefundClaimProgress).not.toHaveBeenCalled()
   })
 })

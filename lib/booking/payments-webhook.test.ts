@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import crypto from 'crypto'
 
 const mockBookingPaymentFindUnique = vi.fn()
+const mockBookingPaymentUpdate = vi.fn()
 const mockBookingFindUnique = vi.fn()
 const mockBookingUpdate = vi.fn()
 const mockCreateNotification = vi.fn()
@@ -12,7 +13,7 @@ const mockLogError = vi.fn()
 
 vi.mock('@/lib/prisma', () => ({
   getPrisma: () => ({
-    bookingPayment: { findUnique: mockBookingPaymentFindUnique },
+    bookingPayment: { findUnique: mockBookingPaymentFindUnique, update: mockBookingPaymentUpdate },
     booking: { findUnique: mockBookingFindUnique, update: mockBookingUpdate },
   }),
 }))
@@ -39,7 +40,7 @@ beforeAll(() => {
 })
 
 function sign(body: string): string {
-  const hmac = crypto.createHmac('sha256', 'test-secret')
+  const hmac = crypto.createHmac('sha512', 'test-secret')
   hmac.update(body)
   return hmac.digest('hex')
 }
@@ -67,7 +68,7 @@ function createMockPayment(overrides: Record<string, unknown> = {}) {
 describe('payments-webhook', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockVerifyPaystackPayment.mockReturnValue(true)
+    mockVerifyPaystackPayment.mockResolvedValue({ data: { status: 'success', amount: 100000, currency: 'GHS' } })
     mockBookingPaymentFindUnique.mockResolvedValue(createMockPayment())
     mockBookingFindUnique.mockResolvedValue(createMockPayment().booking)
     mockBookingUpdate.mockResolvedValue({})
@@ -135,6 +136,8 @@ describe('payments-webhook', () => {
 
     const body = JSON.stringify({ event: 'charge.success', data: { reference: 'ref_1', amount: 100000, currency: 'GHS', status: 'success' } })
     const sig = sign(body)
+
+    mockBookingPaymentFindUnique.mockResolvedValueOnce(createMockPayment({ status: 'PENDING' }))
 
     const res = await handleBookingWebhook(body, sig, {
       event: 'charge.success',

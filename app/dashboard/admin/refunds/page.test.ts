@@ -41,20 +41,10 @@ describe('admin refunds page', () => {
     expect(src).toContain('detection')
   })
 
-  it('retries through the admin booking refund route after a confirm step', () => {
+  it('posts confirm step to the booking refund mark route', () => {
     expect(src).toContain('RefundConfirmDialog')
-    // The dialog posts to the booking admin refund route.
     expect(source('RefundConfirmDialog.tsx')).toContain('/api/admin/bookings/')
-  })
-
-  it('never retries manual check items and shows the Paystack reference to verify', () => {
-    expect(src).toContain('detectOwed')
-    expect(src).toContain('manualCheck')
-    expect(src).toContain('do not resend to Paystack')
-    expect(src).toContain('Verify this reference in Paystack')
-    // The confirm step targets the booking admin refund route, not the
-    // confirmRefund order endpoint.
-    expect(src).not.toContain('confirmRefund')
+    expect(source('RefundConfirmDialog.tsx')).toContain('/refund/mark')
   })
 
   it('is mobile first (responsive cards, stack on small screens)', () => {
@@ -68,19 +58,24 @@ describe('admin refunds page', () => {
 
     it('is a client component with a confirm stage', () => {
       expect(dialog).toContain("'use client'")
-      expect(dialog).toContain("stage === 'confirm'")
+      expect(dialog).toContain("useState<Stage>('confirm')")
     })
 
-    it('posts the policy-computed amount to the booking refund route', () => {
+    it('posts the policy-computed amount to the booking refund mark route', () => {
       expect(dialog).toContain('/api/admin/bookings/${')
-      expect(dialog).toContain('{ reason: reasonText.trim(), amount: owed }')
-      expect(dialog).toContain('Confirm refund')
-      expect(dialog).toContain('Refund submitted')
+      expect(dialog).toContain('/refund/mark')
+      expect(dialog).toContain('amount: owed')
+      expect(dialog).toContain('paystackReference')
+      expect(dialog).toContain('confirm: true')
+      expect(dialog).toContain('note: reasonText.trim()')
+      expect(dialog).toContain('Mark refunded')
     })
 
-    it('requires a reason before confirming', () => {
+    it('requires reason, Paystack reference, and confirm before enabling', () => {
       expect(dialog).toContain("'A reason is required'")
-      expect(dialog).toContain('disabled={submitting || !reasonText.trim()}')
+      expect(dialog).toContain("'A Paystack reference is required'")
+      expect(dialog).toContain("'You must confirm the refund before marking it'")
+      expect(dialog).toContain('disabled={submitting || !reasonText.trim() || !paystackReference.trim() || !confirm}')
     })
   })
 })
