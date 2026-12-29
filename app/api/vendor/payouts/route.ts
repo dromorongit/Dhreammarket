@@ -25,6 +25,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const requestedVendorId = searchParams.get('vendorId')
     const status = searchParams.get('status')
+    const kind = searchParams.get('kind')
     const limit = parseInt(searchParams.get('limit') || '50')
     const offset = parseInt(searchParams.get('offset') || '0')
 
@@ -51,7 +52,11 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
 
-    const payouts = await getPrisma().vendorPayout.findMany({
+    // Fetch every payout matching the base where so the kind filter (which must
+    // treat NULL or empty bookingIds as order payouts) is applied before
+    // pagination. Totals are computed on the filtered set so pagination stays
+    // correct.
+    const allPayouts = await getPrisma().vendorPayout.findMany({
       where,
       include: {
         vendor: {
@@ -74,11 +79,18 @@ export async function GET(request: NextRequest) {
         },
       },
       orderBy: { createdAt: 'desc' },
-      take: limit,
-      skip: offset,
     })
 
-    const total = await getPrisma().vendorPayout.count({ where })
+    const isBookingPayout = (p: any) => Array.isArray(p.bookingIds) && p.bookingIds.length > 0
+    const filtered =
+      kind === 'booking'
+        ? allPayouts.filter(isBookingPayout)
+        : kind === 'order'
+          ? allPayouts.filter((p) => !isBookingPayout(p))
+          : allPayouts
+
+    const total = filtered.length
+    const payouts = filtered.slice(offset, offset + limit)
 
     return NextResponse.json({
       payouts,

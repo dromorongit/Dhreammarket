@@ -220,4 +220,61 @@ describe('GET /api/admin/payouts (per vendor)', () => {
     expect(body.payouts).toHaveLength(1)
     expect(body.payouts[0].vendorId).toBe('vendor-1')
   })
+
+  it('kind=booking returns only payouts with non-empty bookingIds', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    prismaWith([
+      { id: 'payout-order-empty', bookingIds: [], status: 'PENDING' },
+      { id: 'payout-order-null', bookingIds: null, status: 'PENDING' },
+      { id: 'payout-booking-1', bookingIds: ['b-1'], status: 'PENDING' },
+    ])
+
+    const { GET } = await import('@/app/api/admin/payouts/route')
+    const url = new URL('http://localhost/api/admin/payouts')
+    url.searchParams.set('kind', 'booking')
+    const request = { url: url.toString() } as any
+    const res = await GET(request)
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.payouts).toHaveLength(1)
+    expect(body.payouts[0].id).toBe('payout-booking-1')
+    expect(body.pagination.total).toBe(1)
+  })
+
+  it('kind=order returns payouts with NULL or empty bookingIds and excludes booking payouts', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    prismaWith([
+      { id: 'payout-order-empty', bookingIds: [], status: 'PENDING' },
+      { id: 'payout-order-null', bookingIds: null, status: 'PENDING' },
+      { id: 'payout-booking-1', bookingIds: ['b-1'], status: 'PENDING' },
+    ])
+
+    const { GET } = await import('@/app/api/admin/payouts/route')
+    const url = new URL('http://localhost/api/admin/payouts')
+    url.searchParams.set('kind', 'order')
+    const request = { url: url.toString() } as any
+    const res = await GET(request)
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.payouts).toHaveLength(2)
+    expect(body.payouts.map((p) => p.id).sort()).toEqual(['payout-order-empty', 'payout-order-null'])
+    expect(body.pagination.total).toBe(2)
+  })
+
+  it('no kind returns all payouts (current behaviour)', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    prismaWith([
+      { id: 'payout-order-empty', bookingIds: [], status: 'PENDING' },
+      { id: 'payout-booking-1', bookingIds: ['b-1'], status: 'PENDING' },
+    ])
+
+    const { GET } = await import('@/app/api/admin/payouts/route')
+    const url = new URL('http://localhost/api/admin/payouts')
+    const request = { url: url.toString() } as any
+    const res = await GET(request)
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.payouts).toHaveLength(2)
+    expect(body.pagination.total).toBe(2)
+  })
 })

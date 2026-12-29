@@ -44,6 +44,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const vendorId = searchParams.get('vendorId')
     const status = searchParams.get('status')
+    const kind = searchParams.get('kind')
     const page = Math.max(1, parseInt(searchParams.get('page') || '1'))
     const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '50')))
     const skip = (page - 1) * limit
@@ -54,20 +55,30 @@ export async function GET(request: NextRequest) {
       where.status = status
     }
 
-    const [payouts, total] = await Promise.all([
-      getPrisma().vendorPayout.findMany({
-        where,
-        skip,
-        take: limit,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          vendor: { select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } },
-          store: { select: { id: true, name: true } },
-          payoutItems: { select: { id: true, amount: true } },
-        },
-      }),
-      getPrisma().vendorPayout.count({ where }),
-    ])
+    // Fetch every payout matching the base where so the kind filter (which must
+    // treat NULL or empty bookingIds as order payouts) is applied before
+    // pagination. Totals are computed on the filtered set so pagination stays
+    // correct.
+    const allPayouts = await getPrisma().vendorPayout.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      include: {
+        vendor: { select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } },
+        store: { select: { id: true, name: true } },
+        payoutItems: { select: { id: true, amount: true } },
+      },
+    })
+
+    const isBookingPayout = (p: any) => Array.isArray(p.bookingIds) && p.bookingIds.length > 0
+    const filtered =
+      kind === 'booking'
+        ? allPayouts.filter(isBookingPayout)
+        : kind === 'order'
+          ? allPayouts.filter((p) => !isBookingPayout(p))
+          : allPayouts
+
+    const total = filtered.length
+    const payouts = filtered.slice(skip, skip + limit)
 
     return NextResponse.json({
       payouts: payouts.map((p) => ({

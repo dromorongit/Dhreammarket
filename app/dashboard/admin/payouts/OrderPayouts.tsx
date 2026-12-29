@@ -65,6 +65,7 @@ export default function OrderPayoutsPage() {
       params.set('limit', pagination.limit.toString())
       if (filters.status) params.set('status', filters.status)
       if (filters.vendorId) params.set('vendorId', filters.vendorId)
+      params.set('kind', 'order')
 
       const response = await fetch(`/api/vendor/payouts?${params}`)
       const data = await response.json()

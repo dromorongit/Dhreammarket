@@ -165,6 +165,69 @@ describe('Vendor payout routes', () => {
       expect(response.status).toBe(200)
       expect(data.payouts).toHaveLength(1)
     })
+
+    it('kind=booking returns only payouts with non-empty bookingIds', async () => {
+      mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'vendor-1', role: 'VENDOR', sessionId: 'session-1' } as any)
+      ctx.stores.push({ id: 'store-1', userId: 'vendor-1' })
+      ctx.payouts.push(
+        { id: 'payout-order-empty', vendorId: 'vendor-1', storeId: 'store-1', amount: 10, status: 'PENDING', bookingIds: [] },
+        { id: 'payout-order-null', vendorId: 'vendor-1', storeId: 'store-1', amount: 20, status: 'PENDING', bookingIds: null },
+        { id: 'payout-booking-1', vendorId: 'vendor-1', storeId: 'store-1', amount: 30, status: 'PENDING', bookingIds: ['b-1'] },
+      )
+
+      const { GET } = await import('@/app/api/vendor/payouts/route')
+      const url = new URL('http://localhost/api/vendor/payouts')
+      url.searchParams.set('kind', 'booking')
+      const request = { cookies: { get: () => ({ value: 'token' }) }, url: url.toString() } as any
+
+      const response = await GET(request)
+      const data = await response.json()
+      expect(response.status).toBe(200)
+      expect(data.payouts).toHaveLength(1)
+      expect(data.payouts[0].id).toBe('payout-booking-1')
+      expect(data.pagination.total).toBe(1)
+    })
+
+    it('kind=order returns payouts with NULL or empty bookingIds and excludes booking payouts', async () => {
+      mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'vendor-1', role: 'VENDOR', sessionId: 'session-1' } as any)
+      ctx.stores.push({ id: 'store-1', userId: 'vendor-1' })
+      ctx.payouts.push(
+        { id: 'payout-order-empty', vendorId: 'vendor-1', storeId: 'store-1', amount: 10, status: 'PENDING', bookingIds: [] },
+        { id: 'payout-order-null', vendorId: 'vendor-1', storeId: 'store-1', amount: 20, status: 'PENDING', bookingIds: null },
+        { id: 'payout-booking-1', vendorId: 'vendor-1', storeId: 'store-1', amount: 30, status: 'PENDING', bookingIds: ['b-1'] },
+      )
+
+      const { GET } = await import('@/app/api/vendor/payouts/route')
+      const url = new URL('http://localhost/api/vendor/payouts')
+      url.searchParams.set('kind', 'order')
+      const request = { cookies: { get: () => ({ value: 'token' }) }, url: url.toString() } as any
+
+      const response = await GET(request)
+      const data = await response.json()
+      expect(response.status).toBe(200)
+      expect(data.payouts).toHaveLength(2)
+      expect(data.payouts.map((p) => p.id).sort()).toEqual(['payout-order-empty', 'payout-order-null'])
+      expect(data.pagination.total).toBe(2)
+    })
+
+    it('no kind returns all payouts (current behaviour)', async () => {
+      mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'vendor-1', role: 'VENDOR', sessionId: 'session-1' } as any)
+      ctx.stores.push({ id: 'store-1', userId: 'vendor-1' })
+      ctx.payouts.push(
+        { id: 'payout-order-empty', vendorId: 'vendor-1', storeId: 'store-1', amount: 10, status: 'PENDING', bookingIds: [] },
+        { id: 'payout-booking-1', vendorId: 'vendor-1', storeId: 'store-1', amount: 30, status: 'PENDING', bookingIds: ['b-1'] },
+      )
+
+      const { GET } = await import('@/app/api/vendor/payouts/route')
+      const url = new URL('http://localhost/api/vendor/payouts')
+      const request = { cookies: { get: () => ({ value: 'token' }) }, url: url.toString() } as any
+
+      const response = await GET(request)
+      const data = await response.json()
+      expect(response.status).toBe(200)
+      expect(data.payouts).toHaveLength(2)
+      expect(data.pagination.total).toBe(2)
+    })
   })
 
   describe('POST /api/vendor/payouts', () => {

@@ -96,6 +96,7 @@ export default function BookingPayoutsPage() {
       params.set('limit', pagination.limit.toString())
       if (filters.status) params.set('status', filters.status)
       if (filters.vendorId) params.set('vendorId', filters.vendorId)
+      params.set('kind', 'booking')
 
       const response = await fetch(`/api/admin/payouts?${params}`)
       const data = await response.json()
