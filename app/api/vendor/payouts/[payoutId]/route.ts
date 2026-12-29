@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
 import { requireAdmin, requireSuperAdmin } from '@/lib/adminAuth'
 import { createAuditLog } from '@/lib/audit-log'
+import { rateLimit } from '@/lib/rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -13,6 +14,11 @@ export async function PATCH(
     const authResult = await requireAdmin()
     if (authResult instanceof Response) {
       return authResult
+    }
+
+    const rateLimitCheck = rateLimit('vendor-payouts', authResult.userId)(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
     }
 
     const { payoutId } = params
@@ -130,6 +136,11 @@ export async function DELETE(
     const authResult = await requireSuperAdmin()
     if (authResult instanceof Response) {
       return authResult
+    }
+
+    const rateLimitCheck = rateLimit('vendor-payouts', authResult.userId)(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
     }
 
     const { payoutId } = params

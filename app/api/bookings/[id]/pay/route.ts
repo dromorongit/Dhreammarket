@@ -7,6 +7,7 @@ import { createNotification } from '@/lib/notifications'
 import { NotificationType } from '@prisma/client'
 import crypto from 'crypto'
 import { ghsToPesewas } from '@/lib/booking/types'
+import { rateLimit } from '@/lib/rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -43,6 +44,11 @@ export async function POST(
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     const payload = outcome
+
+    const rateLimitCheck = rateLimit('booking-pay', payload.userId)(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
+    }
 
     const booking = await getPrisma().booking.findUnique({
       where: { id },

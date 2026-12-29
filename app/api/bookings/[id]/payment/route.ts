@@ -4,6 +4,7 @@ import { verifyToken } from '@/lib/auth-middleware'
 import { PerformanceLogger } from '@/lib/performance'
 import { verifyBookingPayment, getBookingPaymentByReference } from '@/lib/booking/payments'
 import { verifyPaymentSchema } from '@/lib/booking/validation'
+import { rateLimit } from '@/lib/rate-limit'
 
 interface RouteParams {
   params: { id: string }
@@ -47,6 +48,11 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     const payload = outcome
+
+    const rateLimitCheck = rateLimit('payment-get', payload.userId)(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
+    }
 
     const payment = await getBookingPaymentByReference(reference, perf)
 
@@ -98,6 +104,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     const payload = outcome
+
+    const rateLimitCheck = rateLimit('booking-payment', payload.userId)(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
+    }
 
     const body = await request.json()
     const parseResult = verifyPaymentSchema.safeParse(body)

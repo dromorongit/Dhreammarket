@@ -5,6 +5,7 @@ import { PerformanceLogger } from '@/lib/performance'
 import { createBookingSlot, getBookingSlots, getBookingSlotById, updateBookingSlot, cancelBookingSlot, getAvailableSlots, pesewasToGhs } from '@/lib/booking'
 import { createSlotSchema, updateSlotSchema, getSlotsQuerySchema } from '@/lib/booking/validation'
 import { Prisma, BookingSlotStatus } from '@prisma/client'
+import { rateLimit } from '@/lib/rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -13,6 +14,11 @@ export async function GET(request: NextRequest) {
   const prismaPerfStart = perf.markPrismaStart()
 
   try {
+    const rateLimitCheck = rateLimit('booking-slots')(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
+    }
+
     const url = new URL(request.url)
     const query = Object.fromEntries(url.searchParams.entries())
 
@@ -102,6 +108,11 @@ export async function POST(request: NextRequest) {
   const prismaPerfStart = perf.markPrismaStart()
 
   try {
+    const rateLimitCheck = rateLimit('booking-slots')(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
+    }
+
     const token = request.cookies.get('token')?.value
     if (!token) {
       perf.markPrismaEnd(prismaPerfStart)

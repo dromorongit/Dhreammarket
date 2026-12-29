@@ -5,6 +5,7 @@ import { PerformanceLogger } from '@/lib/performance'
 import { getBookingById, confirmBooking, cancelBooking, completeBooking, markNoShow } from '@/lib/booking'
 import { getAllowedActions, getActorFromRole } from '@/lib/booking/state-machine'
 import { cancelBookingSchema } from '@/lib/booking/validation'
+import { rateLimit } from '@/lib/rate-limit'
 
 interface RouteParams {
   params: { id: string }
@@ -98,6 +99,11 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     const payload = outcome
+
+    const rateLimitCheck = rateLimit('booking-patch', payload.userId)(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
+    }
 
     const body = await request.json()
     const { action, ...data } = body

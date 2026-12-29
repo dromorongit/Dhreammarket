@@ -9,9 +9,14 @@ vi.mock('@/lib/auth-middleware', () => ({
   verifyToken: vi.fn(),
 }))
 
-vi.mock('@/lib/rate-limit', () => ({
-  rateLimit: vi.fn(() => (request: any) => ({ success: true })),
-}))
+vi.mock('@/lib/rate-limit', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    rateLimit: vi.fn(() => (request: any) => ({ success: true })),
+    resetRateLimitStore: vi.fn(() => {}),
+  }
+})
 
 vi.mock('@/lib/cloudinary', () => ({
   uploadImage: vi.fn(async (file: File) => ({ url: `https://cloudinary.com/${file.name}`, public_id: file.name })),
@@ -38,6 +43,7 @@ vi.mock('@/lib/booking', () => ({
 
 import { getPrisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth-middleware'
+import { rateLimit, resetRateLimitStore } from '@/lib/rate-limit'
 import { uploadImage } from '@/lib/cloudinary'
 import { createNotification } from '@/lib/notifications'
 import { createAuditLog } from '@/lib/audit-log'
@@ -45,6 +51,8 @@ import { disputeBooking, DISPUTE_REASONS } from '@/lib/booking'
 
 const mockGetPrisma = vi.mocked(getPrisma)
 const mockVerifyToken = vi.mocked(verifyToken)
+const rateLimitMock = vi.mocked(rateLimit)
+const mockResetRateLimitStore = vi.mocked(resetRateLimitStore)
 const mockUploadImage = vi.mocked(uploadImage)
 const mockDisputeBooking = vi.mocked(disputeBooking)
 const mockCreateNotification = vi.mocked(createNotification)
@@ -93,6 +101,7 @@ const routeParams = { params: { id: 'booking-1' } }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mockResetRateLimitStore()
   mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'customer-1', role: 'CUSTOMER' })
   mockDisputeBooking.mockResolvedValue({ booking: { id: 'booking-1' } })
 })
@@ -183,5 +192,15 @@ describe('POST /api/bookings/[id]/dispute', () => {
     const { POST } = await import('@/app/api/bookings/[id]/dispute/route')
     const res = await POST(requestWithForm('tok', { reason: 'OTHER', description: 'x' }), routeParams)
     expect(res.status).toBe(400)
+  })
+
+  it('429 when rate limit exceeded for dispute', async () => {
+    rateLimitMock.mockReturnValue(() => ({
+      success: false,
+      response: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+    }))
+    const { POST } = await import('@/app/api/bookings/[id]/dispute/route')
+    const res = await POST(requestWithForm('tok', { reason: 'OTHER', description: 'x' }), routeParams)
+    expect(res.status).toBe(429)
   })
 })

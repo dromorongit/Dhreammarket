@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextResponse } from 'next/server'
 
 vi.mock('@/lib/prisma', () => ({
   getPrisma: vi.fn(),
@@ -31,6 +32,11 @@ vi.mock('@/lib/booking/validation', () => ({
   transitionBookingSchema: { safeParse: vi.fn((body: any) => ({ success: true, data: body })) },
 }))
 
+vi.mock('@/lib/rate-limit', () => ({
+  rateLimit: vi.fn(() => (request: any) => ({ success: true })),
+  resetRateLimitStore: vi.fn(() => {}),
+}))
+
 vi.mock('@/lib/performance', () => ({
   PerformanceLogger: class {
     markPrismaStart() { return Date.now() }
@@ -40,6 +46,7 @@ vi.mock('@/lib/performance', () => ({
 }))
 
 import { verifyToken } from '@/lib/auth-middleware'
+import { rateLimit, resetRateLimitStore } from '@/lib/rate-limit'
 import {
   getBookingById,
   confirmBooking,
@@ -54,6 +61,8 @@ import {
 } from '@/lib/booking'
 
 const mockVerifyToken = vi.mocked(verifyToken)
+const rateLimitMock = vi.mocked(rateLimit)
+const mockResetRateLimitStore = vi.mocked(resetRateLimitStore)
 const mockGetBookingById = vi.mocked(getBookingById)
 const mockConfirmBooking = vi.mocked(confirmBooking)
 const mockCancelBooking = vi.mocked(cancelBooking)
@@ -89,6 +98,8 @@ const routeParams = { params: { id: 'booking-1' } }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mockResetRateLimitStore()
+  rateLimitMock.mockReturnValue(() => ({ success: true }))
   mockGetBookingById.mockResolvedValue(booking)
 })
 
@@ -171,5 +182,15 @@ describe('POST /api/bookings/[id]/transition', () => {
     const res = await POST(postRequestWith({ action: 'check-in' }), routeParams)
     expect(res.status).not.toBe(200)
     expect(mockCheckInBooking).not.toHaveBeenCalled()
+  })
+
+  it('429 when rate limit exceeded for transition', async () => {
+    rateLimitMock.mockReturnValue(() => ({
+      success: false,
+      response: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+    }))
+    const { POST } = await import('@/app/api/bookings/[id]/transition/route')
+    const res = await POST(postRequestWith({ action: 'cancel' }), routeParams)
+    expect(res.status).toBe(429)
   })
 })

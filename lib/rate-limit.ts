@@ -12,6 +12,10 @@ const globalForRateLimit = globalThis as unknown as {
 // Key: IP + endpoint, Value: { count, resetTime }
 const rateLimitStore = new Map<string, { count: number; resetTime: number }>()
 
+export function resetRateLimitStore(): void {
+  rateLimitStore.clear()
+}
+
 type RateLimitStoreName = 'memory' | 'redis'
 
 function getRateLimitStore(): RateLimitStoreName {
@@ -104,6 +108,17 @@ export const RATE_LIMIT_CONFIGS: Record<string, RateLimitConfig> = {
   'admin-support-stream': { windowMs: 60 * 1000, maxRequests: 10 },
   'vendor-sales-summary': { windowMs: 60 * 1000, maxRequests: 30 },
   'vendor-sales-export': { windowMs: 60 * 1000, maxRequests: 5 },
+  'booking-create': { windowMs: 60 * 1000, maxRequests: 20 },
+  'booking-pay': { windowMs: 60 * 1000, maxRequests: 20 },
+  'booking-payment': { windowMs: 60 * 1000, maxRequests: 20 },
+  'booking-dispute': { windowMs: 60 * 1000, maxRequests: 20 },
+  'booking-transition': { windowMs: 60 * 1000, maxRequests: 60 },
+  'booking-patch': { windowMs: 60 * 1000, maxRequests: 60 },
+  'payment-get': { windowMs: 60 * 1000, maxRequests: 120 },
+  'payment-status': { windowMs: 60 * 1000, maxRequests: 120 },
+  'booking-slots': { windowMs: 60 * 1000, maxRequests: 300 },
+  'booking-availability': { windowMs: 60 * 1000, maxRequests: 300 },
+  'vendor-payouts': { windowMs: 60 * 1000, maxRequests: 30 },
 }
 
 function enforceRateLimitCap(): void {

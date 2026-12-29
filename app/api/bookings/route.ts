@@ -4,6 +4,7 @@ import { verifyToken } from '@/lib/auth-middleware'
 import { PerformanceLogger } from '@/lib/performance'
 import { createBooking, getBookings, getBookingById } from '@/lib/booking'
 import { createBookingSchema, getBookingsQuerySchema } from '@/lib/booking/validation'
+import { rateLimit } from '@/lib/rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -103,6 +104,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     const payload = outcome
+
+    const rateLimitCheck = rateLimit('booking-create', payload.userId)(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
+    }
 
     if (payload.role !== 'CUSTOMER') {
       perf.markPrismaEnd(prismaPerfStart)

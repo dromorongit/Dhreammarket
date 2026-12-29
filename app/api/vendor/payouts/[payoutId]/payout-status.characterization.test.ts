@@ -20,6 +20,7 @@ vi.mock('@/lib/adminAuth', () => ({
 vi.mock('@/lib/audit-log', () => ({ createAuditLog: vi.fn().mockResolvedValue(undefined) }))
 
 import { getPrisma } from '@/lib/prisma'
+import { resetRateLimitStore } from '@/lib/rate-limit'
 import { requireAdmin, requireSuperAdmin } from '@/lib/adminAuth'
 import { createAuditLog } from '@/lib/audit-log'
 import { PATCH, DELETE } from '@/app/api/vendor/payouts/[payoutId]/route'
@@ -80,6 +81,7 @@ describe('PATCH /api/vendor/payouts/[payoutId]', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    resetRateLimitStore()
     mockRequireAdmin.mockResolvedValue(ADMIN as never)
     mockRequireSuperAdmin.mockResolvedValue(SUPER_ADMIN as never)
     mockCreateAuditLog.mockResolvedValue(undefined)
@@ -383,6 +385,7 @@ describe('DELETE /api/vendor/payouts/[payoutId]', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    resetRateLimitStore()
     mockRequireAdmin.mockResolvedValue(ADMIN as never)
     mockRequireSuperAdmin.mockResolvedValue(SUPER_ADMIN as never)
     mockCreateAuditLog.mockResolvedValue(undefined)

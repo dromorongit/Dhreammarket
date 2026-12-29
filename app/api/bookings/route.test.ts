@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextResponse } from 'next/server'
 
 vi.mock('@/lib/prisma', () => ({
   getPrisma: vi.fn(),
@@ -10,6 +11,7 @@ vi.mock('@/lib/auth-middleware', () => ({
 
 vi.mock('@/lib/rate-limit', () => ({
   rateLimit: vi.fn(() => (request: any) => ({ success: true })),
+  resetRateLimitStore: vi.fn(() => {}),
 }))
 
 vi.mock('@/lib/booking', () => ({
@@ -24,10 +26,13 @@ vi.mock('@/lib/booking/validation', () => ({
 
 import { getPrisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth-middleware'
+import { rateLimit, resetRateLimitStore } from '@/lib/rate-limit'
 import { createBooking, getBookings } from '@/lib/booking'
 
 const mockGetPrisma = vi.mocked(getPrisma)
 const mockVerifyToken = vi.mocked(verifyToken)
+const rateLimitMock = vi.mocked(rateLimit)
+const mockResetRateLimitStore = vi.mocked(resetRateLimitStore)
 const mockCreateBooking = vi.mocked(createBooking)
 const mockGetBookings = vi.mocked(getBookings)
 
@@ -50,6 +55,8 @@ function getRequestWith(token = 'tok', url = 'http://localhost/api/bookings') {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mockResetRateLimitStore()
+  rateLimitMock.mockReturnValue(() => ({ success: true }))
   mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'customer-1', role: 'CUSTOMER' })
   mockCreateBooking.mockResolvedValue({ booking: { id: 'booking-1' }, payment: null })
   mockGetBookings.mockResolvedValue({ bookings: [], total: 0, totalPages: 0 })
@@ -76,6 +83,16 @@ describe('POST /api/bookings (create)', () => {
     const res = await POST(requestWith({ slotId: 'slot-1', quantity: 1 }))
     expect(res.status).toBe(201)
     expect(mockCreateBooking).toHaveBeenCalled()
+  })
+
+  it('429 when rate limit exceeded for booking create', async () => {
+    rateLimitMock.mockReturnValue(() => ({
+      success: false,
+      response: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+    }))
+    const { POST } = await import('@/app/api/bookings/route')
+    const res = await POST(requestWith({ slotId: 'slot-1', quantity: 1 }))
+    expect(res.status).toBe(429)
   })
 })
 

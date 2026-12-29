@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextResponse } from 'next/server'
 
 vi.mock('@/lib/prisma', () => ({
   getPrisma: vi.fn(),
@@ -25,6 +26,11 @@ vi.mock('@/lib/booking/validation', () => ({
   cancelBookingSchema: { safeParse: vi.fn(() => ({ success: true, data: { reason: 'x' } })) },
 }))
 
+vi.mock('@/lib/rate-limit', () => ({
+  rateLimit: vi.fn(() => (request: any) => ({ success: true })),
+  resetRateLimitStore: vi.fn(() => {}),
+}))
+
 vi.mock('@/lib/performance', () => ({
   PerformanceLogger: class {
     markPrismaStart() { return Date.now() }
@@ -34,10 +40,13 @@ vi.mock('@/lib/performance', () => ({
 }))
 
 import { verifyToken } from '@/lib/auth-middleware'
+import { rateLimit, resetRateLimitStore } from '@/lib/rate-limit'
 import { getBookingById, confirmBooking, cancelBooking, completeBooking, markNoShow } from '@/lib/booking'
 import { getAllowedActions, getActorFromRole } from '@/lib/booking/state-machine'
 
 const mockVerifyToken = vi.mocked(verifyToken)
+const rateLimitMock = vi.mocked(rateLimit)
+const mockResetRateLimitStore = vi.mocked(resetRateLimitStore)
 const mockGetBookingById = vi.mocked(getBookingById)
 const mockConfirmBooking = vi.mocked(confirmBooking)
 const mockCancelBooking = vi.mocked(cancelBooking)
@@ -78,6 +87,8 @@ const routeParams = { params: Promise.resolve({ id: 'booking-1' }) }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mockResetRateLimitStore()
+  rateLimitMock.mockReturnValue(() => ({ success: true }))
   mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'customer-1', role: 'CUSTOMER' })
   mockGetBookingById.mockResolvedValue(booking)
   mockConfirmBooking.mockResolvedValue({ booking })
@@ -143,5 +154,15 @@ describe('PATCH /api/bookings/[id]', () => {
     const res = await PATCH(requestWith({ action: 'confirm' }), routeParams)
     expect(res.status).toBe(400)
     expect(mockConfirmBooking).not.toHaveBeenCalled()
+  })
+
+  it('429 when rate limit exceeded for booking PATCH', async () => {
+    rateLimitMock.mockReturnValue(() => ({
+      success: false,
+      response: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+    }))
+    const { PATCH } = await import('@/app/api/bookings/[id]/route')
+    const res = await PATCH(requestWith({ action: 'cancel' }), routeParams)
+    expect(res.status).toBe(429)
   })
 })

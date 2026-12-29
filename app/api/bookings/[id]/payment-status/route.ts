@@ -4,6 +4,7 @@ import { verifyToken } from '@/lib/auth-middleware'
 import { PerformanceLogger } from '@/lib/performance'
 import { verifyPaystackPayment } from '@/lib/paystack'
 import { pesewasToGhs } from '@/lib/booking/types'
+import { rateLimit } from '@/lib/rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -31,6 +32,11 @@ export async function GET(
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     const payload = outcome
+
+    const rateLimitCheck = rateLimit('payment-status', payload.userId)(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
+    }
 
     const booking = await getPrisma().booking.findUnique({
       where: { id },

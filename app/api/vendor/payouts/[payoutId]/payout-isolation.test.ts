@@ -7,13 +7,20 @@ vi.mock('@/lib/adminAuth', () => ({
   requireSuperAdmin: vi.fn(),
 }))
 vi.mock('@/lib/audit-log', () => ({ createAuditLog: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('@/lib/rate-limit', () => ({
+  rateLimit: vi.fn(() => (request: any) => ({ success: true })),
+  resetRateLimitStore: vi.fn(() => {}),
+}))
 
 import { getPrisma } from '@/lib/prisma'
+import { rateLimit, resetRateLimitStore } from '@/lib/rate-limit'
 import { requireAdmin, requireSuperAdmin } from '@/lib/adminAuth'
 import { createAuditLog } from '@/lib/audit-log'
 import { PATCH, DELETE } from '@/app/api/vendor/payouts/[payoutId]/route'
 
 const mockGetPrisma = vi.mocked(getPrisma)
+const rateLimitMock = vi.mocked(rateLimit)
+const mockResetRateLimitStore = vi.mocked(resetRateLimitStore)
 const mockRequireAdmin = vi.mocked(requireAdmin)
 const mockRequireSuperAdmin = vi.mocked(requireSuperAdmin)
 const mockCreateAuditLog = vi.mocked(createAuditLog)
@@ -76,6 +83,8 @@ describe('PATCH /api/vendor/payouts/[payoutId] — vendor isolation', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mockResetRateLimitStore()
+    rateLimitMock.mockReturnValue(() => ({ success: true }))
     mockCreateAuditLog.mockResolvedValue(undefined)
     prisma = buildPrisma(buildPayout('vendor-a'))
     mockGetPrisma.mockReturnValue(prisma as never)
@@ -110,6 +119,19 @@ describe('PATCH /api/vendor/payouts/[payoutId] — vendor isolation', () => {
     expect(response.status).not.toBe(403)
     expect(prisma.vendorPayout.findUnique).toHaveBeenCalledWith({ where: { id: 'payout_1' } })
   })
+
+  it('429 when rate limit exceeded for payout PATCH', async () => {
+    rateLimitMock.mockReturnValue(() => ({
+      success: false,
+      response: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+    }))
+    mockAdmin(ADMIN as never)
+
+    const response = await PATCH(buildRequest(), PARAMS)
+
+    expect(response.status).toBe(429)
+    expect(prisma.vendorPayout.findUnique).not.toHaveBeenCalled()
+  })
 })
 
 describe('DELETE /api/vendor/payouts/[payoutId] — vendor isolation', () => {
@@ -117,6 +139,8 @@ describe('DELETE /api/vendor/payouts/[payoutId] — vendor isolation', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mockResetRateLimitStore()
+    rateLimitMock.mockReturnValue(() => ({ success: true }))
     mockCreateAuditLog.mockResolvedValue(undefined)
     prisma = buildPrisma(buildPayout('vendor-a', 'PENDING'))
     mockGetPrisma.mockReturnValue(prisma as never)
@@ -138,5 +162,18 @@ describe('DELETE /api/vendor/payouts/[payoutId] — vendor isolation', () => {
 
     expect(response.status).not.toBe(403)
     expect(prisma.vendorPayout.findUnique).toHaveBeenCalledWith({ where: { id: 'payout_1' } })
+  })
+
+  it('429 when rate limit exceeded for payout DELETE', async () => {
+    rateLimitMock.mockReturnValue(() => ({
+      success: false,
+      response: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+    }))
+    mockSuperAdmin(ADMIN as never)
+
+    const response = await DELETE(buildRequest(), PARAMS)
+
+    expect(response.status).toBe(429)
+    expect(prisma.vendorPayout.findUnique).not.toHaveBeenCalled()
   })
 })

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextResponse } from 'next/server'
 
 vi.mock('@/lib/prisma', () => ({
   getPrisma: vi.fn(),
@@ -17,6 +18,11 @@ vi.mock('@/lib/booking/validation', () => ({
   verifyPaymentSchema: { safeParse: vi.fn(() => ({ success: true, data: { reference: 'ref-1' } })) },
 }))
 
+vi.mock('@/lib/rate-limit', () => ({
+  rateLimit: vi.fn(() => (request: any) => ({ success: true })),
+  resetRateLimitStore: vi.fn(() => {}),
+}))
+
 vi.mock('@/lib/performance', () => ({
   PerformanceLogger: class {
     markPrismaStart() { return Date.now() }
@@ -26,10 +32,13 @@ vi.mock('@/lib/performance', () => ({
 }))
 
 import { verifyToken } from '@/lib/auth-middleware'
+import { rateLimit, resetRateLimitStore } from '@/lib/rate-limit'
 import { verifyBookingPayment, getBookingPaymentByReference } from '@/lib/booking/payments'
 import { GET, POST } from '@/app/api/bookings/[id]/payment/route'
 
 const mockVerifyToken = vi.mocked(verifyToken)
+const rateLimitMock = vi.mocked(rateLimit)
+const mockResetRateLimitStore = vi.mocked(resetRateLimitStore)
 const mockVerifyBookingPayment = vi.mocked(verifyBookingPayment)
 const mockGetBookingPaymentByReference = vi.mocked(getBookingPaymentByReference)
 
@@ -62,6 +71,8 @@ const routeParams = { params: { id: 'booking-1' } }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mockResetRateLimitStore()
+  rateLimitMock.mockReturnValue(() => ({ success: true }))
   mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'customer-1', role: 'CUSTOMER' })
   mockGetBookingPaymentByReference.mockResolvedValue(payment)
   mockVerifyBookingPayment.mockResolvedValue({ payment, booking: {}, error: null })
@@ -78,6 +89,15 @@ describe('GET /api/bookings/[id]/payment', () => {
     mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'stranger-2', role: 'CUSTOMER' })
     const res = await GET(getRequestWith('tok'), routeParams)
     expect(res.status).toBe(403)
+  })
+
+  it('429 when rate limit exceeded for payment GET', async () => {
+    rateLimitMock.mockReturnValue(() => ({
+      success: false,
+      response: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+    }))
+    const res = await GET(getRequestWith('tok'), routeParams)
+    expect(res.status).toBe(429)
   })
 })
 
@@ -127,5 +147,15 @@ describe('POST /api/bookings/[id]/payment', () => {
     const res = await POST(postRequestWith({ reference: 'ref-1' }), routeParams)
     expect(res.status).toBe(200)
     expect(mockVerifyBookingPayment).toHaveBeenCalledWith('ref-1', expect.anything())
+  })
+
+  it('429 when rate limit exceeded for payment POST', async () => {
+    rateLimitMock.mockReturnValue(() => ({
+      success: false,
+      response: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+    }))
+    const res = await POST(postRequestWith({ reference: 'ref-1' }), routeParams)
+    expect(res.status).toBe(429)
+    expect(mockVerifyBookingPayment).not.toHaveBeenCalled()
   })
 })

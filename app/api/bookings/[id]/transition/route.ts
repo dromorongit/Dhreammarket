@@ -15,6 +15,7 @@ import {
   declineBooking,
 } from '@/lib/booking'
 import { transitionBookingSchema } from '@/lib/booking/validation'
+import { rateLimit } from '@/lib/rate-limit'
 
 interface RouteParams {
   params: { id: string }
@@ -42,6 +43,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     const payload = outcome
+
+    const rateLimitCheck = rateLimit('booking-transition', payload.userId)(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
+    }
 
     const body = await request.json()
     const parseResult = transitionBookingSchema.safeParse(body)

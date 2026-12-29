@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextResponse } from 'next/server'
 
 vi.mock('@/lib/prisma', () => ({
   getPrisma: vi.fn(),
@@ -12,6 +13,11 @@ vi.mock('@/lib/paystack', () => ({
   verifyPaystackPayment: vi.fn(),
 }))
 
+vi.mock('@/lib/rate-limit', () => ({
+  rateLimit: vi.fn(() => (request: any) => ({ success: true })),
+  resetRateLimitStore: vi.fn(() => {}),
+}))
+
 vi.mock('@/lib/performance', () => ({
   PerformanceLogger: class {
     markPrismaStart() { return Date.now() }
@@ -22,11 +28,14 @@ vi.mock('@/lib/performance', () => ({
 
 import { getPrisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth-middleware'
+import { rateLimit, resetRateLimitStore } from '@/lib/rate-limit'
 import { verifyPaystackPayment } from '@/lib/paystack'
 import { GET } from '@/app/api/bookings/[id]/payment-status/route'
 
 const mockGetPrisma = vi.mocked(getPrisma)
 const mockVerifyToken = vi.mocked(verifyToken)
+const rateLimitMock = vi.mocked(rateLimit)
+const mockResetRateLimitStore = vi.mocked(resetRateLimitStore)
 const mockVerifyPaystackPayment = vi.mocked(verifyPaystackPayment)
 
 const booking = {
@@ -58,6 +67,8 @@ function prismaWith(bookingResult: any) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mockResetRateLimitStore()
+  rateLimitMock.mockReturnValue(() => ({ success: true }))
   mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'customer-1', role: 'CUSTOMER' })
   prismaWith(booking)
 })
@@ -81,5 +92,14 @@ describe('GET /api/bookings/[id]/payment-status', () => {
     const res = await GET(requestWith('tok'), routeParams)
     expect(res.status).toBe(403)
     expect(mockVerifyPaystackPayment).not.toHaveBeenCalled()
+  })
+
+  it('429 when rate limit exceeded for payment-status', async () => {
+    rateLimitMock.mockReturnValue(() => ({
+      success: false,
+      response: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+    }))
+    const res = await GET(requestWith('tok'), routeParams)
+    expect(res.status).toBe(429)
   })
 })

@@ -41,11 +41,6 @@ function nextStepsFor(status: string | null, canOpen: boolean, vendorResponded: 
 }
 
 export async function GET(request: NextRequest, { params }: RouteParams) {
-  const rateLimitCheck = rateLimit('booking-dispute')(request)
-  if (rateLimitCheck.success !== true) {
-    return rateLimitCheck.response
-  }
-
   try {
     const { id } = await params
     const token = request.cookies.get('token')?.value
@@ -58,6 +53,11 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     const payload = outcome
+
+    const rateLimitCheck = rateLimit('booking-dispute', payload.userId)(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
+    }
 
     const booking = await getPrisma().booking.findUnique({
       where: { id },

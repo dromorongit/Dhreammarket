@@ -6,6 +6,7 @@ import { createAuditLog } from '@/lib/audit-log'
 import { getPayoutLedgerMode } from '@/lib/ledger/payout-config'
 import { computeStoreBalance } from '@/lib/ledger/payout-eligibility'
 import { createPayoutWithinLedger, type CreatePayoutResult } from '@/lib/ledger/payout-create'
+import { rateLimit } from '@/lib/rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -112,6 +113,11 @@ export async function POST(request: NextRequest) {
     const authResult = await requireSuperAdmin()
     if (authResult instanceof Response) {
       return authResult
+    }
+
+    const rateLimitCheck = rateLimit('vendor-payouts', authResult.userId)(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
     }
 
     const { vendorId, storeId, amount, reference, note } = await request.json()

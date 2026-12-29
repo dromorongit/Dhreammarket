@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { PerformanceLogger } from '@/lib/performance'
 import { getAvailableSlots } from '@/lib/booking'
+import { rateLimit } from '@/lib/rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -9,6 +10,11 @@ export async function GET(request: NextRequest) {
   const prismaPerfStart = perf.markPrismaStart()
 
   try {
+    const rateLimitCheck = rateLimit('booking-availability')(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
+    }
+
     const url = new URL(request.url)
     const serviceId = url.searchParams.get('serviceId')
     const fromDate = url.searchParams.get('fromDate')

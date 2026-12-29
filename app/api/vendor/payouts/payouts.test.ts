@@ -18,14 +18,22 @@ vi.mock('@/lib/audit-log', () => ({
   createAuditLog: vi.fn(),
 }))
 
+vi.mock('@/lib/rate-limit', () => ({
+  rateLimit: vi.fn(() => (request: any) => ({ success: true })),
+  resetRateLimitStore: vi.fn(() => {}),
+}))
+
 import { getPrisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth-middleware'
+import { rateLimit, resetRateLimitStore } from '@/lib/rate-limit'
 import { requireAdmin } from '@/lib/adminAuth'
 import { requireSuperAdmin } from '@/lib/adminAuth'
 import { createAuditLog } from '@/lib/audit-log'
 
 const mockGetPrisma = vi.mocked(getPrisma)
 const mockVerifyToken = vi.mocked(verifyToken)
+const rateLimitMock = vi.mocked(rateLimit)
+const mockResetRateLimitStore = vi.mocked(resetRateLimitStore)
 const mockRequireAdmin = vi.mocked(requireAdmin)
 const mockRequireSuperAdmin = vi.mocked(requireSuperAdmin)
 const mockCreateAuditLog = vi.mocked(createAuditLog)
@@ -116,8 +124,10 @@ describe('Vendor payout routes', () => {
   let mockPrisma: ReturnType<typeof buildMockPrisma>['mockPrisma']
   let ctx: ReturnType<typeof buildMockPrisma>
 
-  beforeEach(() => {
-    vi.clearAllMocks()
+beforeEach(() => {
+  vi.clearAllMocks()
+  mockResetRateLimitStore()
+    rateLimitMock.mockReturnValue(() => ({ success: true }))
     ctx = buildMockPrisma()
     mockPrisma = ctx.mockPrisma
     ;(mockGetPrisma as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockPrisma as any)
@@ -283,6 +293,19 @@ describe('Vendor payout routes', () => {
 
       const response = await POST(request)
       expect(response.status).toBe(201)
+    })
+
+    it('429 when rate limit exceeded for payouts POST', async () => {
+      rateLimitMock.mockReturnValue(() => ({
+        success: false,
+        response: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+      }))
+      mockRequireSuperAdmin.mockResolvedValue({ userId: 'superadmin-1', role: 'SUPER_ADMIN' } as any)
+      const { POST } = await import('@/app/api/vendor/payouts/route')
+      const request = { cookies: { get: () => ({ value: 'token' }) }, json: async () => ({ vendorId: 'vendor-1', storeId: 'store-1', amount: 10 }) } as any
+
+      const response = await POST(request)
+      expect(response.status).toBe(429)
     })
   })
 
