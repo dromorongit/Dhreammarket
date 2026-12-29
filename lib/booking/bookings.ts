@@ -28,6 +28,7 @@ import {
 import {
   claimRefundBooking,
 } from './refund-guard'
+import { autoPauseStoreIfThresholdReached, countActivePenaltiesInWindow } from './penalty-pause'
 
 async function writeStatusHistory(
   tx: Prisma.TransactionClient,
@@ -218,6 +219,15 @@ export async function createBooking(
 
     if (!serviceForSnapshot?.bookingEnabled) {
       return { booking: null, payment: null, error: 'Service is not booking-enabled' }
+    }
+
+    const { count: activePenaltyCount, threshold: penaltyThreshold } = await countActivePenaltiesInWindow(slot.storeId)
+    if (activePenaltyCount >= penaltyThreshold) {
+      return {
+        booking: null,
+        payment: null,
+        error: 'This store is not accepting new bookings at the moment. Please try again later.',
+      }
     }
 
     const policySnapshot = serviceForSnapshot
@@ -636,6 +646,7 @@ export async function cancelBooking(
       return result
     }
 
+    let vendorPenaltyCreated = false
     await getPrisma().$transaction(async (tx) => {
       await tx.bookingSlot.update({
         where: { id: booking.slotId },
@@ -646,7 +657,7 @@ export async function cancelBooking(
       })
 
       if (action === 'VENDOR_CANCEL') {
-        await tx.vendorPenalty.createMany({
+        const createResult = await tx.vendorPenalty.createMany({
           data: [
             {
               storeId: booking.storeId,
@@ -658,8 +669,17 @@ export async function cancelBooking(
           ],
           skipDuplicates: true,
         })
+        vendorPenaltyCreated = Boolean(createResult.count)
       }
     })
+
+    if (vendorPenaltyCreated) {
+      try {
+        await autoPauseStoreIfThresholdReached(booking.storeId)
+      } catch (error) {
+        logError('Auto-pause after vendor cancel failed', error)
+      }
+    }
 
     if (booking.customerId) {
       await createNotification(
@@ -877,8 +897,9 @@ export async function markNoShow(
       return result
     }
 
+    let providerNoShowPenaltyCreated = false
     if (action === 'PROVIDER_NO_SHOW') {
-      await getPrisma().vendorPenalty.createMany({
+      const createResult = await getPrisma().vendorPenalty.createMany({
         data: [
           {
             storeId: booking.storeId,
@@ -890,6 +911,15 @@ export async function markNoShow(
         ],
         skipDuplicates: true,
       })
+      providerNoShowPenaltyCreated = Boolean(createResult.count)
+    }
+
+    if (providerNoShowPenaltyCreated) {
+      try {
+        await autoPauseStoreIfThresholdReached(booking.storeId)
+      } catch (error) {
+        logError('Auto-pause after no-show failed', error)
+      }
     }
 
     if (booking.customerId) {

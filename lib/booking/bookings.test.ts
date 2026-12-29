@@ -16,6 +16,9 @@ const mocks = vi.hoisted(() => ({
   bookingStatusHistoryCreate: vi.fn(),
   vendorPenaltyCreate: vi.fn(),
   vendorPenaltyCreateMany: vi.fn(),
+  vendorPenaltyCount: vi.fn(),
+  storeFindUnique: vi.fn(),
+  storeUpdate: vi.fn(),
   serviceFindUnique: vi.fn(),
   executeRaw: vi.fn(),
 }))
@@ -37,14 +40,15 @@ vi.mock('@/lib/prisma', () => ({
     user: { findUnique: mocks.userFindUnique },
     bookingPayment: { create: mocks.bookingPaymentCreate },
     notification: { create: mocks.notificationCreate },
-    vendorPenalty: { create: mocks.vendorPenaltyCreate, createMany: mocks.vendorPenaltyCreateMany },
+    store: { findUnique: mocks.storeFindUnique, update: mocks.storeUpdate },
+    vendorPenalty: { create: mocks.vendorPenaltyCreate, createMany: mocks.vendorPenaltyCreateMany, count: mocks.vendorPenaltyCount },
     service: { findUnique: mocks.serviceFindUnique },
     $transaction: vi.fn(async (fn: any) => {
       const tx = {
         booking: { create: mocks.bookingCreate, update: mocks.bookingUpdate },
         bookingSlot: { update: mocks.bookingSlotUpdate, findUnique: mocks.bookingSlotFindUnique },
         bookingStatusHistory: { create: mocks.bookingStatusHistoryCreate },
-        vendorPenalty: { create: mocks.vendorPenaltyCreate, createMany: mocks.vendorPenaltyCreateMany },
+    vendorPenalty: { create: mocks.vendorPenaltyCreate, createMany: mocks.vendorPenaltyCreateMany, count: mocks.vendorPenaltyCount },
         $executeRaw: mocks.executeRaw,
       }
       return fn(tx)
@@ -218,6 +222,8 @@ describe('createBooking', () => {
     })
     mocks.userFindUnique.mockResolvedValue({ email: 'customer@test.com' })
     mocks.bookingPaymentCreate.mockResolvedValue({ id: 'payment_1' })
+    mocks.vendorPenaltyCount.mockResolvedValue(0)
+    mocks.vendorPenaltyCreateMany.mockResolvedValue({ count: 1 })
     initializePaystackPayment.mockResolvedValue({
       status: true,
       message: 'Authorization URL created',
@@ -816,6 +822,17 @@ describe('cancelBooking refunds and penalties', () => {
     )
   })
 
+  it('vendor cancel succeeds when auto-pause fails', async () => {
+    mocks.vendorPenaltyCount.mockResolvedValue(3)
+    mocks.storeFindUnique.mockResolvedValue({ id: 'store_1', name: 'Store 1' })
+    mocks.storeUpdate.mockRejectedValue(new Error('db down'))
+
+    const result = await cancelBooking('booking_1', 'vendor_1', 'VENDOR', 'Schedule conflict')
+
+    expect(result.error).toBeUndefined()
+    expect(result.booking.status).toBe('CANCELLED')
+  })
+
   it('admin cancel uses customer refund terms and creates no penalty', async () => {
     const result = await cancelBooking('booking_1', 'admin_1', 'ADMIN', 'Admin action')
 
@@ -916,6 +933,17 @@ describe('markNoShow refunds, penalties and late arrival', () => {
     expect(mocks.vendorPenaltyCreateMany).toHaveBeenCalledWith(
       expect.objectContaining({ skipDuplicates: true })
     )
+  })
+
+  it('provider no-show succeeds when auto-pause fails', async () => {
+    mocks.vendorPenaltyCount.mockResolvedValue(3)
+    mocks.storeFindUnique.mockResolvedValue({ id: 'store_1', name: 'Store 1' })
+    mocks.storeUpdate.mockRejectedValue(new Error('db down'))
+
+    const result = await markNoShow('booking_1', 'vendor_1', undefined, 'PROVIDER_NO_SHOW')
+
+    expect(result.error).toBeUndefined()
+    expect(result.booking.status).toBe('NO_SHOW')
   })
 
   it('customer no-show with snapshot pct refunds that percent', async () => {

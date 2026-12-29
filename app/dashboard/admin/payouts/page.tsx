@@ -26,14 +26,14 @@ export default function AdminPayoutsPage() {
         {/* Tabs */}
         <div className="flex gap-2 mb-6 border-b border-slate-200 pb-2">
           <Button
-            variant={tab === 'orders' ? 'default' : 'outline'}
+            variant={tab === 'orders' ? 'primary' : 'outline'}
             onClick={() => setTab('orders')}
             className={tab === 'orders' ? 'text-deep-navy' : ''}
           >
             Orders
           </Button>
           <Button
-            variant={tab === 'bookings' ? 'default' : 'outline'}
+            variant={tab === 'bookings' ? 'primary' : 'outline'}
             onClick={() => setTab('bookings')}
             className={tab === 'bookings' ? 'text-deep-navy' : ''}
           >

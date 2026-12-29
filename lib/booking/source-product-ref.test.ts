@@ -8,6 +8,9 @@ const mocks = vi.hoisted(() => ({
   bookingSlotUpdate: vi.fn(),
   serviceFindUnique: vi.fn(),
   userFindUnique: vi.fn(),
+  vendorPenaltyCreate: vi.fn(),
+  vendorPenaltyCreateMany: vi.fn(),
+  vendorPenaltyCount: vi.fn(),
 }))
 
 vi.mock('@/lib/prisma', () => ({
@@ -22,6 +25,7 @@ vi.mock('@/lib/prisma', () => ({
     },
     service: { findUnique: mocks.serviceFindUnique },
     user: { findUnique: mocks.userFindUnique },
+    vendorPenalty: { create: mocks.vendorPenaltyCreate, createMany: mocks.vendorPenaltyCreateMany, count: mocks.vendorPenaltyCount },
     $transaction: vi.fn(async (fn: any) => {
       const tx = {
         booking: { create: mocks.bookingCreate, update: mocks.bookingSlotUpdate },
@@ -108,6 +112,8 @@ beforeEach(() => {
     category: null,
   })
   mocks.userFindUnique.mockResolvedValue({ email: 'customer@test.com' })
+  mocks.vendorPenaltyCount.mockResolvedValue(0)
+  mocks.vendorPenaltyCreateMany.mockResolvedValue({ count: 1 })
   initializePaystackPayment.mockResolvedValue({
     status: true,
     message: 'ok',

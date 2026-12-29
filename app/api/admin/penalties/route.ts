@@ -2,27 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
 import { requireAdmin } from '@/lib/adminAuth'
 import { rateLimit } from '@/lib/rate-limit'
-import { createNotification } from '@/lib/notifications'
 import { createAuditLog } from '@/lib/audit-log'
+import { autoPauseStoreIfThresholdReached } from '@/lib/booking/penalty-pause'
 
 export const dynamic = 'force-dynamic'
-
-const DEFAULT_PENALTY_THRESHOLD = 3
-const DEFAULT_LOOKBACK_DAYS = 90
-
-function getPenaltyThreshold(): number {
-  const value = process.env.PENALTY_THRESHOLD
-  if (value === undefined || value === null || value.trim() === '') return DEFAULT_PENALTY_THRESHOLD
-  const parsed = Number(value.trim())
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_PENALTY_THRESHOLD
-}
-
-function getPenaltyLookbackDays(): number {
-  const value = process.env.PENALTY_LOOKBACK_DAYS
-  if (value === undefined || value === null || value.trim() === '') return DEFAULT_LOOKBACK_DAYS
-  const parsed = Number(value.trim())
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_LOOKBACK_DAYS
-}
 
 interface RouteParams {
   params: {}
@@ -120,41 +103,7 @@ export async function POST(request: NextRequest) {
       include: { store: { select: { id: true, name: true } } },
     })
 
-    // Auto-pause: if the store now has at least PENALTY_THRESHOLD active penalties
-    // within the lookback window, pause new bookings and alert admins.
-    const threshold = getPenaltyThreshold()
-    const lookbackDays = getPenaltyLookbackDays()
-    const cutoff = new Date(Date.now() - lookbackDays * 24 * 60 * 60 * 1000)
-
-    const activeCount = await getPrisma().vendorPenalty.count({
-      where: {
-        storeId,
-        status: 'ACTIVE',
-        createdAt: { gte: cutoff },
-      },
-    })
-
-    let paused = false
-    if (activeCount >= threshold) {
-      await getPrisma().store.update({
-        where: { id: storeId },
-        data: { canSellProducts: false },
-      })
-      paused = true
-
-      const admins = await getPrisma().user.findMany({
-        where: { role: { in: ['ADMIN', 'SUPER_ADMIN'] } },
-        select: { id: true },
-      })
-      for (const adminUser of admins) {
-        await createNotification(
-          adminUser.id,
-          'SYSTEM_ALERT',
-          'Store auto-paused due to penalties',
-          `Store "${penalty.store.name}" has reached ${activeCount} active penalties in the last ${lookbackDays} days (threshold ${threshold}). New bookings are paused.`
-        )
-      }
-    }
+    const { paused, activeCount, threshold } = await autoPauseStoreIfThresholdReached(storeId)
 
     await createAuditLog({
       userId: admin.userId,
