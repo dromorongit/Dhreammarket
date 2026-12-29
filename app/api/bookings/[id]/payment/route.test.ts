@@ -38,7 +38,7 @@ const payment = {
   reference: 'ref-1',
   status: 'PAID',
   bookingId: 'booking-1',
-  booking: { customerId: 'customer-1', vendorId: 'vendor-1' },
+  booking: { id: 'booking-1', customerId: 'customer-1', vendorId: 'vendor-1' },
 }
 
 function getRequestWith(token = 'tok', url = 'http://localhost/api/bookings/booking-1/payment?reference=ref-1') {
@@ -49,9 +49,9 @@ function getRequestWith(token = 'tok', url = 'http://localhost/api/bookings/book
   } as any
 }
 
-function postRequestWith(body: unknown, url = 'http://localhost/api/bookings/booking-1/payment') {
+function postRequestWith(body: unknown, token = 'tok', url = 'http://localhost/api/bookings/booking-1/payment') {
   return {
-    cookies: { get: vi.fn(() => ({ value: 'tok' })) },
+    cookies: { get: vi.fn(() => ({ value: token })) },
     url,
     json: async () => body,
     method: 'POST',
@@ -81,15 +81,49 @@ describe('GET /api/bookings/[id]/payment', () => {
   })
 })
 
-describe('POST /api/bookings/[id]/payment (no caller auth at route level)', () => {
-  it('calls verifyBookingPayment with the reference', async () => {
+describe('POST /api/bookings/[id]/payment', () => {
+  it('401 when no token', async () => {
+    mockVerifyToken.mockResolvedValue({ authenticated: false })
+    const res = await POST(postRequestWith({ reference: 'ref-1' }, null), routeParams)
+    expect(res.status).toBe(401)
+    expect(mockVerifyBookingPayment).not.toHaveBeenCalled()
+  })
+
+  it('403 when another customer', async () => {
+    mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'customer-2', role: 'CUSTOMER' })
+    const res = await POST(postRequestWith({ reference: 'ref-1' }), routeParams)
+    expect(res.status).toBe(403)
+    expect(mockVerifyBookingPayment).not.toHaveBeenCalled()
+  })
+
+  it('404 and never calls verifyBookingPayment when the reference belongs to another booking', async () => {
+    mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'customer-1', role: 'CUSTOMER' })
+    mockGetBookingPaymentByReference.mockResolvedValue({
+      ...payment,
+      booking: { ...payment.booking, id: 'booking-2' },
+    })
+    const res = await POST(postRequestWith({ reference: 'ref-1' }), routeParams)
+    expect(res.status).toBe(404)
+    expect(mockVerifyBookingPayment).not.toHaveBeenCalled()
+  })
+
+  it('404 when the payment does not exist', async () => {
+    mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'customer-1', role: 'CUSTOMER' })
+    mockGetBookingPaymentByReference.mockResolvedValue(null)
+    const res = await POST(postRequestWith({ reference: 'ref-1' }), routeParams)
+    expect(res.status).toBe(404)
+    expect(mockVerifyBookingPayment).not.toHaveBeenCalled()
+  })
+
+  it('200 for the booking customer and calls verifyBookingPayment', async () => {
+    mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'customer-1', role: 'CUSTOMER' })
     const res = await POST(postRequestWith({ reference: 'ref-1' }), routeParams)
     expect(res.status).toBe(200)
     expect(mockVerifyBookingPayment).toHaveBeenCalledWith('ref-1', expect.anything())
   })
 
-  it('works without any token (POST has no route-level auth check)', async () => {
-    mockVerifyToken.mockResolvedValue({ authenticated: false })
+  it('200 for an admin and calls verifyBookingPayment', async () => {
+    mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'admin-1', role: 'ADMIN' })
     const res = await POST(postRequestWith({ reference: 'ref-1' }), routeParams)
     expect(res.status).toBe(200)
     expect(mockVerifyBookingPayment).toHaveBeenCalledWith('ref-1', expect.anything())

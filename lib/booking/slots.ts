@@ -212,13 +212,6 @@ export async function getBookingSlotById(slotId: string, perf?: PerformanceLogge
           },
         },
         store: { select: { id: true, name: true, slug: true, isVerified: true } },
-        vendor: {
-          select: {
-            id: true,
-            email: true,
-            profile: { select: { firstName: true, lastName: true, avatar: true } },
-          },
-        },
       },
     })
 

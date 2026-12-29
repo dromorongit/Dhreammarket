@@ -83,6 +83,22 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
   try {
     const { id } = await params
+
+    const token = request.cookies.get('token')?.value
+    if (!token) {
+      perf.markPrismaEnd(prismaPerfStart)
+      perf.log()
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    const outcome = await verifyToken(token)
+    if (!outcome.authenticated) {
+      perf.markPrismaEnd(prismaPerfStart)
+      perf.log()
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+    const payload = outcome
+
     const body = await request.json()
     const parseResult = verifyPaymentSchema.safeParse(body)
     if (!parseResult.success) {
@@ -93,7 +109,30 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     const { reference } = parseResult.data
 
-    const { payment, booking, error } = await verifyBookingPayment(reference, perf)
+    const payment = await getBookingPaymentByReference(reference, perf)
+
+    if (!payment) {
+      perf.markPrismaEnd(prismaPerfStart)
+      perf.log()
+      return NextResponse.json({ error: 'Payment not found' }, { status: 404 })
+    }
+
+    if (!payment.booking || payment.booking.id !== id) {
+      perf.markPrismaEnd(prismaPerfStart)
+      perf.log()
+      return NextResponse.json({ error: 'Payment not found' }, { status: 404 })
+    }
+
+    const isCustomer = payment.booking.customerId === payload.userId
+    const isAdmin = payload.role === 'ADMIN' || payload.role === 'SUPER_ADMIN'
+
+    if (!isCustomer && !isAdmin) {
+      perf.markPrismaEnd(prismaPerfStart)
+      perf.log()
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+
+    const { payment: verifiedPayment, booking, error } = await verifyBookingPayment(reference, perf)
 
     if (error) {
       perf.markPrismaEnd(prismaPerfStart)
@@ -103,7 +142,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     perf.markPrismaEnd(prismaPerfStart)
     perf.log()
-    return NextResponse.json({ payment, booking })
+    return NextResponse.json({ payment: verifiedPayment, booking })
   } catch (error) {
     perf.markPrismaEnd(prismaPerfStart)
     perf.log()

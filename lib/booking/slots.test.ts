@@ -409,13 +409,14 @@ describe('getBookingSlotById', () => {
       ...slot,
       service: { id: 'service_1', title: 'Test Service', slug: 'test-service', description: 'Desc', thumbnail: null, vendorId: 'vendor_1', categoryId: 'cat_1' },
       store: { id: 'store_1', name: 'Test Store', slug: 'test-store', isVerified: true },
-      vendor: { id: 'vendor_1', email: 'vendor@test.com', profile: { firstName: 'John', lastName: 'Doe', avatar: null } },
     })
 
     const result = await getBookingSlotById('slot_1')
 
     expect(result).toBeDefined()
     expect(result.id).toBe('slot_1')
+    expect(result.vendor).toBeUndefined()
+    expect(result.email).toBeUndefined()
     expect(mocks.bookingSlotFindUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'slot_1' } })
     )
