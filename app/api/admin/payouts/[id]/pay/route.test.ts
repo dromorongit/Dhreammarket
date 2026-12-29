@@ -67,6 +67,13 @@ describe('POST /api/admin/payouts/[id]/pay (mark as paid)', () => {
     expect(res.status).toBe(401)
   })
 
+  it('403 when not an admin (pay blocked, no write)', async () => {
+    mockRequireAdmin.mockResolvedValue(NextResponse.json({ error: 'Admin access required' }, { status: 403 }))
+    const res = await post({ reference: 'ref-1' })
+    expect(res.status).toBe(403)
+    expect(mockCreateAuditLog).not.toHaveBeenCalled()
+  })
+
   it('400 when reference missing', async () => {
     mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
     expect((await post({})).status).toBe(400)

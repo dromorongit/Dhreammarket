@@ -133,6 +133,14 @@ describe('POST /api/admin/bookings/[id]/refund', () => {
     expect(res.status).toBe(401)
   })
 
+  it('403 when not an admin', async () => {
+    mockRequireAdmin.mockResolvedValue(NextResponse.json({ error: 'Admin access required' }, { status: 403 }))
+    const res = await post({ reason: 'test', amount: 100 })
+    expect(res.status).toBe(403)
+    expect(mockClaimRefundBooking).not.toHaveBeenCalled()
+    expect(mockCreateAuditLog).not.toHaveBeenCalled()
+  })
+
   it('400 when reason missing', async () => {
     mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
     expect((await post({ amount: 100 })).status).toBe(400)

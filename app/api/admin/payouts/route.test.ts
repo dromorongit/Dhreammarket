@@ -131,6 +131,15 @@ describe('POST /api/admin/payouts (create batch)', () => {
     expect(res.status).toBe(401)
   })
 
+  it('403 when not an admin (create blocked, no write)', async () => {
+    mockRequireAdmin.mockResolvedValue(NextResponse.json({ error: 'Admin access required' }, { status: 403 }))
+    const { POST } = await import('@/app/api/admin/payouts/route')
+    const res = await POST(requestWith({ vendorId: 'vendor-1', bookingIds: ['b-1'] }))
+    expect(res.status).toBe(403)
+    expect(mockGetPayoutEligibleBookings).not.toHaveBeenCalled()
+    expect(mockCreateAuditLog).not.toHaveBeenCalled()
+  })
+
   it('400 when vendorId or bookingIds missing', async () => {
     mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
     const { POST } = await import('@/app/api/admin/payouts/route')
@@ -239,6 +248,15 @@ describe('GET /api/admin/payouts (per vendor)', () => {
     expect(body.payouts).toHaveLength(1)
     expect(body.payouts[0].id).toBe('payout-booking-1')
     expect(body.pagination.total).toBe(1)
+  })
+
+  it('403 when not an admin (list blocked)', async () => {
+    mockRequireAdmin.mockResolvedValue(NextResponse.json({ error: 'Admin access required' }, { status: 403 }))
+    const { GET } = await import('@/app/api/admin/payouts/route')
+    const url = new URL('http://localhost/api/admin/payouts')
+    const request = { url: url.toString() } as any
+    const res = await GET(request)
+    expect(res.status).toBe(403)
   })
 
   it('kind=order returns payouts with NULL or empty bookingIds and excludes booking payouts', async () => {

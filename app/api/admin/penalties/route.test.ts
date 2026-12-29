@@ -121,6 +121,15 @@ describe('POST /api/admin/penalties (apply)', () => {
     expect(res.status).toBe(401)
   })
 
+  it('403 when not an admin (create blocked, no write)', async () => {
+    mockRequireAdmin.mockResolvedValue(NextResponse.json({ error: 'Admin access required' }, { status: 403 }))
+    const { POST } = await import('@/app/api/admin/penalties/route')
+    const res = await POST(requestWith({ storeId: 'store-1', bookingId: 'b-1', type: 'PROVIDER_NO_SHOW' }))
+    expect(res.status).toBe(403)
+    expect(mockCreateNotification).not.toHaveBeenCalled()
+    expect(mockCreateAuditLog).not.toHaveBeenCalled()
+  })
+
   it('400 when missing fields or invalid type', async () => {
     mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
     const { POST } = await import('@/app/api/admin/penalties/route')
@@ -206,6 +215,15 @@ describe('GET /api/admin/penalties (list)', () => {
     expect(body.penalties[0].status).toBe('ACTIVE')
   })
 
+  it('403 when not an admin (list blocked)', async () => {
+    mockRequireAdmin.mockResolvedValue(NextResponse.json({ error: 'Admin access required' }, { status: 403 }))
+    const { GET } = await import('@/app/api/admin/penalties/route')
+    const res = await GET(requestWith({} as unknown as never))
+    expect(res.status).toBe(403)
+  })
+})
+
+describe('GET /api/admin/penalties (bookingsPaused)', () => {
   it('returns bookingsPaused false when below threshold', async () => {
     mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
     prismaWith({
@@ -238,6 +256,13 @@ describe('GET /api/admin/penalties (list)', () => {
 })
 
 describe('PATCH /api/admin/penalties (waive)', () => {
+  it('403 when not an admin (waive blocked)', async () => {
+    mockRequireAdmin.mockResolvedValue(NextResponse.json({ error: 'Admin access required' }, { status: 403 }))
+    const res = await PATCH(patchRequestWith({ id: 'p-1', action: 'waive' }))
+    expect(res.status).toBe(403)
+    expect(mockCreateAuditLog).not.toHaveBeenCalled()
+  })
+
   it('400 when id or action missing', async () => {
     mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
     const res = await PATCH(patchRequestWith({}))
