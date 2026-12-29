@@ -200,6 +200,12 @@ export async function POST(request: NextRequest) {
 
     const eligibleEarnings = await getVendorUnpaidEligibleEarnings(vendorId)
 
+    // The confirmation/dispute rule is a hard safety gate in every ledger
+    // mode: only earnings whose delivery is confirmed and that are not under
+    // an open return dispute are payable. `computeStoreBalance` already
+    // excludes unconfirmed items (effectiveConfirmation is null) and disputed
+    // items (open return requests), so cap the payout by it regardless of
+    // whether the ledger is in off, compare, or enforce mode.
     let confirmedAvailable: number
     try {
       const balance = await computeStoreBalance(getPrisma(), { storeId: store.id })
