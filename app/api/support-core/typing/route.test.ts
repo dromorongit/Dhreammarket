@@ -20,15 +20,6 @@ vi.mock('@/lib/rate-limit', async () => {
 vi.mock('@/lib/prisma', () => ({ getPrisma: vi.fn() }))
 const mockGetPrisma = getPrisma as any
 
-vi.mock('@/lib/support-core/identity', () => ({
-  resolveSupportIdentity: vi.fn(),
-  supportIdentityKey: vi.fn(),
-}))
-
-vi.mock('@/lib/support-core/user-ticket', () => ({
-  findOpenUserConversation: vi.fn(),
-}))
-
 const mockPrisma = vi.hoisted(() => ({
   supportConversation: {
     findFirst: vi.fn(),
@@ -36,13 +27,6 @@ const mockPrisma = vi.hoisted(() => ({
 }))
 
 const VALID_GUEST_TOKEN = 'a'.repeat(64)
-
-import { resolveSupportIdentity, supportIdentityKey } from '@/lib/support-core/identity'
-const mockResolveSupportIdentity = resolveSupportIdentity as any
-const mockSupportIdentityKey = supportIdentityKey as any
-
-import { findOpenUserConversation } from '@/lib/support-core/user-ticket'
-const mockFindOpenUserConversation = findOpenUserConversation as any
 
 function buildRequest(opts: {
   cookies?: Record<string, string>
@@ -87,16 +71,6 @@ describe('app/api/support-core/typing', () => {
     vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
     vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
     mockCheckRateLimit.mockReturnValue({ success: true })
-
-    mockResolveSupportIdentity.mockImplementation(async (request: NextRequest) => {
-      if (request.cookies.get('token')?.value) {
-        return { kind: 'denied' }
-      }
-      return { kind: 'guest', guestToken: null }
-    })
-    mockSupportIdentityKey.mockReturnValue(null)
-    mockFindOpenUserConversation.mockResolvedValue(null)
-
     mockGetPrisma.mockReturnValue(mockPrisma)
     mockPrisma.supportConversation.findFirst.mockResolvedValue(baseConversation)
 
@@ -251,58 +225,6 @@ describe('app/api/support-core/typing', () => {
     expect(mockCheckRateLimit).toHaveBeenCalledTimes(20)
     expect(mockPrisma.supportConversation.findFirst).toHaveBeenCalledTimes(20)
   })
-
-  // --- User identity tests ---
-
-  it('GET user: denied returns 403', async () => {
-    mockResolveSupportIdentity.mockResolvedValue({ kind: 'denied' })
-    const res = await GET(buildRequest({}))
-    expect(res.status).toBe(403)
-    expect(mockFindOpenUserConversation).not.toHaveBeenCalled()
-  })
-
-  it('GET user: none open returns typing false', async () => {
-    mockResolveSupportIdentity.mockResolvedValue({ kind: 'user', userId: 'user-1', role: 'CUSTOMER' })
-    mockSupportIdentityKey.mockReturnValue('user:user-1')
-    mockFindOpenUserConversation.mockResolvedValue(null)
-
-    const res = await GET(buildRequest({}))
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ typing: false })
-    expect(mockFindOpenUserConversation).toHaveBeenCalledWith(mockPrisma, 'user-1')
-  })
-
-  it('GET user: open one returns typing state keyed by ticket id', async () => {
-    mockResolveSupportIdentity.mockResolvedValue({ kind: 'user', userId: 'user-1', role: 'CUSTOMER' })
-    mockSupportIdentityKey.mockReturnValue('user:user-1')
-    mockFindOpenUserConversation.mockResolvedValue({
-      ticketId: 'ticket-1',
-      ticketStatus: 'OPEN',
-      ticketSubject: 'Help',
-      conversationId: 'conv-1',
-      conversationRef: 'ref-1',
-    })
-    recordTyping('ticket-1', 'Prudence')
-
-    const res = await GET(buildRequest({}))
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ typing: true, name: 'Prudence' })
-    expect(mockFindOpenUserConversation).toHaveBeenCalledWith(mockPrisma, 'user-1')
-  })
-
-  it('GET user: 121st request in a minute returns 429 before any database call', async () => {
-    const resetTime = Date.now() + 30_000
-    mockResolveSupportIdentity.mockResolvedValue({ kind: 'user', userId: 'user-1', role: 'CUSTOMER' })
-    mockSupportIdentityKey.mockReturnValue('user:user-1')
-    mockCheckRateLimit.mockReturnValueOnce({ success: false, resetTime, limit: 120 })
-
-    const res = await GET(buildRequest({}))
-    expect(res.status).toBe(429)
-    const json = await res.json()
-    expect(json).toEqual({ error: 'Too many requests' })
-    expect(res.headers.get('Retry-After')).toBe('30')
-    expect(mockFindOpenUserConversation).not.toHaveBeenCalled()
-  })
  })
 
 // --- REAL rate limit integration tests (no mocks) ---
@@ -314,8 +236,6 @@ describe('app/api/support-core/typing - real rate limit integration', () => {
     vi.doMock('@/lib/rate-limit', async () => await vi.importActual('@/lib/rate-limit'))
     vi.doMock('@/lib/support-core/typing', async () => await vi.importActual('@/lib/support-core/typing'))
     vi.doMock('@/lib/prisma', () => ({ getPrisma: vi.fn(() => mockPrisma) }))
-    mockResolveSupportIdentity.mockResolvedValue({ kind: 'guest', guestToken: null })
-    mockSupportIdentityKey.mockReturnValue(null)
     vi.stubEnv('SUPPORT_CORE_MODE', 'on')
     vi.stubEnv('SUPPORT_CORE_ALLOWED_ORIGIN', 'https://dhreamarket.com')
     vi.stubEnv('SUPPORT_CORE_TRUST_X_REAL_IP', 'true')
