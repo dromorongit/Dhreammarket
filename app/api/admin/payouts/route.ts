@@ -7,6 +7,24 @@ import { createAuditLog } from '@/lib/audit-log'
 
 export const dynamic = 'force-dynamic'
 
+function isCommitConflict(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const code = (error as { code?: string }).code
+  return code === 'P40001' || code === 'P2034'
+}
+
+class AlreadyInPayoutError extends Error {
+  constructor(public existing: { id: string; bookingIds: string[]; status: string }) {
+    super('One or more bookings are already part of another payout')
+  }
+}
+
+class NotEligibleError extends Error {
+  constructor(public bookingId: string) {
+    super(`Booking ${bookingId} is not payout-eligible`)
+  }
+}
+
 interface RouteParams {
   params: {}
 }
@@ -107,54 +125,74 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'bookingIds is required' }, { status: 400 })
     }
 
-    // A booking can be in only one payout: reject any booking already assigned.
-    const alreadyInPayout = await getPrisma().vendorPayout.findFirst({
-      where: {
-        bookingIds: { hasSome: bookingIds },
-        status: { not: 'CANCELLED' },
-      },
-      select: { id: true, bookingIds: true, status: true },
-    })
-    if (alreadyInPayout) {
-      return NextResponse.json(
-        { error: 'One or more bookings are already part of another payout', existing: alreadyInPayout },
-        { status: 409 }
-      )
-    }
-
-    const eligible = await getPayoutEligibleBookings(vendorId)
-    const eligibleById = new Map(eligible.map((b) => [b.id, b]))
-
-    const toPayout: Array<{ id: string; payoutPesewas: number; storeId: string }> = []
+    // A booking can be in only one payout. The check and the create run in one
+    // serializable transaction so two simultaneous requests for the same booking
+    // cannot both succeed: the loser's commit is aborted and it receives 409.
+    let payout: any
     let totalPesewas = 0
-    for (const bookingId of bookingIds) {
-      const b = eligibleById.get(bookingId)
-      if (!b) {
+    let storeId: string
+    try {
+      ;({ payout, totalPesewas, storeId } = await getPrisma().$transaction(async (tx) => {
+        const alreadyInPayout = await tx.vendorPayout.findFirst({
+          where: {
+            bookingIds: { hasSome: bookingIds },
+            status: { notIn: ['CANCELLED', 'FAILED'] },
+          },
+          select: { id: true, bookingIds: true, status: true },
+        })
+        if (alreadyInPayout) {
+          throw new AlreadyInPayoutError(alreadyInPayout)
+        }
+
+        const eligible = await getPayoutEligibleBookings(vendorId, tx)
+        const eligibleById = new Map(eligible.map((b) => [b.id, b]))
+
+        const toPayout: Array<{ id: string; payoutPesewas: number; storeId: string }> = []
+        totalPesewas = 0
+        for (const bookingId of bookingIds) {
+          const b = eligibleById.get(bookingId)
+          if (!b) {
+            throw new NotEligibleError(bookingId)
+          }
+          toPayout.push(b)
+          totalPesewas += b.payoutPesewas
+        }
+
+        const storeId = toPayout[0].storeId
+
+        const created = await tx.vendorPayout.create({
+          data: {
+            vendorId,
+            storeId,
+            amount: pesewasToGhsDisplay(totalPesewas),
+            status: 'PENDING',
+            bookingIds,
+            note,
+          },
+          include: {
+            vendor: { select: { id: true, email: true } },
+            store: { select: { id: true, name: true } },
+          },
+        })
+
+        return { payout: created, totalPesewas, storeId }
+      }, { isolationLevel: 'Serializable' }))
+    } catch (error) {
+      if (error instanceof AlreadyInPayoutError) {
         return NextResponse.json(
-          { error: `Booking ${bookingId} is not payout-eligible` },
+          { error: 'One or more bookings are already part of another payout', existing: error.existing },
           { status: 409 }
         )
       }
-      toPayout.push(b)
-      totalPesewas += b.payoutPesewas
+      if (error instanceof NotEligibleError) {
+        return NextResponse.json({ error: `Booking ${error.bookingId} is not payout-eligible` }, { status: 409 })
+      }
+      if (isCommitConflict(error)) {
+        return NextResponse.json({ error: 'One or more bookings are already part of another payout' }, { status: 409 })
+      }
+      console.error('Admin payout create error:', error)
+      return NextResponse.json({ error: 'Failed to create payout' }, { status: 500 })
     }
-
-    const storeId = toPayout[0].storeId
-
-    const payout = await getPrisma().vendorPayout.create({
-      data: {
-        vendorId,
-        storeId,
-        amount: pesewasToGhsDisplay(totalPesewas),
-        status: 'PENDING',
-        bookingIds,
-        note,
-      },
-      include: {
-        vendor: { select: { id: true, email: true } },
-        store: { select: { id: true, name: true } },
-      },
-    })
 
     await createAuditLog({
       userId: admin.userId,

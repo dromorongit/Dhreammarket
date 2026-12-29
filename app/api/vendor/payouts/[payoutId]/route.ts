@@ -27,6 +27,30 @@ export async function PATCH(
       return NextResponse.json({ error: 'Payout not found' }, { status: 404 })
     }
 
+    const isBookingPayout =
+      Array.isArray(existingPayout.bookingIds) && existingPayout.bookingIds.length > 0
+
+    if (isBookingPayout) {
+      if (status === 'PAID') {
+        return NextResponse.json(
+          { error: 'Booking payouts cannot be marked paid from this route' },
+          { status: 400 }
+        )
+      }
+      if (reference !== undefined) {
+        return NextResponse.json(
+          { error: 'Reference cannot be changed on booking payouts' },
+          { status: 400 }
+        )
+      }
+      if (paidAt !== undefined) {
+        return NextResponse.json(
+          { error: 'paidAt cannot be changed on booking payouts' },
+          { status: 400 }
+        )
+      }
+    }
+
     const allowedTransitions: Record<string, string[]> = {
       PENDING: ['PROCESSING', 'PAID', 'FAILED', 'CANCELLED'],
       PROCESSING: ['PAID', 'FAILED'],

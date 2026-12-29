@@ -159,13 +159,17 @@ export async function computeStoreBalance(
 
   const payouts = await client.vendorPayout.findMany({
     where: payoutWhere,
-    select: { amount: true },
+    select: { amount: true, bookingIds: true },
   })
 
-  const paid = payouts.reduce(
-    (sum, p) => sum.plus(toDecimal(p.amount)),
-    new Prisma.Decimal(0)
-  )
+  const paid = payouts.reduce((sum, p) => {
+    // Only order payouts count against available earnings: missing or empty
+    // bookingIds means order payout; booking payouts (non-empty bookingIds) are
+    // excluded so they cannot reduce order-eligible earnings.
+    const isBookingPayout = Array.isArray(p.bookingIds) && p.bookingIds.length > 0
+    if (isBookingPayout) return sum
+    return sum.plus(toDecimal(p.amount))
+  }, new Prisma.Decimal(0))
 
   const { available, net } = computeAvailable(credits, debits, paid)
 

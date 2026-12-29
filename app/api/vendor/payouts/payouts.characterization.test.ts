@@ -342,6 +342,7 @@ describe('POST /api/vendor/payouts', () => {
         },
         select: {
           amount: true,
+          bookingIds: true,
         },
       })
     })

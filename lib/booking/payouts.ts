@@ -1,4 +1,5 @@
 import { getPrisma } from '@/lib/prisma'
+import { Prisma } from '@prisma/client'
 import { getDisputeWindowHours } from '@/lib/feature-flags'
 import { getCommissionRate } from '@/lib/revenue'
 import { computeRefund, type RefundAction } from './policy'
@@ -39,15 +40,19 @@ export interface PayoutEligibleBooking {
   }>
 }
 
-export async function getPayoutEligibleBookings(vendorId: string): Promise<PayoutEligibleBooking[]> {
+export async function getPayoutEligibleBookings(vendorId: string, prisma?: Prisma.TransactionClient): Promise<PayoutEligibleBooking[]> {
+  const db = prisma ?? getPrisma()
   const windowHours = getDisputeWindowHours()
   const windowMs = windowHours * 60 * 60 * 1000
   const cutoff = new Date(Date.now() - windowMs)
 
   const commissionRate = await getCommissionRate()
 
-  const alreadyPaidOut = await getPrisma().vendorPayout.findMany({
-    where: { vendorId },
+  const alreadyPaidOut = await db.vendorPayout.findMany({
+    where: {
+      vendorId,
+      status: { notIn: ['CANCELLED', 'FAILED'] },
+    },
     select: { bookingIds: true },
   })
   const paidOutBookingIds = new Set<string>()
@@ -55,7 +60,7 @@ export async function getPayoutEligibleBookings(vendorId: string): Promise<Payou
     for (const id of payout.bookingIds ?? []) paidOutBookingIds.add(String(id))
   }
 
-  const bookings = await getPrisma().booking.findMany({
+  const bookings = await db.booking.findMany({
     where: {
       vendorId,
       status: { in: ['COMPLETED', 'CANCELLED', 'NO_SHOW', 'REFUNDED'] },

@@ -22,6 +22,7 @@ vi.mock('@/lib/feature-flags', () => ({
 }))
 
 const vendorId = 'vendor_1'
+let vendorPayoutSeed: any[] = []
 const past = new Date('2020-01-01T00:00:00Z') // well outside the 48h dispute window
 const withinWindow = new Date(Date.now() - 24 * 60 * 60 * 1000) // 24h ago, still inside the 48h window
 const lateCancelAt = new Date('2020-01-02T00:00:00Z') // 10h before start, outside the 48h window
@@ -73,7 +74,14 @@ function booking(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  mocks.vendorPayoutFindMany.mockResolvedValue([])
+  vendorPayoutSeed = []
+  mocks.vendorPayoutFindMany.mockImplementation(async ({ where }: any = {}) => {
+    let result = vendorPayoutSeed
+    if (where?.status?.notIn) {
+      result = result.filter((p) => !where.status.notIn.includes(p.status))
+    }
+    return result
+  })
 })
 
 describe('getPayoutEligibleBookings', () => {
@@ -203,7 +211,7 @@ describe('getPayoutEligibleBookings', () => {
 
   it('excludes anything already in a payout', async () => {
     const { getPayoutEligibleBookings } = await import('./payouts')
-    mocks.vendorPayoutFindMany.mockResolvedValue([{ bookingIds: ['booking_1'] }])
+    vendorPayoutSeed = [{ bookingIds: ['booking_1'] }]
     const b = booking({
       status: 'CANCELLED',
       cancelledAt: past,
@@ -213,6 +221,34 @@ describe('getPayoutEligibleBookings', () => {
 
     const result = await getPayoutEligibleBookings(vendorId)
     expect(result).toHaveLength(0)
+  })
+
+  it('CANCELLED payout does not exclude booking from eligibility', async () => {
+    const { getPayoutEligibleBookings } = await import('./payouts')
+    vendorPayoutSeed = [{ bookingIds: ['booking_1'], status: 'CANCELLED' }]
+    const b = booking({
+      status: 'CANCELLED',
+      cancelledAt: past,
+      statusHistory: [{ status: 'CANCELLED', actorType: 'CUSTOMER', createdAt: past }],
+    })
+    mocks.bookingFindMany.mockResolvedValue([b])
+
+    const result = await getPayoutEligibleBookings(vendorId)
+    expect(result).toHaveLength(1)
+  })
+
+  it('FAILED payout does not exclude booking from eligibility', async () => {
+    const { getPayoutEligibleBookings } = await import('./payouts')
+    vendorPayoutSeed = [{ bookingIds: ['booking_1'], status: 'FAILED' }]
+    const b = booking({
+      status: 'CANCELLED',
+      cancelledAt: past,
+      statusHistory: [{ status: 'CANCELLED', actorType: 'CUSTOMER', createdAt: past }],
+    })
+    mocks.bookingFindMany.mockResolvedValue([b])
+
+    const result = await getPayoutEligibleBookings(vendorId)
+    expect(result).toHaveLength(1)
   })
 
   it('excludes a booking still inside the dispute window', async () => {

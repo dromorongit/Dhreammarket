@@ -50,11 +50,13 @@ afterEach(() => {
 })
 
 function prismaWith(payout: any) {
+  const vendorPayoutMocks = {
+    findUnique: vi.fn(async () => payout),
+    update: vi.fn(async ({ where, data }: any) => ({ id: where.id, ...payout, ...data })),
+  }
   mockGetPrisma.mockReturnValue({
-    vendorPayout: {
-      findUnique: vi.fn(async () => payout),
-      update: vi.fn(async ({ where, data }: any) => ({ id: where.id, ...payout, ...data })),
-    },
+    vendorPayout: vendorPayoutMocks,
+    $transaction: vi.fn(async (fn: any) => fn({ vendorPayout: vendorPayoutMocks })),
   } as any)
 }
 
@@ -77,16 +79,37 @@ describe('POST /api/admin/payouts/[id]/pay (mark as paid)', () => {
     expect(res.status).toBe(404)
   })
 
+  it('400 when payout is an order payout (no bookingIds)', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    prismaWith({ id: 'payout-1', status: 'PENDING' }) // no bookingIds => order payout
+    const res = await post({ reference: 'ref-1' })
+    expect(res.status).toBe(400)
+  })
+
   it('409 when already paid', async () => {
     mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
-    prismaWith({ id: 'payout-1', status: 'PAID' })
+    prismaWith({ id: 'payout-1', status: 'PAID', bookingIds: ['booking_1'] })
+    const res = await post({ reference: 'ref-1' })
+    expect(res.status).toBe(409)
+  })
+
+  it('409 when cancelled', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    prismaWith({ id: 'payout-1', status: 'CANCELLED', bookingIds: ['booking_1'] })
+    const res = await post({ reference: 'ref-1' })
+    expect(res.status).toBe(409)
+  })
+
+  it('409 when failed', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    prismaWith({ id: 'payout-1', status: 'FAILED', bookingIds: ['booking_1'] })
     const res = await post({ reference: 'ref-1' })
     expect(res.status).toBe(409)
   })
 
   it('200 marks paid with reference, note, paidBy and paidAt, writes audit log', async () => {
     mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
-    prismaWith({ id: 'payout-1', status: 'PENDING', paidBy: null, paidAt: null })
+    prismaWith({ id: 'payout-1', status: 'PENDING', bookingIds: ['booking_1'], paidBy: null, paidAt: null })
 
     const res = await post({ reference: 'MM-REF-123', note: 'manual mobile money transfer' })
     expect(res.status).toBe(200)

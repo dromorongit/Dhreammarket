@@ -71,46 +71,55 @@ afterEach(() => {
 
 function prismaWith(payouts: any[] = []) {
   const withItems = payouts.map((p) => ({ ...p, payoutItems: [] }))
+  const vendorPayoutMocks = {
+    findFirst: vi.fn(async ({ where }: any) => {
+      const ids = Array.isArray(where.bookingIds)
+        ? where.bookingIds
+        : where.bookingIds?.hasSome || []
+      return (
+        withItems.find((p) => {
+          const hasBookingId = (p.bookingIds || []).some((b: string) => ids.includes(b))
+          if (!hasBookingId) return false
+          if (where.status?.notIn) {
+            return !where.status.notIn.includes(p.status)
+          }
+          return true
+        }) || null
+      )
+    }),
+    findMany: vi.fn(async ({ where }: any) => {
+      let filtered = withItems
+      if (where.vendorId) filtered = filtered.filter((p) => p.vendorId === where.vendorId)
+      if (where.status) filtered = filtered.filter((p) => p.status === where.status)
+      return filtered
+    }),
+    count: vi.fn(async ({ where }: any) => {
+      let filtered = withItems
+      if (where.vendorId) filtered = filtered.filter((p) => p.vendorId === where.vendorId)
+      if (where.status) filtered = filtered.filter((p) => p.status === where.status)
+      return filtered.length
+    }),
+    create: vi.fn(async ({ data }: any) => ({
+      id: 'payout-1',
+      vendorId: data.vendorId,
+      storeId: data.storeId,
+      amount: data.amount,
+      status: data.status,
+      reference: data.reference,
+      note: data.note,
+      bookingIds: data.bookingIds,
+      paidAt: data.paidAt,
+      paidBy: data.paidBy,
+      createdAt: now,
+    })),
+    update: vi.fn(async ({ where, data }: any) => ({
+      id: where.id,
+      ...data,
+    })),
+  }
   mockGetPrisma.mockReturnValue({
-    vendorPayout: {
-      findFirst: vi.fn(async ({ where }: any) => {
-        const ids = Array.isArray(where.bookingIds)
-          ? where.bookingIds
-          : where.bookingIds?.hasSome || []
-        return (
-          withItems.find((p) => (p.bookingIds || []).some((b: string) => ids.includes(b))) || null
-        )
-      }),
-      findMany: vi.fn(async ({ where }: any) => {
-        let filtered = withItems
-        if (where.vendorId) filtered = filtered.filter((p) => p.vendorId === where.vendorId)
-        if (where.status) filtered = filtered.filter((p) => p.status === where.status)
-        return filtered
-      }),
-      count: vi.fn(async ({ where }: any) => {
-        let filtered = withItems
-        if (where.vendorId) filtered = filtered.filter((p) => p.vendorId === where.vendorId)
-        if (where.status) filtered = filtered.filter((p) => p.status === where.status)
-        return filtered.length
-      }),
-      create: vi.fn(async ({ data }: any) => ({
-        id: 'payout-1',
-        vendorId: data.vendorId,
-        storeId: data.storeId,
-        amount: data.amount,
-        status: data.status,
-        reference: data.reference,
-        note: data.note,
-        bookingIds: data.bookingIds,
-        paidAt: data.paidAt,
-        paidBy: data.paidBy,
-        createdAt: now,
-      })),
-      update: vi.fn(async ({ where, data }: any) => ({
-        id: where.id,
-        ...data,
-      })),
-    },
+    vendorPayout: vendorPayoutMocks,
+    $transaction: vi.fn(async (fn: any) => fn({ vendorPayout: vendorPayoutMocks })),
   } as any)
 }
 
@@ -137,6 +146,26 @@ describe('POST /api/admin/payouts (create batch)', () => {
     const { POST } = await import('@/app/api/admin/payouts/route')
     const res = await POST(requestWith({ vendorId: 'vendor-1', bookingIds: ['b-1'], note: 'batch' }))
     expect(res.status).toBe(409)
+  })
+
+  it('200 when conflicting payout is CANCELLED (cancelled payouts do not lock bookings)', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    prismaWith([{ id: 'payout-1', bookingIds: ['b-1'], status: 'CANCELLED' }])
+    mockGetPayoutEligibleBookings.mockResolvedValue([eligibleBooking('b-1')])
+
+    const { POST } = await import('@/app/api/admin/payouts/route')
+    const res = await POST(requestWith({ vendorId: 'vendor-1', bookingIds: ['b-1'], note: 'batch' }))
+    expect(res.status).toBe(200)
+  })
+
+  it('200 when conflicting payout is FAILED (failed payouts do not lock bookings)', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    prismaWith([{ id: 'payout-1', bookingIds: ['b-1'], status: 'FAILED' }])
+    mockGetPayoutEligibleBookings.mockResolvedValue([eligibleBooking('b-1')])
+
+    const { POST } = await import('@/app/api/admin/payouts/route')
+    const res = await POST(requestWith({ vendorId: 'vendor-1', bookingIds: ['b-1'], note: 'batch' }))
+    expect(res.status).toBe(200)
   })
 
   it('409 when a booking is not payout-eligible', async () => {

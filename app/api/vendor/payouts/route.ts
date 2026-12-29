@@ -297,6 +297,30 @@ export async function PATCH(
       return NextResponse.json({ error: 'Payout not found' }, { status: 404 })
     }
 
+    const isBookingPayout =
+      Array.isArray(existingPayout.bookingIds) && existingPayout.bookingIds.length > 0
+
+    if (isBookingPayout) {
+      if (status === 'PAID') {
+        return NextResponse.json(
+          { error: 'Booking payouts cannot be marked paid from this route' },
+          { status: 400 }
+        )
+      }
+      if (reference !== undefined) {
+        return NextResponse.json(
+          { error: 'Reference cannot be changed on booking payouts' },
+          { status: 400 }
+        )
+      }
+      if (paidAt !== undefined) {
+        return NextResponse.json(
+          { error: 'paidAt cannot be changed on booking payouts' },
+          { status: 400 }
+        )
+      }
+    }
+
     const allowedTransitions: Record<string, string[]> = {
       PENDING: ['PROCESSING', 'PAID', 'FAILED', 'CANCELLED'],
       PROCESSING: ['PAID', 'FAILED'],
@@ -326,7 +350,7 @@ export async function PATCH(
       }
     }
 
-    if (body.hasOwnProperty('paidAt') || paidAt !== undefined) {
+    if (paidAt !== undefined) {
       if (status !== 'PAID') {
         return NextResponse.json(
           { error: 'paidAt may only be set when status is PAID' },
@@ -461,13 +485,16 @@ async function getVendorUnpaidEligibleEarnings(vendorId: string) {
     },
     select: {
       amount: true,
+      bookingIds: true,
     },
   })
 
-  const alreadyPaidOut = pendingPayouts.reduce(
-    (sum, payout) => sum + payout.amount,
-    0
-  )
+  const alreadyPaidOut = pendingPayouts.reduce((sum, payout) => {
+    // Only order payouts count against earnings: missing or empty bookingIds.
+    const isBookingPayout = Array.isArray(payout.bookingIds) && payout.bookingIds.length > 0
+    if (isBookingPayout) return sum
+    return sum + payout.amount
+  }, 0)
 
   return Math.max(eligibleEarnings - alreadyPaidOut, 0)
 }

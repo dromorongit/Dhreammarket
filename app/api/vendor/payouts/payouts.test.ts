@@ -92,17 +92,13 @@ function buildMockPrisma() {
       }),
     },
     orderItem: {
-      aggregate: vi.fn(async ({ where }: any) => {
-        const sum = orderItems
-          .filter((item: any) => {
-            if (item.vendorId !== where.vendorId) return false
-            if (!where.order?.status?.in?.includes(item.orderStatus)) return false
-            if (where.order?.paymentStatus !== item.paymentStatus) return false
-            return true
-          })
-          .reduce((acc: number, item: any) => acc + (item.vendorEarnings || 0), 0)
+      aggregate: vi.fn(async () => {
+        const sum = orderItems.reduce((acc, i) => acc + (i.vendorEarnings || 0), 0)
         return { _sum: { vendorEarnings: sum } }
       }),
+      findMany: vi.fn(async () => orderItems),
+    },
+    vendorBalanceAdjustment: {
       findMany: vi.fn(async () => []),
     },
   }
@@ -211,6 +207,20 @@ describe('Vendor payout routes', () => {
       const response = await POST(request)
       expect(response.status).toBe(400)
     })
+
+    it('booking payout does not reduce unpaid eligible earnings', async () => {
+      mockRequireSuperAdmin.mockResolvedValue({ userId: 'superadmin-1', role: 'SUPER_ADMIN' } as any)
+      ctx.stores.push({ id: 'store-1', userId: 'vendor-1' })
+      ctx.users.push({ id: 'vendor-1', role: 'VENDOR' })
+      ctx.payouts.push({ id: 'payout-1', vendorId: 'vendor-1', storeId: 'store-1', amount: 50, status: 'PAID', bookingIds: ['booking_1'] })
+      ctx.orderItems.push({ id: 'item-1', vendorId: 'vendor-1', vendorEarnings: 100, paymentStatus: 'PAID', orderStatus: 'DELIVERED', deliveredAt: new Date(Date.now() - 10 * 86400000) })
+
+      const { POST } = await import('@/app/api/vendor/payouts/route')
+      const request = { cookies: { get: () => ({ value: 'token' }) }, json: async () => ({ vendorId: 'vendor-1', storeId: 'store-1', amount: 60 }) } as any
+
+      const response = await POST(request)
+      expect(response.status).toBe(201)
+    })
   })
 
   describe('PATCH /api/vendor/payouts/[payoutId]', () => {
@@ -229,6 +239,17 @@ describe('Vendor payout routes', () => {
 
       const { PATCH } = await import('@/app/api/vendor/payouts/[payoutId]/route')
       const request = { cookies: { get: () => ({ value: 'token' }) }, json: async () => ({ status: 'PENDING' }) } as any
+
+      const response = await PATCH(request, { params: { payoutId: 'payout-1' } })
+      expect(response.status).toBe(400)
+    })
+
+    it('booking payout cannot be marked paid via vendor PATCH route', async () => {
+      mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+      ctx.payouts.push({ id: 'payout-1', vendorId: 'vendor-1', storeId: 'store-1', amount: 100, status: 'PENDING', bookingIds: ['booking_1'] })
+
+      const { PATCH } = await import('@/app/api/vendor/payouts/[payoutId]/route')
+      const request = { cookies: { get: () => ({ value: 'token' }) }, json: async () => ({ status: 'PAID' }) } as any
 
       const response = await PATCH(request, { params: { payoutId: 'payout-1' } })
       expect(response.status).toBe(400)
