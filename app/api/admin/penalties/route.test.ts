@@ -156,7 +156,7 @@ describe('POST /api/admin/penalties (apply)', () => {
     expect(body.activeCount).toBe(3)
     expect(body.threshold).toBe(3)
     expect(body.paused).toBe(true)
-    expect(stores['store-1'].canSellProducts).toBe(false)
+    expect(stores['store-1'].canSellProducts).toBe(true)
     expect(mockCreateNotification).toHaveBeenCalledWith(
       'admin-1',
       'SYSTEM_ALERT',
@@ -182,7 +182,7 @@ describe('POST /api/admin/penalties (apply)', () => {
     await POST(requestWith({ storeId: 'store-1', bookingId: 'b-3', type: 'PROVIDER_NO_SHOW', note: 'x' }))
     // b-3 makes 3 active -> pause triggers (already covered above). This test uses 2 existing + new = 3.
     // To test below-threshold, use only 1 existing.
-    expect(stores['store-1'].canSellProducts).toBe(false)
+    expect(stores['store-1'].canSellProducts).toBe(true)
   })
 })
 
@@ -204,6 +204,36 @@ describe('GET /api/admin/penalties (list)', () => {
     const body = await res2.json()
     expect(body.penalties).toHaveLength(1)
     expect(body.penalties[0].status).toBe('ACTIVE')
+  })
+
+  it('returns bookingsPaused false when below threshold', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    prismaWith({
+      penalties: [
+        { id: 'p-1', storeId: 'store-1', bookingId: 'b-1', type: 'PROVIDER_NO_SHOW', status: 'ACTIVE', createdAt: now },
+      ],
+    })
+
+    const { GET } = await import('@/app/api/admin/penalties/route')
+    const res = await GET(requestWith({} as unknown as never))
+    const body = await res.json()
+    expect(body.penalties[0].bookingsPaused).toBe(false)
+  })
+
+  it('returns bookingsPaused true when at threshold', async () => {
+    mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+    prismaWith({
+      penalties: [
+        { id: 'p-1', storeId: 'store-1', bookingId: 'b-1', type: 'PROVIDER_NO_SHOW', status: 'ACTIVE', createdAt: now },
+        { id: 'p-2', storeId: 'store-1', bookingId: 'b-2', type: 'VENDOR_CANCEL', status: 'ACTIVE', createdAt: now },
+        { id: 'p-3', storeId: 'store-1', bookingId: 'b-3', type: 'PROVIDER_NO_SHOW', status: 'ACTIVE', createdAt: now },
+      ],
+    })
+
+    const { GET } = await import('@/app/api/admin/penalties/route')
+    const res = await GET(requestWith({} as unknown as never))
+    const body = await res.json()
+    expect(body.penalties[0].bookingsPaused).toBe(true)
   })
 })
 

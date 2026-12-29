@@ -15,6 +15,7 @@ interface Penalty {
   createdAt: string
   store: { id: string; name: string } | null
   booking: { id: string; status: string; totalAmount: number; customerId: string } | null
+  bookingsPaused?: boolean
 }
 
 interface Pagination {
@@ -218,6 +219,9 @@ export default function AdminPenaltiesPage() {
                         <Badge variant={typeVariant(penalty.type)} size="sm">
                           {typeLabel(penalty.type)}
                         </Badge>
+                        {penalty.bookingsPaused && (
+                          <Badge variant="danger" size="sm">Bookings paused</Badge>
+                        )}
                       </div>
                     </div>
 

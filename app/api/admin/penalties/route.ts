@@ -3,7 +3,7 @@ import { getPrisma } from '@/lib/prisma'
 import { requireAdmin } from '@/lib/adminAuth'
 import { rateLimit } from '@/lib/rate-limit'
 import { createAuditLog } from '@/lib/audit-log'
-import { autoPauseStoreIfThresholdReached } from '@/lib/booking/penalty-pause'
+import { autoPauseStoreIfThresholdReached, countActivePenaltiesInWindow } from '@/lib/booking/penalty-pause'
 
 export const dynamic = 'force-dynamic'
 
@@ -50,8 +50,22 @@ export async function GET(request: NextRequest) {
       getPrisma().vendorPenalty.count({ where }),
     ])
 
+    const storeIds = Array.from(
+      new Set(penalties.map((p) => p.storeId).filter((id): id is string => Boolean(id)))
+    )
+    const bookingsPausedByStore: Record<string, boolean> = {}
+    await Promise.all(
+      storeIds.map(async (id) => {
+        const { count, threshold } = await countActivePenaltiesInWindow(id)
+        bookingsPausedByStore[id] = count >= threshold
+      })
+    )
+
     return NextResponse.json({
-      penalties,
+      penalties: penalties.map((p) => ({
+        ...p,
+        bookingsPaused: bookingsPausedByStore[p.storeId] ?? false,
+      })),
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
     })
   } catch (error) {

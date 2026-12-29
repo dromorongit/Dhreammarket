@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   vendorPenaltyCount: vi.fn(),
   storeFindUnique: vi.fn(),
   storeUpdate: vi.fn(),
+  logError: vi.fn(),
   serviceFindUnique: vi.fn(),
   executeRaw: vi.fn(),
 }))
@@ -90,9 +91,7 @@ const anyValueIncludingUndefined = {
 }
 
 vi.mock('@/lib/logger', () => ({
-  logError: vi.fn((message: string, meta?: Record<string, unknown>) => {
-    logger.errors.push([String(message), JSON.stringify(meta ?? {})].join(' '))
-  }),
+  logError: mocks.logError,
   logInfo: vi.fn((message: string, meta?: Record<string, unknown>) => {
     logger.infos.push([String(message), JSON.stringify(meta ?? {})].join(' '))
   }),
@@ -823,14 +822,14 @@ describe('cancelBooking refunds and penalties', () => {
   })
 
   it('vendor cancel succeeds when auto-pause fails', async () => {
-    mocks.vendorPenaltyCount.mockResolvedValue(3)
+    mocks.vendorPenaltyCount.mockRejectedValue(new Error('db down'))
     mocks.storeFindUnique.mockResolvedValue({ id: 'store_1', name: 'Store 1' })
-    mocks.storeUpdate.mockRejectedValue(new Error('db down'))
 
     const result = await cancelBooking('booking_1', 'vendor_1', 'VENDOR', 'Schedule conflict')
 
     expect(result.error).toBeUndefined()
     expect(result.booking.status).toBe('CANCELLED')
+    expect(mocks.logError).toHaveBeenCalledWith('Auto-pause after vendor cancel failed', expect.any(Error))
   })
 
   it('admin cancel uses customer refund terms and creates no penalty', async () => {
@@ -936,14 +935,14 @@ describe('markNoShow refunds, penalties and late arrival', () => {
   })
 
   it('provider no-show succeeds when auto-pause fails', async () => {
-    mocks.vendorPenaltyCount.mockResolvedValue(3)
+    mocks.vendorPenaltyCount.mockRejectedValue(new Error('db down'))
     mocks.storeFindUnique.mockResolvedValue({ id: 'store_1', name: 'Store 1' })
-    mocks.storeUpdate.mockRejectedValue(new Error('db down'))
 
     const result = await markNoShow('booking_1', 'vendor_1', undefined, 'PROVIDER_NO_SHOW')
 
     expect(result.error).toBeUndefined()
     expect(result.booking.status).toBe('NO_SHOW')
+    expect(mocks.logError).toHaveBeenCalledWith('Auto-pause after no-show failed', expect.any(Error))
   })
 
   it('customer no-show with snapshot pct refunds that percent', async () => {

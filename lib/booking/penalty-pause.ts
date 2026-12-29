@@ -43,7 +43,6 @@ export async function autoPauseStoreIfThresholdReached(storeId: string): Promise
   }
 
   const store = await getPrisma().store.findUnique({ where: { id: storeId }, select: { name: true } })
-  await getPrisma().store.update({ where: { id: storeId }, data: { canSellProducts: false } })
 
   const admins = await getPrisma().user.findMany({
     where: { role: { in: ['ADMIN', 'SUPER_ADMIN'] } },
@@ -54,7 +53,7 @@ export async function autoPauseStoreIfThresholdReached(storeId: string): Promise
       adminUser.id,
       'SYSTEM_ALERT',
       'Store auto-paused due to penalties',
-      `Store "${store?.name ?? storeId}" has reached ${activeCount} active penalties in the last ${getPenaltyLookbackDays()} days (threshold ${threshold}). New bookings are paused.`
+      `Store "${store?.name ?? storeId}" has reached ${activeCount} active penalties in the last ${getPenaltyLookbackDays()} days (threshold ${threshold}). New service bookings are paused.`
     )
   }
 

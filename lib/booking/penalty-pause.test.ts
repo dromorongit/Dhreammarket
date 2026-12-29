@@ -95,10 +95,7 @@ describe('autoPauseStoreIfThresholdReached', () => {
     expect(result.paused).toBe(true)
     expect(result.activeCount).toBe(3)
     expect(result.threshold).toBe(3)
-    expect(mocks.storeUpdate).toHaveBeenCalledWith({
-      where: { id: 'store-1' },
-      data: { canSellProducts: false },
-    })
+    expect(mocks.storeUpdate).not.toHaveBeenCalled()
     expect(mockCreateNotification).toHaveBeenCalledTimes(2)
     expect(mockCreateNotification).toHaveBeenCalledWith(
       'admin-1',
@@ -165,7 +162,7 @@ describe('autoPauseStoreIfThresholdReached', () => {
       { id: 'p-2', storeId: 'store-1', status: 'ACTIVE', createdAt: now },
       { id: 'p-3', storeId: 'store-1', status: 'ACTIVE', createdAt: now },
     ])
-    mocks.storeUpdate.mockRejectedValue(new Error('db down'))
+    mocks.vendorPenaltyCount.mockRejectedValue(new Error('db down'))
 
     await expect(autoPauseStoreIfThresholdReached('store-1')).rejects.toThrow('db down')
   })
