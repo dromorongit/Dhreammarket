@@ -1,68 +1,104 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import { Card, CardContent } from '@/components/Card'
 import { Button } from '@/components/Button'
 import { Skeleton } from '@/components/Skeleton'
 import { formatPrice } from '@/lib/currency'
 
+type Status = 'IDLE' | 'POLLING' | 'PAID' | 'FAILED' | 'NO_PAYMENT' | 'REVIEW' | 'UNKNOWN'
+
+const MAX_POLL_TIME_MS = 90 * 1000
+const DEFAULT_POLL_INTERVAL_MS = 3000
+const MAX_RETRY_AFTER_MS = 30 * 1000
+
+const FAILED_STATUSES = new Set(['FAILED', 'ABANDONED', 'CANCELLED'])
+
 export default function BookingPaymentReturnPage() {
   const params = useParams()
   const router = useRouter()
   const bookingId = params!.id as string
-  const [status, setStatus] = useState<'IDLE' | 'POLLING' | 'PAID' | 'FAILED' | 'NO_PAYMENT' | 'ERROR'>('IDLE')
+  const [status, setStatus] = useState<Status>('IDLE')
   const [bookingStatus, setBookingStatus] = useState<string | null>(null)
   const [amount, setAmount] = useState<string | null>(null)
   const [paidAt, setPaidAt] = useState<string | null>(null)
-  const [pollCount, setPollCount] = useState(0)
   const [error, setError] = useState<string | null>(null)
+  const [restart, setRestart] = useState(0)
+  const startTime = useRef<number>(Date.now())
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
-    let interval: NodeJS.Timeout | null = null
+    startTime.current = Date.now()
+    timerRef.current = null
+
+    const clearTimer = () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+    }
+
+    const schedulePoll = (delayMs: number) => {
+      clearTimer()
+      timerRef.current = setTimeout(poll, delayMs)
+    }
 
     const poll = async () => {
-      if (pollCount >= 30) {
-        setStatus('ERROR')
-        setError('Payment confirmation timed out. Please check your booking status.')
+      if (Date.now() - startTime.current > MAX_POLL_TIME_MS) {
+        setStatus('UNKNOWN')
+        setError("We couldn't confirm your payment yet. Don't pay again. Check your bookings.")
         return
       }
+
       setStatus('POLLING')
+
       try {
         const res = await fetch(`/api/bookings/${bookingId}/payment-status`)
+
         if (!res.ok) {
-          setStatus('ERROR')
-          setError('Failed to check payment status')
+          const retryAfter = res.headers.get('Retry-After')
+          const delayMs = retryAfter
+            ? Math.min(parseInt(retryAfter, 10) * 1000, MAX_RETRY_AFTER_MS)
+            : DEFAULT_POLL_INTERVAL_MS
+          schedulePoll(delayMs)
           return
         }
+
         const data = await res.json()
         if (data.status === 'PAID') {
           setStatus('PAID')
           setBookingStatus(data.bookingStatus ?? null)
           setPaidAt(data.paidAt ?? null)
-          if (interval) clearInterval(interval)
-        } else if (['FAILED', 'ABANDONED', 'CANCELLED', 'AMOUNT_MISMATCH'].includes(data.status)) {
+          clearTimer()
+        } else if (FAILED_STATUSES.has(data.status)) {
           setStatus('FAILED')
           setBookingStatus(data.bookingStatus ?? null)
-          if (interval) clearInterval(interval)
+          clearTimer()
+        } else if (data.status === 'AMOUNT_MISMATCH') {
+          setStatus('REVIEW')
+          setBookingStatus(data.bookingStatus ?? null)
+          clearTimer()
         } else if (data.status === 'NO_PAYMENT') {
           setStatus('NO_PAYMENT')
           setBookingStatus(data.bookingStatus ?? null)
-          if (interval) clearInterval(interval)
+          clearTimer()
         } else {
-          setPollCount((c) => c + 1)
+          schedulePoll(DEFAULT_POLL_INTERVAL_MS)
         }
       } catch {
-        setPollCount((c) => c + 1)
+        schedulePoll(DEFAULT_POLL_INTERVAL_MS)
       }
     }
 
     poll()
-    interval = setInterval(poll, 3000)
-    return () => {
-      if (interval) clearInterval(interval)
-    }
-  }, [bookingId, pollCount])
+    return () => clearTimer()
+  }, [bookingId, restart])
+
+  const handleCheckAgain = () => {
+    setError(null)
+    setRestart((r) => r + 1)
+  }
 
   if (status === 'IDLE' || status === 'POLLING') {
     return (
@@ -85,7 +121,7 @@ export default function BookingPaymentReturnPage() {
     )
   }
 
-  if (status === 'FAILED' || status === 'ERROR') {
+  if (status === 'FAILED') {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center py-12 px-4">
         <Card className="max-w-md w-full text-center">
@@ -96,7 +132,9 @@ export default function BookingPaymentReturnPage() {
               </svg>
             </div>
             <h2 className="text-xl font-bold text-[#0F1F3D] mb-2">Payment Not Completed</h2>
-            <p className="text-slate-600 mb-6">{error || 'Your payment could not be confirmed. Please try again.'}</p>
+            <p className="text-slate-600 mb-6">
+              {error || 'Your payment could not be confirmed. Please try again.'}
+            </p>
             <div className="flex gap-2 justify-center">
               <Button variant="outline" onClick={() => router.push(`/bookings/${bookingId}`)}>
                 View Booking
@@ -105,6 +143,29 @@ export default function BookingPaymentReturnPage() {
                 Book Again
               </Button>
             </div>
+          </CardContent>
+        </Card>
+      </div>
+    )
+  }
+
+  if (status === 'REVIEW') {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center py-12 px-4">
+        <Card className="max-w-md w-full text-center">
+          <CardContent>
+            <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-amber-100 flex items-center justify-center">
+              <svg className="w-8 h-8 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </div>
+            <h2 className="text-xl font-bold text-[#0F1F3D] mb-2">Payment Needs Review</h2>
+            <p className="text-slate-600 mb-6">
+              Your payment needs review. Don't pay again. Contact support.
+            </p>
+            <Button variant="outline" onClick={() => router.push(`/bookings/${bookingId}`)}>
+              View bookings
+            </Button>
           </CardContent>
         </Card>
       </div>
@@ -132,7 +193,32 @@ export default function BookingPaymentReturnPage() {
     )
   }
 
-  // PAID
+  if (status === 'UNKNOWN') {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center py-12 px-4">
+        <Card className="max-w-md w-full text-center">
+          <CardContent className="py-12">
+            <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-slate-100 flex items-center justify-center">
+              <svg className="w-8 h-8 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+              </svg>
+            </div>
+            <h2 className="text-xl font-bold text-[#0F1F3D] mb-2">Payment Confirmation Pending</h2>
+            <p className="text-slate-600 mb-6">{error}</p>
+            <div className="flex flex-col sm:flex-row gap-2 justify-center">
+              <Button variant="outline" size="sm" onClick={handleCheckAgain}>
+                Check again
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => router.push(`/bookings/${bookingId}`)}>
+                View bookings
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    )
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center py-12">
       <Card className="max-w-md w-full text-center">
