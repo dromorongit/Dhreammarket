@@ -85,6 +85,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
                 currency: true,
                 paystackRef: true,
                 refundedAmount: true,
+                unapplied: true,
               },
               orderBy: { createdAt: 'asc' },
             },
@@ -130,7 +131,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       )
     }
 
-    const paidPayments = booking.payments.filter((p) => p.status === 'PAID') as unknown as DisputePayment[]
+    const paidPayments = booking.payments.filter((p) => p.status === 'PAID' && !p.unapplied) as unknown as DisputePayment[]
     const totalRemaining = totalRemainingPesewas(paidPayments)
 
     const preview = computePreview({

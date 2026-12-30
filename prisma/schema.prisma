@@ -716,6 +716,7 @@ model BookingPayment {
     authorizationUrl String?
     refundedAmount   Decimal       @default(0) @db.Decimal(12,2)
     refundPendingAmount Decimal   @default(0) @db.Decimal(12,2)
+    unapplied        Boolean       @default(false)
     paidAt           DateTime?
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt

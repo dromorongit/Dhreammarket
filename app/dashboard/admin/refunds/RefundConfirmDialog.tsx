@@ -8,6 +8,7 @@ import { formatCurrency } from '@/lib/currency'
 
 export interface RefundConfirmDialogProps {
   bookingId: string
+  paymentId?: string
   owed: number
   currency: string
   reason: string
@@ -16,7 +17,7 @@ export interface RefundConfirmDialogProps {
 
 type Stage = 'confirm' | 'submitting' | 'success' | 'error'
 
-export function RefundConfirmDialog({ bookingId, owed, currency, reason, detection }: RefundConfirmDialogProps) {
+export function RefundConfirmDialog({ bookingId, paymentId, owed, currency, reason, detection }: RefundConfirmDialogProps) {
   const router = useRouter()
   const [stage, setStage] = useState<Stage>('confirm')
   const [reasonText, setReasonText] = useState(reason)
@@ -47,6 +48,7 @@ export function RefundConfirmDialog({ bookingId, owed, currency, reason, detecti
         body: JSON.stringify({
           amount: owed,
           paystackReference: paystackReference.trim(),
+          ...(paymentId ? { paymentId } : {}),
           confirm: true,
           note: reasonText.trim(),
         }),

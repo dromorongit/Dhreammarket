@@ -11,6 +11,7 @@ export type RefundOwedPayment = {
   paystackRefundRef: string | null | undefined
   reference: string
   paystackRef: string | null | undefined
+  unapplied?: boolean | null | undefined
 }
 
 export type RefundOwedBooking = {
@@ -93,7 +94,8 @@ export function computePolicyOwed({
     id: string
     status: string
     amount: Prisma.Decimal | number | string
-    refundedAmount?: Prisma.Decimal | number | string | null
+    refundedAmount?: Prisma.Decimal | number | null | undefined
+    unapplied?: boolean | null | undefined
   }>
   policySnapshot: Prisma.JsonValue | null
   startAt: Date | string
@@ -163,7 +165,7 @@ export function detectOwed(booking: RefundOwedBooking, now: Date = new Date()): 
     : 0
 
   const alreadyRefundedGhs = paidPayments.reduce(
-    (sum, payment) => sum + Number(payment.refundedAmount ?? 0),
+    (sum, payment) => sum + (payment.unapplied ? 0 : Number(payment.refundedAmount ?? 0)),
     0
   )
 

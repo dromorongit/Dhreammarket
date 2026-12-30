@@ -73,7 +73,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         customer: { select: { id: true, email: true } },
         vendor: { select: { id: true, email: true } },
         payments: {
-          select: { id: true, status: true, amount: true, currency: true, refundedAmount: true },
+          select: { id: true, status: true, amount: true, currency: true, refundedAmount: true, unapplied: true, reference: true, paystackRef: true },
           orderBy: { createdAt: 'asc' },
         },
       },
@@ -105,7 +105,9 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       )
     }
 
-    const paidPayments = booking.payments.filter((p) => p.status === 'PAID')
+    // Unapplied payments (duplicate / late / wrong-amount charges) cannot pay
+    // for this booking, so they are excluded from the payable amount.
+    const paidPayments = booking.payments.filter((p) => p.status === 'PAID' && !p.unapplied)
     const totalPaidPesewas = paidPayments.reduce(
       (sum, p) => sum + toPesewas(Number(p.amount)),
       0
@@ -114,6 +116,20 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       (sum, p) => sum + toPesewas(Number(p.refundedAmount ?? 0)),
       0
     )
+
+    // Unapplied payments (duplicate / late / wrong-amount) are listed
+    // separately on the admin refunds screen: their own amount minus whatever
+    // has already been refunded against them.
+    const unappliedPayments = booking.payments
+      .filter((p) => p.status === 'PAID' && p.unapplied)
+      .map((p) => ({
+        id: p.id,
+        reference: p.reference,
+        paystackRef: p.paystackRef,
+        amountGhs: Number(p.amount),
+        refundedAmountGhs: Number(p.refundedAmount ?? 0),
+        remainingGhs: Number(p.amount) - Number(p.refundedAmount ?? 0),
+      }))
     const payablePesewas = totalPaidPesewas - totalRefundedPesewas
 
     // Amount due is the total target. If the admin supplies an amount it
@@ -206,6 +222,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       payableGhs: payablePesewas / 100,
       alreadyRefundedGhs: totalRefundedPesewas / 100,
       bookingStatus: booking.status,
+      unappliedPayments,
     })
   } catch (error) {
     logError('Admin refund due failed', error)

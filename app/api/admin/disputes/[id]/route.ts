@@ -32,7 +32,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
             vendor: { select: { id: true, email: true, profile: true } },
             store: { select: { id: true, name: true, isVerified: true, vendorReliability: true } },
             payments: {
-              select: { id: true, type: true, status: true, amount: true, currency: true, reference: true, paystackRef: true, refundedAmount: true, paidAt: true },
+              select: { id: true, type: true, status: true, amount: true, currency: true, reference: true, paystackRef: true, refundedAmount: true, paidAt: true, unapplied: true },
             },
             statusHistory: {
               orderBy: { createdAt: 'desc' },

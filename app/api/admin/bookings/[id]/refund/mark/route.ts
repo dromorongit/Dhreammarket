@@ -22,6 +22,7 @@ function toPesewas(amount: number): number {
 function requireMarkRefundedBody(body: unknown): {
   amount: number
   paystackReference: string
+  paymentId: string
   confirm: boolean
   note: string
 } | NextResponse {
@@ -31,14 +32,15 @@ function requireMarkRefundedBody(body: unknown): {
   const record = body as Record<string, unknown>
   const amount = typeof record.amount === 'number' ? record.amount : undefined
   const paystackReference = typeof record.paystackReference === 'string' ? record.paystackReference.trim() : ''
+  const paymentId = typeof record.paymentId === 'string' ? record.paymentId.trim() : ''
   const confirm = record.confirm === true
   const note = typeof record.note === 'string' ? record.note.trim() : ''
 
   if (!amount || amount <= 0) {
     return NextResponse.json({ error: 'Amount must be greater than 0' }, { status: 400 })
   }
-  if (!paystackReference) {
-    return NextResponse.json({ error: 'Paystack reference is required' }, { status: 400 })
+  if (!paystackReference && !paymentId) {
+    return NextResponse.json({ error: 'A Paystack reference or payment id is required' }, { status: 400 })
   }
   if (!confirm) {
     return NextResponse.json({ error: 'Action not confirmed' }, { status: 400 })
@@ -46,7 +48,7 @@ function requireMarkRefundedBody(body: unknown): {
   if (!note) {
     return NextResponse.json({ error: 'A note is required' }, { status: 400 })
   }
-  return { amount, paystackReference, confirm, note }
+  return { amount, paystackReference, paymentId, confirm, note }
 }
 
 /**
@@ -88,7 +90,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   if (preflight instanceof NextResponse) {
     return preflight
   }
-  const { amount, paystackReference, confirm, note } = preflight
+  const { amount, paystackReference, paymentId, confirm, note } = preflight
 
   const amountPesewas = toPesewas(amount)
 
@@ -99,7 +101,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         customer: { select: { id: true, email: true } },
         vendor: { select: { id: true, email: true } },
         payments: {
-          select: { id: true, status: true, amount: true, currency: true, refundedAmount: true, paystackRef: true },
+          select: { id: true, status: true, amount: true, currency: true, refundedAmount: true, paystackRef: true, unapplied: true },
         },
         refundClaims: { select: { intent: true, progress: true } },
       },
@@ -109,75 +111,125 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Booking not found' }, { status: 404 })
     }
 
-    const claim = await getRefundClaim(id)
-    if (!claim) {
-      return NextResponse.json(
-        { error: 'No refund claim found for this booking. Record the amount due first.' },
-        { status: 409 }
-      )
+    // Identify the target payment by paymentId when provided (for example an
+    // unapplied duplicate charge), otherwise by Paystack reference, falling
+    // back to the first applied PAID payment.
+    let targetPayment: { id: string; status: string; amount: any; refundedAmount: any; paystackRef: string | null; unapplied: boolean | null | undefined } | undefined
+    if (paymentId) {
+      targetPayment = booking.payments.find((p) => p.id === paymentId && p.status === 'PAID')
     }
-
-    const intent = claim.intent as { amountDueGhs?: number; outcome?: string } | null
-    const amountDuePesewas = intent?.amountDueGhs ? Math.round(intent.amountDueGhs * 100) : 0
-
-    // Parse existing progress entries to check for duplicate reference and
-    // compute total already refunded.
-    const existingProgress: Array<{
-      reference: string
-      amount: number
-      admin: string
-      time: string
-    }> = Array.isArray(claim.progress) ? (claim.progress as any[]) : []
-
-    const duplicate = existingProgress.find((e) => e.reference === paystackReference)
-    if (duplicate) {
-      return NextResponse.json(
-        { error: 'This Paystack reference was already used for a refund on this booking' },
-        { status: 409 }
-      )
+    if (!targetPayment && paystackReference) {
+      targetPayment =
+        booking.payments.find((p) => p.status === 'PAID' && p.paystackRef === paystackReference) ??
+        booking.payments.find((p) => p.status === 'PAID' && !p.unapplied)
     }
-
-    const totalRefundedPesewas = existingProgress.reduce((sum, e) => sum + e.amount, 0)
-
-    // Compute total paid across all payments.
-    const totalPaidPesewas = booking.payments
-      .filter((p) => p.status === 'PAID')
-      .reduce((sum, p) => sum + toPesewas(Number(p.amount)), 0)
-
-    // Never refund above paid.
-    if (totalRefundedPesewas + amountPesewas > totalPaidPesewas) {
-      return NextResponse.json(
-        { error: `Refund amount exceeds paid amount (paid GHS ${(totalPaidPesewas / 100).toFixed(2)}, already refunded GHS ${(totalRefundedPesewas / 100).toFixed(2)})` },
-        { status: 400 }
-      )
-    }
-
-    // Never exceed the amount due.
-    if (amountDuePesewas > 0 && totalRefundedPesewas + amountPesewas > amountDuePesewas) {
-      return NextResponse.json(
-        { error: `Refund amount exceeds amount due (due GHS ${(amountDuePesewas / 100).toFixed(2)}, already refunded GHS ${(totalRefundedPesewas / 100).toFixed(2)})` },
-        { status: 400 }
-      )
-    }
-
-    // Determine the payment to credit: prefer a PAID payment with a paystackRef
-    // matching the reference, otherwise the first PAID payment.
-    const targetPayment = booking.payments.find(
-      (p) => p.status === 'PAID' && p.paystackRef === paystackReference
-    ) ?? booking.payments.find((p) => p.status === 'PAID')
 
     if (!targetPayment) {
       return NextResponse.json({ error: 'No paid payment found for this booking' }, { status: 409 })
     }
 
+    const isUnappliedPayment = Boolean(targetPayment.unapplied)
+
+    // Applied payments require a refund claim recording the amount due. An
+    // unapplied payment is refunded on its own: no claim, no amount-due check.
+    let amountDuePesewas = 0
+    let existingProgress: Array<{
+      reference: string
+      amount: number
+      admin: string
+      time: string
+    }> = []
+    let totalRefundedPesewas = 0
+
+    if (!isUnappliedPayment) {
+      const claim = await getRefundClaim(id)
+      if (!claim) {
+        return NextResponse.json(
+          { error: 'No refund claim found for this booking. Record the amount due first.' },
+          { status: 409 }
+        )
+      }
+      const intent = claim.intent as { amountDueGhs?: number; outcome?: string } | null
+      amountDuePesewas = intent?.amountDueGhs ? Math.round(intent.amountDueGhs * 100) : 0
+      existingProgress = Array.isArray(claim.progress) ? (claim.progress as any[]) : []
+      const duplicate = existingProgress.find((e) => e.reference === paystackReference)
+      if (duplicate) {
+        return NextResponse.json(
+          { error: 'This Paystack reference was already used for a refund on this booking' },
+          { status: 409 }
+        )
+      }
+      totalRefundedPesewas = existingProgress.reduce((sum, e) => sum + e.amount, 0)
+    }
+
+    // Unapplied payments cannot pay for this booking, so they are excluded
+    // from the booking-level paid total.
+    const appliedPaidPayments = booking.payments.filter((p) => p.status === 'PAID' && !p.unapplied)
+    const totalPaidPesewas = appliedPaidPayments.reduce(
+      (sum, p) => sum + toPesewas(Number(p.amount)),
+      0
+    )
+
     const now = new Date()
-    const newTotalRefunded = totalRefundedPesewas + amountPesewas
-    const nothingOwed = amountDuePesewas > 0 && newTotalRefunded >= amountDuePesewas
+
+    let newTotalRefunded: number
+    let nothingOwed: boolean
+    let priorRefundedGhs: Prisma.Decimal
+
+    if (isUnappliedPayment) {
+      // An unapplied payment is refunded on its own: credit only that payment,
+      // capped at its own remaining (amount - refundedAmount). Never consult the
+      // booking-level amount due and never change the booking status.
+      const paymentRemainingPesewas =
+        toPesewas(Number(targetPayment.amount)) - toPesewas(Number(targetPayment.refundedAmount ?? 0))
+      if (amountPesewas <= 0 || amountPesewas > paymentRemainingPesewas) {
+        return NextResponse.json(
+          {
+            error: `Refund amount exceeds unapplied payment remaining (remaining GHS ${(paymentRemainingPesewas / 100).toFixed(2)})`,
+          },
+          { status: 400 }
+        )
+      }
+      priorRefundedGhs = new Prisma.Decimal(toPesewas(Number(targetPayment.refundedAmount ?? 0)) / 100)
+      newTotalRefunded = toPesewas(Number(targetPayment.refundedAmount ?? 0)) + amountPesewas
+      nothingOwed = false
+    } else {
+      // Never refund above paid.
+      if (totalRefundedPesewas + amountPesewas > totalPaidPesewas) {
+        return NextResponse.json(
+          { error: `Refund amount exceeds paid amount (paid GHS ${(totalPaidPesewas / 100).toFixed(2)}, already refunded GHS ${(totalRefundedPesewas / 100).toFixed(2)})` },
+          { status: 400 }
+        )
+      }
+
+      // Never exceed the amount due.
+      if (amountDuePesewas > 0 && totalRefundedPesewas + amountPesewas > amountDuePesewas) {
+        return NextResponse.json(
+          { error: `Refund amount exceeds amount due (due GHS ${(amountDuePesewas / 100).toFixed(2)}, already refunded GHS ${(totalRefundedPesewas / 100).toFixed(2)})` },
+          { status: 400 }
+        )
+      }
+      priorRefundedGhs = new Prisma.Decimal(totalRefundedPesewas / 100)
+      newTotalRefunded = totalRefundedPesewas + amountPesewas
+      nothingOwed = amountDuePesewas > 0 && newTotalRefunded >= amountDuePesewas
+    }
 
     const updatedBooking = await getPrisma().$transaction(async (tx) => {
+      // An unapplied payment is credited on its own: no claim, no booking
+      // status change, never touches the booking-level amount due.
+      if (isUnappliedPayment) {
+        await tx.bookingPayment.update({
+          where: { id: targetPayment.id },
+          data: {
+            refundedAmount: { increment: new Prisma.Decimal(amountPesewas / 100) },
+            updatedAt: now,
+          },
+        })
+        return { updated: targetPayment, casFailed: false as const }
+      }
+
       // Compare-and-swap: update refundedAmount only if it still equals the
-      // expected prior value (totalRefundedPesewas converted to GHS).
-      const priorRefundedGhs = new Prisma.Decimal(totalRefundedPesewas / 100)
+      // expected prior value (priorRefundedGhs converted to GHS).
       const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
         UPDATE "booking_payments"
         SET "refundedAmount" = "refundedAmount" + ${new Prisma.Decimal(amountPesewas / 100)},
@@ -249,6 +301,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       )
     }
 
+    const refundedGhs =
+      isUnappliedPayment
+        ? (Number(targetPayment.refundedAmount ?? 0) + amountPesewas) / 100
+        : newTotalRefunded / 100
+
     await createAuditLog({
       userId: admin.userId,
       userRole: admin.role,
@@ -260,14 +317,14 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         amount,
         paystackReference,
         note,
-        totalRefundedGhs: newTotalRefunded / 100,
-        amountDueGhs: amountDuePesewas / 100,
-        bookingStatus: updatedBooking.updated.status,
-        nothingOwed,
+        totalRefundedGhs: refundedGhs,
+        amountDueGhs: isUnappliedPayment ? 0 : amountDuePesewas / 100,
+        bookingStatus: isUnappliedPayment ? undefined : updatedBooking.updated.status,
+        nothingOwed: isUnappliedPayment ? false : nothingOwed,
       },
     })
 
-    if (booking.customerId) {
+    if (!isUnappliedPayment && booking.customerId) {
       await createNotification(
         booking.customerId,
         NotificationType.BOOKING_CANCELLED,
@@ -282,10 +339,10 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       paymentId: targetPayment.id,
       amount,
       paystackReference,
-      totalRefundedGhs: newTotalRefunded / 100,
-      amountDueGhs: amountDuePesewas / 100,
-      bookingStatus: updatedBooking.updated.status,
-      nothingOwed,
+      totalRefundedGhs: refundedGhs,
+      amountDueGhs: isUnappliedPayment ? 0 : amountDuePesewas / 100,
+      bookingStatus: isUnappliedPayment ? booking.status : updatedBooking.updated.status,
+      nothingOwed: isUnappliedPayment ? false : nothingOwed,
     })
   } catch (error) {
     logError('Mark refunded failed', error)

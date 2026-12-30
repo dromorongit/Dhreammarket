@@ -64,7 +64,7 @@ export async function GET(request: NextRequest) {
               customer: { select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } },
               vendor: { select: { id: true, email: true, profile: { select: { firstName: true, lastName: true } } } },
               store: { select: { id: true, name: true, isVerified: true } },
-              payments: { select: { id: true, status: true, amount: true, currency: true, paystackRef: true, refundedAmount: true } },
+              payments: { select: { id: true, status: true, amount: true, currency: true, paystackRef: true, refundedAmount: true, unapplied: true } },
             },
           },
           evidence: { select: { id: true, url: true, fileName: true, createdAt: true } },

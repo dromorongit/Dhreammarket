@@ -84,6 +84,7 @@ export async function getPayoutEligibleBookings(vendorId: string, prisma?: Prism
           paystackRef: true,
           paystackRefundRef: true,
           refundedAmount: true,
+          unapplied: true,
         },
       },
       statusHistory: {
@@ -134,6 +135,10 @@ export async function getPayoutEligibleBookings(vendorId: string, prisma?: Prism
     let onlinePaidPesewas = 0
     let refundedPesewas = 0
     for (const payment of booking.payments) {
+      // Unapplied payments (duplicate / late / wrong-amount charges) cannot pay
+      // for this booking, so they never count toward the vendor payout and
+      // their refunds are ignored too.
+      if (payment.unapplied) continue
       if (payment.status === 'PAID' && payment.paystackRef) {
         onlinePaidPesewas += Math.round(Number(payment.amount) * 100)
       }

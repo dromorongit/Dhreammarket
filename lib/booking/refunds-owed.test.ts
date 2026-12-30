@@ -143,6 +143,22 @@ describe('detectOwed', () => {
     ).toBeNull()
   })
 
+  it('COMPLETED booking with dispute/admin refund intent amount due appears', () => {
+    const entry = detectOwed(
+      booking({
+        status: 'COMPLETED',
+        cancelledAt: null,
+        payments: [payment({ amount: 100, refundedAmount: 0 })],
+        refundClaims: [{ intent: { outcome: 'REFUND', amountDueGhs: 60, reason: 'Admin dispute resolution', claimToken: 't', claimedAt: now.toISOString() }, progress: null }],
+      }),
+      now
+    )
+    expect(entry).not.toBeNull()
+    expect(entry!.owed).toBe(60)
+    expect(entry!.status).toBe('COMPLETED')
+    expect(entry!.detection).toContain('amount due recorded')
+  })
+
   it('COMPLETED booking with intent amount due is listed', () => {
     const entry = detectOwed(
       booking({

@@ -7,6 +7,7 @@ export interface DisputePayment {
   reference: string | null
   paystackRef: string | null
   refundedAmount: number
+  unapplied?: boolean | null | undefined
   paidAt: string | null
 }
 
@@ -22,7 +23,7 @@ export function pesewasToGhs(pesewas: number): number {
 
 export function totalRemainingPesewas(payments: DisputePayment[]): number {
   return payments
-    .filter((p) => p.status === 'PAID')
+    .filter((p) => p.status === 'PAID' && !p.unapplied)
     .reduce((sum, p) => sum + toPesewas(p.amount) - toPesewas(p.refundedAmount ?? 0), 0)
 }
 

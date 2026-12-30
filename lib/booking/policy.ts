@@ -43,7 +43,8 @@ export interface RefundInputBooking {
     id: string
     status: string
     amount: Prisma.Decimal | number | string
-    refundedAmount?: Prisma.Decimal | number | string | null
+    refundedAmount?: Prisma.Decimal | number | null | undefined
+    unapplied?: boolean | null | undefined
   }> | null
   rescheduleCount?: number
 }
@@ -107,7 +108,7 @@ export function getPolicyFields(snapshot: Prisma.JsonValue | null): PolicyFields
 export function paidNotRefunded(payments: RefundInputBooking['payments']): Prisma.Decimal {
   let total = new Prisma.Decimal(0)
   for (const payment of payments ?? []) {
-    if (!payment || payment.status !== 'PAID') continue
+    if (!payment || payment.status !== 'PAID' || payment.unapplied) continue
     const amount = toDecimal(payment.amount)
     const refunded = payment.refundedAmount ? toDecimal(payment.refundedAmount) : new Prisma.Decimal(0)
     const remaining = amount.minus(refunded)

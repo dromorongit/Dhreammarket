@@ -563,7 +563,7 @@ export async function cancelBooking(
         startAt: true,
         policySnapshot: true,
         slot: { select: { startAt: true, service: { select: { title: true } } } },
-        payments: { select: { id: true, status: true, amount: true, refundedAmount: true } },
+        payments: { select: { id: true, status: true, amount: true, refundedAmount: true, unapplied: true } },
       },
     })
 
@@ -832,7 +832,7 @@ export async function markNoShow(
         status: true,
         startAt: true,
         policySnapshot: true,
-        payments: { select: { id: true, status: true, amount: true, refundedAmount: true } },
+        payments: { select: { id: true, status: true, amount: true, refundedAmount: true, unapplied: true } },
         slot: { select: { startAt: true, service: { select: { title: true } } } },
       },
     })
@@ -1528,7 +1528,7 @@ export async function refundBooking(
       where: { id: bookingId },
       include: {
         slot: { select: { id: true, startAt: true, service: { select: { title: true } } } },
-        payments: { select: { id: true, status: true, amount: true, reference: true, paystackRef: true, refundedAmount: true } },
+        payments: { select: { id: true, status: true, amount: true, reference: true, paystackRef: true, refundedAmount: true, unapplied: true } },
       },
     })
 
@@ -1611,7 +1611,7 @@ export async function declineBooking(
       where: { id: bookingId },
       include: {
         slot: { select: { id: true, startAt: true, service: { select: { title: true } } } },
-        payments: { select: { id: true, status: true, amount: true, reference: true, paystackRef: true, type: true } },
+        payments: { select: { id: true, status: true, amount: true, reference: true, paystackRef: true, type: true, unapplied: true } },
         service: { select: { bookingMode: true } },
         customer: { select: { id: true, email: true } },
         vendor: { select: { id: true, email: true } },

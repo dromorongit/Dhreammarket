@@ -39,13 +39,13 @@ export async function POST(request: NextRequest) {
     where: {
       status: 'PENDING',
       createdAt: { lt: cutoff },
-      payments: { none: { status: 'PAID' } },
+      payments: { none: { status: 'PAID', unapplied: false } },
     },
     include: {
       slot: { select: { id: true, service: { select: { title: true } } } },
       customer: { select: { id: true } },
       vendor: { select: { id: true } },
-      payments: { where: { status: 'PENDING' }, select: { id: true, reference: true, paystackRef: true } },
+      payments: { where: { status: 'PENDING' }, select: { id: true, status: true, reference: true, paystackRef: true } },
     },
     take: 100,
   })
@@ -56,54 +56,70 @@ export async function POST(request: NextRequest) {
 
   for (const booking of expiredBookings) {
     try {
-      const claimResult = await getPrisma().booking.updateMany({
-        where: {
-          id: booking.id,
-          status: 'PENDING',
-        },
-        data: {
-          status: 'CANCELLED',
-          cancelledAt: new Date(),
-          cancellationReason: `Hold expired after ${HOLD_TTL_MINUTES} minutes without payment`,
-        },
+      const result = await getPrisma().$transaction(async (tx) => {
+        // Cancel only if still PENDING with no PAID payment. Re-check inside
+        // the transaction so a payment that turned PAID after the outer query
+        // is not cancelled or had its PAID payment overwritten with FAILED.
+        const claimResult = await tx.booking.updateMany({
+          where: {
+            id: booking.id,
+            status: 'PENDING',
+            // Cancel only if there is no applied PAID payment: a PAID payment
+            // flagged unapplied (duplicate / wrong amount) cannot pay for the
+            // booking, so it must not block hold-expiry cancellation.
+            payments: { none: { status: 'PAID', unapplied: false } },
+          },
+          data: {
+            status: 'CANCELLED',
+            cancelledAt: new Date(),
+            cancellationReason: `Hold expired after ${HOLD_TTL_MINUTES} minutes without payment`,
+          },
+        })
+
+        if (claimResult.count === 0) {
+          return { skipped: true }
+        }
+
+        await tx.bookingSlot.update({
+          where: { id: booking.slotId },
+          data: {
+            bookedCount: { decrement: booking.quantity },
+            status: 'AVAILABLE',
+          },
+        })
+
+        // Fail only payments still PENDING (re-checked atomically in DB).
+        await tx.bookingPayment.updateMany({
+          where: { bookingId: booking.id, status: 'PENDING' },
+          data: { status: 'FAILED' },
+        })
+
+        return { cancelled: true, booking }
       })
 
-      if (claimResult.count === 0) {
+      if (result.skipped) {
         skipped.push(booking.id)
         continue
       }
 
-      await getPrisma().bookingSlot.update({
-        where: { id: booking.slotId },
-        data: {
-          bookedCount: { decrement: booking.quantity },
-          status: 'AVAILABLE',
-        },
-      })
-
-      for (const payment of booking.payments) {
-        await getPrisma().bookingPayment.update({
-          where: { id: payment.id },
-          data: {
-            status: 'FAILED',
-          },
-        })
+      const expiredBooking = result.booking
+      if (!expiredBooking) {
+        continue
       }
-
-      if (booking.customerId) {
+      if (expiredBooking.customerId) {
         await createNotification(
-          booking.customerId,
+          expiredBooking.customerId,
           NotificationType.BOOKING_CANCELLED,
           'Booking Expired',
-          `Your booking for "${booking.slot.service.title}" has expired because payment was not completed within ${HOLD_TTL_MINUTES} minutes.`
+          `Your booking for "${expiredBooking.slot.service.title}" has expired because payment was not completed within ${HOLD_TTL_MINUTES} minutes.`
         )
       }
 
       await createNotification(
-        booking.vendorId,
+        expiredBooking.vendorId,
         NotificationType.BOOKING_CANCELLED,
         'Booking Expired',
-        `A booking for your service "${booking.slot.service.title}" has expired due to non-payment.`
+        `A booking for your service "${expiredBooking.slot.service.title}" has expired due to non-payment.`
       )
 
       expired++
