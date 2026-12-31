@@ -499,6 +499,8 @@ model Booking {
   cancelledAt        DateTime?
   cancellationReason String?
   completedAt        DateTime?
+  stuckNudgeAt       DateTime?
+  reminderSentAt     DateTime?
   noShowAt           DateTime?
   disputedAt         DateTime?
   refundedAt         DateTime?

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import crypto from 'crypto'
 import { getPrisma } from '@/lib/prisma'
-import { sendBookingReminderNotification } from '@/lib/booking/notify'
+import { sendBookingReminders } from '@/lib/booking/cron'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -31,39 +31,8 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const now = new Date()
-    const windowEnd = new Date(now.getTime() + 24 * 60 * 60 * 1000)
-
-    const bookings = await getPrisma().booking.findMany({
-      where: {
-        status: 'CONFIRMED',
-        startAt: { gte: now, lte: windowEnd },
-      },
-      include: {
-        slot: { select: { service: { select: { title: true } } } },
-        customer: { select: { id: true } },
-        vendor: { select: { id: true } },
-      },
-    })
-
-    let sent = 0
-    let skipped = 0
-
-    for (const booking of bookings) {
-      if (booking.status === 'CANCELLED') {
-        skipped += 1
-        continue
-      }
-
-      const serviceTitle = booking.slot?.service?.title || 'service'
-      const customerId = booking.customerId ?? null
-      const vendorId = booking.vendorId
-
-      await sendBookingReminderNotification(booking.id, customerId, vendorId, serviceTitle, booking.startAt, booking.createdAt)
-      sent += 1
-    }
-
-    return NextResponse.json({ ok: true, sent, skipped, total: bookings.length })
+    const result = await sendBookingReminders()
+    return NextResponse.json({ ok: true, sent: result.sent, skipped: result.skipped, total: result.sent + result.skipped })
   } catch (error) {
     console.error('[Booking Reminders] Cron job failed:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

@@ -1134,6 +1134,8 @@ export async function rescheduleBooking(
           servicePrice: newSlot.price,
           totalAmount: newSlot.price.mul(booking.quantity),
           rescheduledAt: new Date(),
+          reminderSentAt: null,
+          stuckNudgeAt: null,
         },
         include: {
           slot: { select: { id: true, startAt: true, endAt: true } },

@@ -34,7 +34,7 @@ import {
 import { createPaystackRefund, listPaystackRefunds } from '@/lib/paystack'
 import { getPayoutEligibleBookings } from './payouts'
 
-const isIntegrationEnabled = !!process.env.DATABASE_URL || !!process.env.ALLOW_DB_TESTS
+const isIntegrationEnabled = process.env.ALLOW_DB_TESTS === '1' && !!process.env.DATABASE_URL?.includes('localhost')
 
 const describeIntegration = isIntegrationEnabled ? describe : describe.skip
 

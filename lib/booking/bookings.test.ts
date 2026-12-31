@@ -112,6 +112,7 @@ let confirmBooking: typeof import('./bookings').confirmBooking
 let cancelBooking: typeof import('./bookings').cancelBooking
 let completeBooking: typeof import('./bookings').completeBooking
 let markNoShow: typeof import('./bookings').markNoShow
+let rescheduleBooking: typeof import('./bookings').rescheduleBooking
 let initializePaystackPayment: MockedFunction<typeof import('@/lib/paystack').initializePaystackPayment>
 let claimRefundBooking: MockedFunction<typeof import('./refund-guard').claimRefundBooking>
 let refundBooking: typeof import('./bookings').refundBooking
@@ -125,6 +126,7 @@ beforeAll(async () => {
     cancelBooking = bookingsMod.cancelBooking
     completeBooking = bookingsMod.completeBooking
     markNoShow = bookingsMod.markNoShow
+    rescheduleBooking = bookingsMod.rescheduleBooking
     refundBooking = bookingsMod.refundBooking
     const paystackMod = await import('@/lib/paystack')
     initializePaystackPayment = vi.mocked(paystackMod.initializePaystackPayment)
@@ -1159,5 +1161,40 @@ describe('refundBooking', () => {
     expect(result.booking).toBeNull()
     expect(mocks.bookingUpdate).not.toHaveBeenCalled()
     expect(mocks.bookingStatusHistoryCreate).not.toHaveBeenCalled()
+  })
+})
+
+describe('rescheduleBooking', () => {
+  beforeEach(() => {
+    resetMocks()
+    mocks.bookingFindUnique.mockResolvedValue(
+      mockBooking({ status: 'CONFIRMED', reminderSentAt: new Date(), stuckNudgeAt: new Date() } as any)
+    )
+    mocks.bookingSlotFindUnique
+      .mockResolvedValueOnce(mockSlot({ id: 'slot_2' }))
+      .mockResolvedValue({ bookedCount: 1, capacity: 2 })
+    mocks.executeRaw.mockResolvedValue(BigInt(1))
+    mocks.bookingSlotUpdate.mockResolvedValue({})
+    mocks.bookingUpdate.mockResolvedValue(mockBooking({ status: 'RESCHEDULED' }))
+    mocks.bookingStatusHistoryCreate.mockResolvedValue({})
+    mocks.notificationCreate.mockResolvedValue({})
+  })
+
+  it('resets reminderSentAt and stuckNudgeAt to null on reschedule', async () => {
+    const result = await rescheduleBooking('booking_1', 'customer_1', 'CUSTOMER', 'slot_2')
+
+    expect(result.error).toBeUndefined()
+    expect(result.booking).toBeDefined()
+    expect(mocks.bookingUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'booking_1' },
+        data: expect.objectContaining({
+          reminderSentAt: null,
+          stuckNudgeAt: null,
+          status: 'RESCHEDULED',
+          slotId: 'slot_2',
+        }),
+      })
+    )
   })
 })
