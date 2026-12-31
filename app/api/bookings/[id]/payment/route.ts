@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth-middleware'
 import { PerformanceLogger } from '@/lib/performance'
-import { verifyBookingPayment, getBookingPaymentByReference } from '@/lib/booking/payments'
+import { verifyPaystackPayment } from '@/lib/paystack'
+import { getBookingPaymentByReference } from '@/lib/booking/payments'
+import { settleBookingPayment } from '@/lib/booking/settle-payment'
 import { verifyPaymentSchema } from '@/lib/booking/validation'
 import { rateLimit } from '@/lib/rate-limit'
 
@@ -143,17 +145,29 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
 
-    const { payment: verifiedPayment, booking, error } = await verifyBookingPayment(reference, perf)
-
-    if (error) {
+    let paystackResponse
+    try {
+      paystackResponse = await verifyPaystackPayment(payment.paystackRef || reference)
+    } catch (error) {
       perf.markPrismaEnd(prismaPerfStart)
       perf.log()
-      return NextResponse.json({ error }, { status: 400 })
+      console.error('Error verifying payment with Paystack:', error)
+      return NextResponse.json({ error: 'Payment verification failed' }, { status: 500 })
     }
+
+    const result = await settleBookingPayment(reference, paystackResponse, perf)
+    if (!result.settled) {
+      perf.markPrismaEnd(prismaPerfStart)
+      perf.log()
+      return NextResponse.json({ error: result.error || 'Payment settlement failed' }, { status: 500 })
+    }
+
+    const settledPayment = await getBookingPaymentByReference(reference, perf)
+    const settledBooking = settledPayment?.booking ?? result.booking ?? null
 
     perf.markPrismaEnd(prismaPerfStart)
     perf.log()
-    return NextResponse.json({ payment: verifiedPayment, booking })
+    return NextResponse.json({ payment: settledPayment ?? result.payment, booking: settledBooking })
   } catch (error) {
     perf.markPrismaEnd(prismaPerfStart)
     perf.log()

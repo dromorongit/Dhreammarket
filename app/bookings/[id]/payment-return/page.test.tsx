@@ -46,8 +46,8 @@ describe('payment-return page polling', () => {
     expect(flat).toContain('Payment Confirmation Pending')
   })
 
-  it('AMOUNT_MISMATCH is terminal but shows review, not Book Again', () => {
-    expect(flat).toContain("data.status === 'AMOUNT_MISMATCH'")
+  it('AMOUNT_MISMATCH/REVIEW is terminal but shows review, not Book Again', () => {
+    expect(flat).toContain("data.status === 'AMOUNT_MISMATCH' || data.status === 'REVIEW'")
     expect(flat).toContain("setStatus('REVIEW')")
     expect(SOURCE).toContain('Payment Needs Review')
     expect(SOURCE).toContain("Your payment needs review. Don't pay again. Contact support.")

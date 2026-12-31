@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect, useRef } from 'react'
-import { useParams, useRouter } from 'next/navigation'
+import { useParams, useRouter, useSearchParams } from 'next/navigation'
 import { Card, CardContent } from '@/components/Card'
 import { Button } from '@/components/Button'
 import { Skeleton } from '@/components/Skeleton'
@@ -18,7 +18,9 @@ const FAILED_STATUSES = new Set(['FAILED', 'ABANDONED', 'CANCELLED'])
 export default function BookingPaymentReturnPage() {
   const params = useParams()
   const router = useRouter()
+  const searchParams = useSearchParams()
   const bookingId = params!.id as string
+  const reference = searchParams?.get('reference') ?? searchParams?.get('trxref')
   const [status, setStatus] = useState<Status>('IDLE')
   const [bookingStatus, setBookingStatus] = useState<string | null>(null)
   const [amount, setAmount] = useState<string | null>(null)
@@ -54,7 +56,8 @@ export default function BookingPaymentReturnPage() {
       setStatus('POLLING')
 
       try {
-        const res = await fetch(`/api/bookings/${bookingId}/payment-status`)
+        const qs = reference ? `?reference=${encodeURIComponent(reference)}` : ''
+        const res = await fetch(`/api/bookings/${bookingId}/payment-status${qs}`)
 
         if (!res.ok) {
           const retryAfter = res.headers.get('Retry-After')
@@ -75,7 +78,7 @@ export default function BookingPaymentReturnPage() {
           setStatus('FAILED')
           setBookingStatus(data.bookingStatus ?? null)
           clearTimer()
-        } else if (data.status === 'AMOUNT_MISMATCH') {
+        } else if (data.status === 'AMOUNT_MISMATCH' || data.status === 'REVIEW') {
           setStatus('REVIEW')
           setBookingStatus(data.bookingStatus ?? null)
           clearTimer()
@@ -93,7 +96,7 @@ export default function BookingPaymentReturnPage() {
 
     poll()
     return () => clearTimer()
-  }, [bookingId, restart])
+  }, [bookingId, restart, reference])
 
   const handleCheckAgain = () => {
     setError(null)

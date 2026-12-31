@@ -1,12 +1,8 @@
 import { NextResponse } from 'next/server'
 import crypto from 'crypto'
-import { getPrisma } from '@/lib/prisma'
 import { verifyPaystackPayment } from '@/lib/paystack'
-import { createNotification } from '@/lib/notifications'
-import { NotificationType } from '@prisma/client'
 import { logInfo, logError } from '@/lib/logger'
-import { getVendorResponseHours } from '@/lib/feature-flags'
-import { decimalToNumber } from './types'
+import { settleBookingPayment } from './settle-payment'
 
 const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY
 
@@ -27,16 +23,6 @@ function verifyPaystackSignature(body: string, signature: string | undefined): b
   } catch {
     return false
   }
-}
-
-function pesewasToGhs(pesewas: number) {
-  const { Prisma } = require('@prisma/client')
-  return new Prisma.Decimal(pesewas).div(100)
-}
-
-function asDecimal(value: unknown) {
-  const { Prisma } = require('@prisma/client')
-  return new Prisma.Decimal(value ?? 0)
 }
 
 function isRefundEvent(event: string | undefined): boolean {
@@ -97,213 +83,40 @@ export async function handleBookingWebhook(
       return NextResponse.json({ received: true })
     }
 
-    const payment = await getPrisma().bookingPayment.findUnique({
-      where: { reference },
-      include: {
-        booking: {
-          include: {
-            slot: { select: { id: true, service: { select: { title: true } }, startAt: true, capacity: true, bookedCount: true } },
-            customer: { select: { id: true, email: true } },
-            vendor: { select: { id: true, email: true } },
-            service: { select: { bookingMode: true, depositAmount: true, category: { select: { policy: { select: { depositPct: true } } } } } },
-          },
-        },
-      },
+    let paystackResponse
+    try {
+      paystackResponse = await verifyPaystackPayment(reference)
+    } catch (error) {
+      logError('[Booking Webhook] Paystack verify failed', error, { reference })
+      return NextResponse.json({ error: 'Payment verification failed' }, { status: 500 })
+    }
+
+    const result = await settleBookingPayment(reference, paystackResponse)
+    if (!result.settled) {
+      if (result.error === 'Payment not found') {
+        return NextResponse.json({ received: true })
+      }
+      logError('[Booking Webhook] Settlement failed', new Error(result.error ?? 'Unknown settlement error'), { reference })
+      return NextResponse.json({ error: 'Settlement failed' }, { status: 500 })
+    }
+
+    const bookingStatus =
+      result.action === 'PAID_AND_CONFIRMED' || result.action === 'RETAKEN_AND_CONFIRMED'
+        ? 'CONFIRMED'
+        : result.action === 'PAID_ONLY'
+          ? 'PENDING'
+          : result.action === 'CANCELLED_AND_RELEASED'
+            ? 'CANCELLED'
+            : result.booking?.status
+
+    return NextResponse.json({
+      received: true,
+      bookingStatus,
+      settled: result.action,
+      ...(result.action === 'RETAKEN_AND_CONFIRMED' ? { reConfirmed: true } : {}),
     })
-
-    if (!payment) {
-      return NextResponse.json({ received: true })
-    }
-
-    if (payment.status === 'PAID') {
-      return NextResponse.json({ received: true, alreadyProcessed: true })
-    }
-
-    const paystackResponse = await verifyPaystackPayment(payment.paystackRef || reference)
-    const paymentStatus = paystackResponse.data.status
-
-    if (paymentStatus !== 'success') {
-      const isAbandoned = paymentStatus === 'abandoned'
-      const isCancelled = paymentStatus === 'cancelled'
-      const failedStatus = (isAbandoned || isCancelled) ? 'CANCELLED' : 'FAILED'
-
-      await getPrisma().bookingPayment.update({
-        where: { id: payment.id },
-        data: { status: 'FAILED' },
-      })
-
-      const currentBooking = await getPrisma().booking.findUnique({
-        where: { id: payment.bookingId },
-        select: { status: true, slotId: true, quantity: true },
-      })
-
-      if (currentBooking && currentBooking.status !== 'CANCELLED') {
-        await getPrisma().booking.update({
-          where: { id: payment.bookingId },
-          data: { status: 'CANCELLED', cancelledAt: new Date(), cancellationReason: `Payment ${failedStatus.toLowerCase()}` },
-        })
-        await getPrisma().bookingSlot.update({
-          where: { id: currentBooking.slotId },
-          data: { bookedCount: { decrement: currentBooking.quantity }, status: 'AVAILABLE' },
-        })
-      }
-
-      if (payment.booking.customerId) {
-        await createNotification(
-          payment.booking.customerId,
-          NotificationType.BOOKING_CANCELLED,
-          'Payment Failed',
-          `Your payment for "${payment.booking.slot.service.title}" could not be completed.`
-        )
-      }
-
-      return NextResponse.json({ received: true })
-    }
-
-    const verifiedAmount = pesewasToGhs(paystackResponse.data.amount)
-    const expectedAmount = payment.amount
-    const verifiedCurrency = paystackResponse.data.currency
-
-    if (!verifiedAmount.equals(expectedAmount) || verifiedCurrency !== payment.currency) {
-      await getPrisma().bookingPayment.update({
-        where: { id: payment.id },
-        data: { status: 'FAILED' },
-      })
-
-      const currentBooking = await getPrisma().booking.findUnique({
-        where: { id: payment.bookingId },
-        select: { status: true, slotId: true, quantity: true },
-      })
-
-      if (currentBooking && currentBooking.status !== 'CANCELLED') {
-        await getPrisma().booking.update({
-          where: { id: payment.bookingId },
-          data: { status: 'CANCELLED', cancelledAt: new Date(), cancellationReason: 'Payment amount mismatch' },
-        })
-        await getPrisma().bookingSlot.update({
-          where: { id: currentBooking.slotId },
-          data: { bookedCount: { decrement: currentBooking.quantity }, status: 'AVAILABLE' },
-        })
-      }
-
-      return NextResponse.json({ received: true, error: 'Amount mismatch' })
-    }
-
-    const currentBooking = await getPrisma().booking.findUnique({
-      where: { id: payment.bookingId },
-      select: { status: true, slotId: true, quantity: true, slot: { select: { capacity: true, bookedCount: true, startAt: true } } },
-    })
-
-    if (!currentBooking) {
-      return NextResponse.json({ received: true })
-    }
-
-    if (currentBooking.status === 'CANCELLED' || currentBooking.status === 'REFUNDED') {
-      const slot = currentBooking.slot
-      const isSlotFree = slot && slot.bookedCount < slot.capacity
-      const isSlotFuture = slot && new Date(slot.startAt) > new Date()
-
-      if (isSlotFree && isSlotFuture) {
-        const claimResult = await getPrisma().booking.updateMany({
-          where: {
-            id: payment.bookingId,
-            status: { in: ['CANCELLED', 'REFUNDED'] },
-          },
-          data: {
-            status: 'CONFIRMED',
-            confirmedAt: new Date(),
-            cancelledAt: null,
-            cancellationReason: null,
-            refundedAt: null,
-          },
-        })
-
-        if (claimResult.count > 0) {
-          await getPrisma().bookingPayment.update({
-            where: { id: payment.id },
-            data: { status: 'PAID', paidAt: new Date() },
-          })
-
-          if (payment.booking.customerId) {
-            await createNotification(
-              payment.booking.customerId,
-              NotificationType.BOOKING_CONFIRMED,
-              'Booking Re-confirmed',
-              `Your booking for "${payment.booking.slot.service.title}" has been re-confirmed after late payment.`
-            )
-          }
-
-          await createNotification(
-            payment.booking.vendorId,
-            NotificationType.BOOKING_CONFIRMED,
-            'Booking Re-confirmed',
-            `A booking for your service "${payment.booking.slot.service.title}" has been re-confirmed after late payment.`
-          )
-
-          logInfo('Booking re-confirmed after late payment', { paymentId: payment.id, bookingId: payment.bookingId })
-          return NextResponse.json({ received: true, bookingStatus: 'CONFIRMED', reConfirmed: true })
-        }
-      }
-
-      // Late payment after expiry and slot no longer available: record the
-      // amount due and notify admins. No Paystack refund call at launch.
-      if (payment.booking.customerId) {
-        await createNotification(
-          payment.booking.customerId,
-          NotificationType.BOOKING_CANCELLED,
-          'Refund Will Be Processed',
-          `A refund of GHS ${decimalToNumber(payment.amount)} has been recorded for your booking. It will be processed by an admin.`
-        )
-      }
-      await createNotification(
-        'system',
-        NotificationType.SYSTEM_ALERT,
-        'Refund Due',
-        `Booking ${payment.bookingId}: late payment after expiry, GHS ${decimalToNumber(payment.amount)} refund due.`
-      )
-      return NextResponse.json({ received: true })
-    }
-
-    await getPrisma().bookingPayment.update({
-      where: { id: payment.id },
-      data: { status: 'PAID', paidAt: new Date() },
-    })
-
-    const bookingMode = payment.booking.service?.bookingMode ?? 'INSTANT'
-    const newBookingStatus = bookingMode === 'REQUEST' ? 'PENDING' : 'CONFIRMED'
-
-    await getPrisma().booking.update({
-      where: { id: payment.bookingId },
-      data: {
-        status: newBookingStatus as any,
-        ...(newBookingStatus === 'CONFIRMED' ? { confirmedAt: new Date() } : {}),
-      },
-    })
-
-    if (payment.booking.customerId) {
-      await createNotification(
-        payment.booking.customerId,
-        NotificationType.BOOKING_CONFIRMED,
-        newBookingStatus === 'CONFIRMED' ? 'Booking Confirmed' : 'Booking Request Received',
-        newBookingStatus === 'CONFIRMED'
-          ? `Your booking for "${payment.booking.slot.service.title}" has been confirmed. Payment received.`
-          : `Your booking request for "${payment.booking.slot.service.title}" has been received. Awaiting vendor confirmation.`
-      )
-    }
-
-    await createNotification(
-      payment.booking.vendorId,
-      NotificationType.BOOKING_CONFIRMED,
-      newBookingStatus === 'CONFIRMED' ? 'Booking Confirmed' : 'New Booking Request',
-      newBookingStatus === 'CONFIRMED'
-        ? `A booking for your service "${payment.booking.slot.service.title}" has been confirmed and paid.`
-        : `A new booking request for your service "${payment.booking.slot.service.title}" requires your confirmation.`
-    )
-
-    logInfo('Booking payment processed', { paymentId: payment.id, bookingId: payment.bookingId, status: newBookingStatus })
-    return NextResponse.json({ received: true, bookingStatus: newBookingStatus })
   } catch (error) {
     logError('Error processing booking webhook', error instanceof Error ? error : new Error(String(error)))
-    return NextResponse.json({ received: true })
+    return NextResponse.json({ error: 'Webhook processing failed' }, { status: 500 })
   }
 }

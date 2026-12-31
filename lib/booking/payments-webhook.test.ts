@@ -1,38 +1,22 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { NextResponse } from 'next/server'
+import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest'
 import crypto from 'crypto'
 
-const mockBookingPaymentFindUnique = vi.fn()
-const mockBookingPaymentUpdate = vi.fn()
-const mockBookingFindUnique = vi.fn()
-const mockBookingUpdate = vi.fn()
-const mockCreateNotification = vi.fn()
 const mockVerifyPaystackPayment = vi.fn()
+const mockSettleBookingPayment = vi.fn()
 const mockLogInfo = vi.fn()
 const mockLogError = vi.fn()
-
-vi.mock('@/lib/prisma', () => ({
-  getPrisma: () => ({
-    bookingPayment: { findUnique: mockBookingPaymentFindUnique, update: mockBookingPaymentUpdate },
-    booking: { findUnique: mockBookingFindUnique, update: mockBookingUpdate },
-  }),
-}))
 
 vi.mock('@/lib/paystack', () => ({
   verifyPaystackPayment: mockVerifyPaystackPayment,
 }))
 
-vi.mock('@/lib/notifications', () => ({
-  createNotification: mockCreateNotification,
+vi.mock('./settle-payment', () => ({
+  settleBookingPayment: mockSettleBookingPayment,
 }))
 
 vi.mock('@/lib/logger', () => ({
   logInfo: mockLogInfo,
   logError: mockLogError,
-}))
-
-vi.mock('@/lib/feature-flags', () => ({
-  getVendorResponseHours: vi.fn(() => 12),
 }))
 
 beforeAll(() => {
@@ -45,41 +29,25 @@ function sign(body: string): string {
   return hmac.digest('hex')
 }
 
-function createMockPayment(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'payment_1',
-    reference: 'ref_1',
-    status: 'PAID',
-    amount: new (require('@prisma/client').Prisma.Decimal)('1000'),
-    currency: 'GHS',
-    paystackRef: 'ps_ref_1',
-    refundedAmount: new (require('@prisma/client').Prisma.Decimal)('0'),
-    bookingId: 'booking_1',
-    booking: {
-      id: 'booking_1',
-      customerId: 'customer_1',
-      vendorId: 'vendor_1',
-      slot: { service: { title: 'Test Service' } },
-    },
-    ...overrides,
-  } as any
-}
-
 describe('payments-webhook', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockVerifyPaystackPayment.mockResolvedValue({ data: { status: 'success', amount: 100000, currency: 'GHS' } })
-    mockBookingPaymentFindUnique.mockResolvedValue(createMockPayment())
-    mockBookingFindUnique.mockResolvedValue(createMockPayment().booking)
-    mockBookingUpdate.mockResolvedValue({})
+    mockVerifyPaystackPayment.mockResolvedValue({ status: true, data: { status: 'success', amount: 100000, currency: 'GHS' } })
+    mockSettleBookingPayment.mockResolvedValue({
+      settled: true,
+      action: 'PAID_AND_CONFIRMED',
+      booking: { id: 'booking_1', status: 'CONFIRMED' },
+      payment: { id: 'payment_1', status: 'PAID', reference: 'ref_1', unapplied: false },
+    })
   })
 
   it('rejects invalid signature', async () => {
     const { handleBookingWebhook } = await import('./payments-webhook')
-    mockVerifyPaystackPayment.mockReturnValue(false)
 
     const res = await handleBookingWebhook('body', 'bad-sig', { event: 'charge.success', data: { reference: 'ref_1' } })
     expect(res.status).toBe(401)
+    expect(mockVerifyPaystackPayment).not.toHaveBeenCalled()
+    expect(mockSettleBookingPayment).not.toHaveBeenCalled()
   })
 
   it('returns received for missing reference', async () => {
@@ -88,6 +56,7 @@ describe('payments-webhook', () => {
     expect(res.status).toBe(200)
     const json = await res.json()
     expect(json.received).toBe(true)
+    expect(mockVerifyPaystackPayment).not.toHaveBeenCalled()
   })
 
   it('refund webhook only logs, changes nothing', async () => {
@@ -106,9 +75,9 @@ describe('payments-webhook', () => {
     expect(json.received).toBe(true)
     expect(json.reconciled).toBe(0)
 
-    expect(mockBookingPaymentUpdate).not.toHaveBeenCalled()
-    expect(mockBookingUpdate).not.toHaveBeenCalled()
-    expect(mockCreateNotification).not.toHaveBeenCalled()
+    expect(mockVerifyPaystackPayment).not.toHaveBeenCalled()
+    expect(mockSettleBookingPayment).not.toHaveBeenCalled()
+    expect(mockLogInfo).toHaveBeenCalled()
   })
 
   it('refund.failed webhook only logs, changes nothing', async () => {
@@ -127,8 +96,8 @@ describe('payments-webhook', () => {
     expect(json.received).toBe(true)
     expect(json.reconciled).toBe(0)
 
-    expect(mockBookingPaymentUpdate).not.toHaveBeenCalled()
-    expect(mockBookingUpdate).not.toHaveBeenCalled()
+    expect(mockVerifyPaystackPayment).not.toHaveBeenCalled()
+    expect(mockSettleBookingPayment).not.toHaveBeenCalled()
   })
 
   it('charge.success webhook confirms payment normally', async () => {
@@ -136,8 +105,6 @@ describe('payments-webhook', () => {
 
     const body = JSON.stringify({ event: 'charge.success', data: { reference: 'ref_1', amount: 100000, currency: 'GHS', status: 'success' } })
     const sig = sign(body)
-
-    mockBookingPaymentFindUnique.mockResolvedValueOnce(createMockPayment({ status: 'PENDING' }))
 
     const res = await handleBookingWebhook(body, sig, {
       event: 'charge.success',
@@ -148,5 +115,49 @@ describe('payments-webhook', () => {
     const json = await res.json()
     expect(json.received).toBe(true)
     expect(json.bookingStatus).toBe('CONFIRMED')
+    expect(mockVerifyPaystackPayment).toHaveBeenCalledWith('ref_1')
+    expect(mockSettleBookingPayment).toHaveBeenCalledWith('ref_1', expect.objectContaining({ data: expect.objectContaining({ status: 'success' }) }))
+  })
+
+  it('returns 500 when Paystack verify fails (so webhook retries)', async () => {
+    const { handleBookingWebhook } = await import('./payments-webhook')
+    mockVerifyPaystackPayment.mockRejectedValue(new Error('Paystack down'))
+
+    const body = JSON.stringify({ event: 'charge.success', data: { reference: 'ref_1' } })
+    const res = await handleBookingWebhook(body, sign(body), {
+      event: 'charge.success',
+      data: { reference: 'ref_1' },
+    })
+
+    expect(res.status).toBe(500)
+    expect(mockSettleBookingPayment).not.toHaveBeenCalled()
+  })
+
+  it('returns 500 when settlement fails (so webhook retries)', async () => {
+    const { handleBookingWebhook } = await import('./payments-webhook')
+    mockSettleBookingPayment.mockResolvedValue({ settled: false, action: 'UNCHANGED', error: 'db error' })
+
+    const body = JSON.stringify({ event: 'charge.success', data: { reference: 'ref_1' } })
+    const res = await handleBookingWebhook(body, sign(body), {
+      event: 'charge.success',
+      data: { reference: 'ref_1' },
+    })
+
+    expect(res.status).toBe(500)
+  })
+
+  it('returns 200 when reference is unknown', async () => {
+    const { handleBookingWebhook } = await import('./payments-webhook')
+    mockSettleBookingPayment.mockResolvedValue({ settled: false, action: 'UNCHANGED', error: 'Payment not found' })
+
+    const body = JSON.stringify({ event: 'charge.success', data: { reference: 'ref_missing' } })
+    const res = await handleBookingWebhook(body, sign(body), {
+      event: 'charge.success',
+      data: { reference: 'ref_missing' },
+    })
+
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.received).toBe(true)
   })
 })

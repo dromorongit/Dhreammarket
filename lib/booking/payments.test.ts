@@ -65,21 +65,14 @@ vi.mock('@/lib/performance', () => ({
 }))
 
 let createBookingPayment: typeof import('./payments').createBookingPayment
-let verifyBookingPayment: typeof import('./payments').verifyBookingPayment
-let handlePaystackWebhook: typeof import('./payments').handlePaystackWebhook
 let getBookingPaymentByReference: typeof import('./payments').getBookingPaymentByReference
 let refundBookingPayment: typeof import('./payments').refundBookingPayment
-let verifyPaystackPayment: MockedFunction<typeof import('@/lib/paystack').verifyPaystackPayment>
 
 beforeAll(async () => {
   const paymentsMod = await import('./payments')
   createBookingPayment = paymentsMod.createBookingPayment
-  verifyBookingPayment = paymentsMod.verifyBookingPayment
-  handlePaystackWebhook = paymentsMod.handlePaystackWebhook
   getBookingPaymentByReference = paymentsMod.getBookingPaymentByReference
   refundBookingPayment = paymentsMod.refundBookingPayment
-  const paystackMod = await import('@/lib/paystack')
-    verifyPaystackPayment = vi.mocked(paystackMod.verifyPaystackPayment)
 })
 
 function resetMocks() {
@@ -218,177 +211,6 @@ describe('createBookingPayment', () => {
     })
 
     expect(result.error).toBe('Payment already exists for this booking')
-  })
-})
-
-describe('verifyBookingPayment', () => {
-  beforeEach(() => {
-    resetMocks()
-  })
-
-  it('verifies payment successfully', async () => {
-    const originalBooking = mockBooking({ status: 'PENDING' })
-    mocks.bookingPaymentFindUnique.mockResolvedValue(mockPayment({ status: 'PENDING', booking: originalBooking }))
-    verifyPaystackPayment.mockResolvedValue({
-      status: true,
-      message: 'Verification successful',
-      data: {
-        reference: 'PS-abc123',
-        amount: 5000,
-        currency: 'GHS',
-        status: 'success',
-        customer: { email: 'customer@test.com', first_name: 'Jane', last_name: 'Doe', phone: null },
-        metadata: {},
-      },
-    })
-    mocks.bookingPaymentUpdate.mockResolvedValue(mockPayment({ status: 'PAID', paidAt: new Date() }))
-    mocks.bookingUpdate.mockResolvedValue(mockBooking({ status: 'CONFIRMED', confirmedAt: new Date() }))
-
-    const result = await verifyBookingPayment('PAY-abc123')
-
-    expect(result.error).toBeUndefined()
-    expect(result.payment?.status).toBe('PAID')
-    // The function returns the original booking from the payment object
-    expect(result.booking?.status).toBe('PENDING')
-    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: 'payment_1' },
-        data: expect.objectContaining({ status: 'PAID', paidAt: expect.any(Date) }),
-      })
-    )
-    expect(mocks.bookingUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: 'booking_1' },
-        data: expect.objectContaining({ status: 'CONFIRMED', confirmedAt: expect.any(Date) }),
-      })
-    )
-  })
-
-  it('rejects when payment not found', async () => {
-    mocks.bookingPaymentFindUnique.mockResolvedValue(null)
-
-    const result = await verifyBookingPayment('PAY-nonexistent')
-
-    expect(result.error).toBe('Payment not found')
-  })
-
-  it('returns early when already PAID', async () => {
-    mocks.bookingPaymentFindUnique.mockResolvedValue(mockPayment({ status: 'PAID' }))
-
-    const result = await verifyBookingPayment('PAY-abc123')
-
-    expect(result.error).toBe('Payment already verified')
-    expect(verifyPaystackPayment).not.toHaveBeenCalled()
-  })
-
-  it('marks FAILED when Paystack verification fails', async () => {
-    mocks.bookingPaymentFindUnique.mockResolvedValue(mockPayment({ status: 'PENDING' }))
-    verifyPaystackPayment.mockResolvedValue({ status: false, message: 'Verification failed', data: { status: 'failed', amount: 5000, reference: 'PS-abc123', currency: 'GHS', customer: { email: 'customer@test.com', first_name: 'Jane', last_name: 'Doe', phone: null }, metadata: {} } })
-    mocks.bookingPaymentUpdate.mockResolvedValue(mockPayment({ status: 'FAILED' }))
-
-    const result = await verifyBookingPayment('PAY-abc123')
-
-    expect(result.error).toBe('Payment verification failed')
-    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { status: 'FAILED' } })
-    )
-  })
-
-  it('marks FAILED when amount mismatch', async () => {
-    mocks.bookingPaymentFindUnique.mockResolvedValue(mockPayment({ status: 'PENDING', amount: new Prisma.Decimal('50.00') }))
-    verifyPaystackPayment.mockResolvedValue({ status: true, message: 'Verification successful', data: { status: 'success', amount: 6000, reference: 'PS-abc123', currency: 'GHS', customer: { email: 'customer@test.com', first_name: 'Jane', last_name: 'Doe', phone: null }, metadata: {} } })
-    mocks.bookingPaymentUpdate.mockResolvedValue(mockPayment({ status: 'FAILED' }))
-
-    const result = await verifyBookingPayment('PAY-abc123')
-
-    expect(result.error).toBe('Payment amount mismatch')
-    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { status: 'FAILED' } })
-    )
-  })
-
-  it('sends confirmation notifications on success', async () => {
-    mocks.bookingPaymentFindUnique.mockResolvedValue(mockPayment({ status: 'PENDING' }))
-    verifyPaystackPayment.mockResolvedValue({ status: true, message: 'Verification successful', data: { status: 'success', amount: 5000, reference: 'PS-abc123', currency: 'GHS', customer: { email: 'customer@test.com', first_name: 'Jane', last_name: 'Doe', phone: null }, metadata: {} } })
-    mocks.bookingPaymentUpdate.mockResolvedValue(mockPayment({ status: 'PAID', paidAt: new Date() }))
-    mocks.bookingUpdate.mockResolvedValue(mockBooking({ status: 'CONFIRMED', confirmedAt: new Date() }))
-
-    await verifyBookingPayment('PAY-abc123')
-
-    expect(mocks.notificationCreate).toHaveBeenCalledTimes(2)
-    expect(mocks.notificationCreate).toHaveBeenCalledWith(
-      'customer_1',
-      'BOOKING_CONFIRMED',
-      'Booking Confirmed',
-      'Your booking for "Test Service" has been confirmed. Payment received.'
-    )
-    expect(mocks.notificationCreate).toHaveBeenCalledWith(
-      'vendor_1',
-      'BOOKING_CONFIRMED',
-      'Booking Confirmed',
-      'A booking for your service "Test Service" has been confirmed and paid.'
-    )
-  })
-})
-
-describe('handlePaystackWebhook', () => {
-  beforeEach(() => {
-    resetMocks()
-  })
-
-  it('handles charge.success event', async () => {
-    mocks.bookingPaymentFindUnique.mockResolvedValue(mockPayment({ status: 'PENDING' }))
-    mocks.bookingPaymentUpdate.mockResolvedValue({})
-    mocks.bookingUpdate.mockResolvedValue({})
-    mocks.bookingSlotUpdate.mockResolvedValue({})
-
-    const result = await handlePaystackWebhook('PAY-abc123', 'charge.success')
-
-    expect(result.success).toBe(true)
-    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { status: 'PAID', paidAt: expect.any(Date) } })
-    )
-    expect(mocks.bookingUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { status: 'CONFIRMED', confirmedAt: expect.any(Date) } })
-    )
-  })
-
-  it('returns early if already PAID', async () => {
-    mocks.bookingPaymentFindUnique.mockResolvedValue(mockPayment({ status: 'PAID' }))
-
-    const result = await handlePaystackWebhook('PAY-abc123', 'charge.success')
-
-    expect(result.success).toBe(true)
-    expect(mocks.bookingPaymentUpdate).not.toHaveBeenCalled()
-  })
-
-  it('handles charge.failed event', async () => {
-    mocks.bookingPaymentFindUnique.mockResolvedValue(mockPayment({ status: 'PENDING' }))
-    mocks.bookingPaymentUpdate.mockResolvedValue({})
-    mocks.bookingUpdate.mockResolvedValue({})
-    mocks.bookingSlotUpdate.mockResolvedValue({})
-
-    const result = await handlePaystackWebhook('PAY-abc123', 'charge.failed')
-
-    expect(result.success).toBe(true)
-    expect(mocks.bookingPaymentUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { status: 'FAILED' } })
-    )
-    expect(mocks.bookingUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { status: 'CANCELLED', cancelledAt: expect.any(Date), cancellationReason: 'Payment failed' } })
-    )
-    expect(mocks.bookingSlotUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { bookedCount: { decrement: 1 }, status: 'AVAILABLE' } })
-    )
-  })
-
-  it('rejects when payment not found', async () => {
-    mocks.bookingPaymentFindUnique.mockResolvedValue(null)
-
-    const result = await handlePaystackWebhook('PAY-nonexistent', 'charge.success')
-
-    expect(result.success).toBe(false)
-    expect(result.error).toBe('Payment not found')
   })
 })
 
