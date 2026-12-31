@@ -1,8 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextResponse } from 'next/server'
+import { Prisma } from '@prisma/client'
+
+const mockBookingPaymentUpdate = vi.fn()
 
 vi.mock('@/lib/prisma', () => ({
-  getPrisma: vi.fn(),
+  getPrisma: vi.fn(() => ({
+    booking: { findUnique: vi.fn() },
+    bookingPayment: { update: mockBookingPaymentUpdate },
+  })),
 }))
 
 vi.mock('@/lib/auth-middleware', () => ({
@@ -50,7 +56,7 @@ const booking = {
   customerId: 'customer-1',
   vendorId: 'vendor-1',
   status: 'PENDING',
-  depositAmount: { isZero: () => false, toString: () => '1000', equals: () => false },
+  depositAmount: new Prisma.Decimal('1000'),
   currency: 'GHS',
   customer: { id: 'customer-1', email: 'c@test.com' },
   payments: [],
@@ -73,6 +79,7 @@ function prismaWith(bookingResult: any) {
     booking: {
       findUnique: vi.fn(async () => bookingResult),
     },
+    bookingPayment: { update: mockBookingPaymentUpdate },
   } as any)
 }
 
@@ -82,6 +89,8 @@ beforeEach(() => {
   rateLimitMock.mockReturnValue(() => ({ success: true }))
   mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'customer-1', role: 'CUSTOMER' })
   mockInitializePaystackPayment.mockResolvedValue({ data: { reference: 'ref-1', authorization_url: 'https://paystack.com' } })
+  mockBookingPaymentUpdate.mockResolvedValue({})
+  process.env.NEXT_PUBLIC_APP_URL = 'http://localhost'
   prismaWith(booking)
 })
 
@@ -115,5 +124,76 @@ describe('POST /api/bookings/[id]/pay', () => {
     const res = await POST(requestWith({}, 'tok'), routeParams)
     expect(res.status).toBe(429)
     expect(mockInitializePaystackPayment).not.toHaveBeenCalled()
+  })
+
+  it('400 when any payment on the booking is PAID', async () => {
+    prismaWith({
+      ...booking,
+      payments: [
+        { id: 'payment-old', status: 'PENDING', authorizationUrl: 'https://paystack.com/old' },
+        { id: 'payment-paid', status: 'PAID', authorizationUrl: 'https://paystack.com/paid' },
+      ],
+    })
+    const res = await POST(requestWith({}, 'tok'), routeParams)
+    expect(res.status).toBe(400)
+    const json = await res.json()
+    expect(json.error).toBe('Booking already paid')
+    expect(mockInitializePaystackPayment).not.toHaveBeenCalled()
+  })
+
+  it('reuses a PENDING payment that already has a checkout URL', async () => {
+    prismaWith({
+      ...booking,
+      payments: [
+        {
+          id: 'payment-pending',
+          status: 'PENDING',
+          reference: 'ref-pending',
+          authorizationUrl: 'https://paystack.com/existing',
+        },
+      ],
+    })
+    const res = await POST(requestWith({}, 'tok'), routeParams)
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.reference).toBe('ref-pending')
+    expect(json.authorizationUrl).toBe('https://paystack.com/existing')
+    expect(mockInitializePaystackPayment).not.toHaveBeenCalled()
+  })
+
+  it('starts a new checkout on the same PENDING row when it has no authorizationUrl', async () => {
+    prismaWith({
+      ...booking,
+      payments: [
+        {
+          id: 'payment-pending-no-url',
+          status: 'PENDING',
+          reference: 'ref-pending',
+          authorizationUrl: null,
+        },
+      ],
+    })
+    const res = await POST(requestWith({}, 'tok'), routeParams)
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.reference).toBe('ref-pending')
+    expect(json.authorizationUrl).toBe('https://paystack.com')
+    expect(mockInitializePaystackPayment).toHaveBeenCalledWith(
+      'c@test.com',
+      100000,
+      'ref-pending',
+      'http://localhost/bookings/booking-1',
+      expect.objectContaining({ bookingId: 'booking-1' })
+    )
+    expect(mockBookingPaymentUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'payment-pending-no-url' },
+        data: expect.objectContaining({
+          paystackRef: 'ref-1',
+          authorizationUrl: 'https://paystack.com',
+          status: 'PENDING',
+        }),
+      })
+    )
   })
 })

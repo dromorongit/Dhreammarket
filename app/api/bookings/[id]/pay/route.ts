@@ -56,7 +56,10 @@ export async function POST(
         slot: { select: { service: { select: { title: true } } } },
         customer: { select: { id: true, email: true } },
         vendor: { select: { id: true } },
-        payments: { where: { status: { in: ['PENDING', 'PAID'] } }, take: 1 },
+        payments: {
+          where: { status: { in: ['PENDING', 'PAID'] } },
+          orderBy: { createdAt: 'desc' },
+        },
       },
     })
 
@@ -92,20 +95,61 @@ export async function POST(
     }
 
     const existingPayment = booking.payments[0]
-    if (existingPayment && existingPayment.status === 'PAID') {
+    // Refuse if ANY payment on the booking is PAID: two checkouts must never
+    // both reach PAID for the same booking.
+    if (booking.payments.some((p) => p.status === 'PAID')) {
       perf.markPrismaEnd(prismaPerfStart)
       perf.log()
       return NextResponse.json({ error: 'Booking already paid' }, { status: 400 })
     }
 
-    // A PENDING payment already exists: reuse its checkout URL and never
-    // initialize a second Paystack checkout for the same booking.
+    // A PENDING payment already exists. Reuse its checkout URL when it has one;
+    // otherwise start a new checkout on that same row instead of creating a
+    // second payment row.
     if (existingPayment && existingPayment.status === 'PENDING') {
+      if (existingPayment.authorizationUrl) {
+        perf.markPrismaEnd(prismaPerfStart)
+        perf.log()
+        return NextResponse.json({
+          reference: existingPayment.reference,
+          authorizationUrl: existingPayment.authorizationUrl,
+          amount: depositAmount.toString(),
+          currency: booking.currency,
+        })
+      }
+
+      // PENDING row exists but has no checkout URL: start a new checkout on
+      // that same row.
+      const paystackResponse = await initializePaystackPayment(
+        booking.customer.email,
+        ghsToPesewas(depositAmount),
+        existingPayment.reference,
+        `${process.env.NEXT_PUBLIC_APP_URL}/bookings/${booking.id}`,
+        {
+          type: 'booking',
+          bookingId: booking.id,
+          slotId: booking.slotId,
+          serviceId: booking.serviceId,
+          customerId: booking.customerId,
+          vendorId: booking.vendorId,
+        }
+      )
+
+      await getPrisma().bookingPayment.update({
+        where: { id: existingPayment.id },
+        data: {
+          paystackRef: paystackResponse.data.reference,
+          authorizationUrl: paystackResponse.data.authorization_url,
+          status: 'PENDING',
+        },
+      })
+
       perf.markPrismaEnd(prismaPerfStart)
       perf.log()
+
       return NextResponse.json({
         reference: existingPayment.reference,
-        authorizationUrl: existingPayment.authorizationUrl,
+        authorizationUrl: paystackResponse.data.authorization_url,
         amount: depositAmount.toString(),
         currency: booking.currency,
       })
@@ -128,30 +172,18 @@ export async function POST(
       }
     )
 
-    if (existingPayment) {
-      await getPrisma().bookingPayment.update({
-        where: { id: existingPayment.id },
-        data: {
-          reference,
-          paystackRef: paystackResponse.data.reference,
-          authorizationUrl: paystackResponse.data.authorization_url,
-          status: 'PENDING',
-        },
-      })
-    } else {
-      await getPrisma().bookingPayment.create({
-        data: {
-          bookingId: booking.id,
-          type: 'DEPOSIT',
-          amount: depositAmount,
-          currency: booking.currency,
-          status: 'PENDING',
-          reference,
-          paystackRef: paystackResponse.data.reference,
-          authorizationUrl: paystackResponse.data.authorization_url,
-        },
-      })
-    }
+    await getPrisma().bookingPayment.create({
+      data: {
+        bookingId: booking.id,
+        type: 'DEPOSIT',
+        amount: depositAmount,
+        currency: booking.currency,
+        status: 'PENDING',
+        reference,
+        paystackRef: paystackResponse.data.reference,
+        authorizationUrl: paystackResponse.data.authorization_url,
+      },
+    })
 
     perf.markPrismaEnd(prismaPerfStart)
     perf.log()
