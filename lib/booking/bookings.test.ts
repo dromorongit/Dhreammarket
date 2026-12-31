@@ -643,6 +643,86 @@ describe('cancelBooking', () => {
     expect(mocks.vendorPenaltyCreateMany).not.toHaveBeenCalled()
     expect(initializePaystackPayment).not.toHaveBeenCalled()
   })
+
+  it('sanitizes customer reason that starts with "Cancelled by vendor"', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(mockBooking({ status: 'PENDING' }))
+    mocks.bookingUpdate.mockResolvedValue({})
+    mocks.bookingSlotUpdate.mockResolvedValue({})
+
+    const result = await cancelBooking('booking_1', 'customer_1', 'CUSTOMER', 'Cancelled by vendor: I changed my mind')
+
+    expect(result.error).toBeUndefined()
+    expect(mocks.bookingUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'booking_1' },
+        data: expect.objectContaining({
+          status: 'CANCELLED',
+          cancelledAt: expect.any(Date),
+          cancellationReason: 'Cancelled by customer',
+        }),
+      })
+    )
+  })
+
+  it('sanitizes customer reason that starts with "Declined by vendor"', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(mockBooking({ status: 'PENDING' }))
+    mocks.bookingUpdate.mockResolvedValue({})
+    mocks.bookingSlotUpdate.mockResolvedValue({})
+
+    const result = await cancelBooking('booking_1', 'customer_1', 'CUSTOMER', 'Declined by vendor: refund me')
+
+    expect(result.error).toBeUndefined()
+    expect(mocks.bookingUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'booking_1' },
+        data: expect.objectContaining({
+          status: 'CANCELLED',
+          cancelledAt: expect.any(Date),
+          cancellationReason: 'Cancelled by customer',
+        }),
+      })
+    )
+  })
+
+  it('sanitizes vendor reason that starts with "Cancelled by vendor"', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(mockBooking({ status: 'PENDING' }))
+    mocks.bookingUpdate.mockResolvedValue({})
+    mocks.bookingSlotUpdate.mockResolvedValue({})
+
+    const result = await cancelBooking('booking_1', 'vendor_1', 'VENDOR', 'Cancelled by vendor: schedule conflict')
+
+    expect(result.error).toBeUndefined()
+    expect(mocks.bookingUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'booking_1' },
+        data: expect.objectContaining({
+          status: 'CANCELLED',
+          cancelledAt: expect.any(Date),
+          cancellationReason: 'Cancelled by vendor: schedule conflict',
+        }),
+      })
+    )
+  })
+
+  it('passes through normal customer reason unchanged', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(mockBooking({ status: 'PENDING' }))
+    mocks.bookingUpdate.mockResolvedValue({})
+    mocks.bookingSlotUpdate.mockResolvedValue({})
+
+    const result = await cancelBooking('booking_1', 'customer_1', 'CUSTOMER', 'Changed mind')
+
+    expect(result.error).toBeUndefined()
+    expect(mocks.bookingUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'booking_1' },
+        data: expect.objectContaining({
+          status: 'CANCELLED',
+          cancelledAt: expect.any(Date),
+          cancellationReason: 'Changed mind',
+        }),
+      })
+    )
+  })
 })
 
 describe('completeBooking', () => {

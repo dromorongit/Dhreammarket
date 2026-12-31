@@ -171,7 +171,7 @@ export function detectOwed(booking: RefundOwedBooking, now: Date = new Date()): 
 
   if (booking.status === 'CANCELLED') {
     const reason = (booking.cancellationReason ?? '').trim()
-    if (reason.startsWith('Declined by vendor') || reason === 'Cancelled by vendor') {
+    if (reason.startsWith('Declined by vendor') || reason.startsWith('Cancelled by vendor')) {
       action = 'VENDOR_CANCEL'
       detected = 'Cancelled by the vendor – 100% of the payable amount is due under the cancellation policy'
     } else {

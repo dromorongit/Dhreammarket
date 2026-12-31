@@ -30,7 +30,7 @@ import {
 } from './refund-guard'
 import { autoPauseStoreIfThresholdReached, countActivePenaltiesInWindow } from './penalty-pause'
 
-async function writeStatusHistory(
+export async function writeStatusHistory(
   tx: Prisma.TransactionClient,
   bookingId: string,
   fromStatus: string,
@@ -539,6 +539,25 @@ export async function confirmBooking(bookingId: string, perf?: PerformanceLogger
   )
 }
 
+/**
+ * Sanitize a user-supplied cancellation reason so it cannot be confused with
+ * system-generated vendor-cancellation reasons. detectOwed treats any reason
+ * starting with "Cancelled by vendor" or "Declined by vendor" as VENDOR_CANCEL
+ * (100% owed). If a customer or vendor could type those prefixes themselves,
+ * they could trigger a false 100%-owed refund.
+ */
+function sanitizeCancellationReason(reason?: string): string | undefined {
+  if (!reason) return reason
+  const trimmed = reason.trim()
+  const vendorPrefixes = ['Cancelled by vendor', 'Declined by vendor']
+  for (const prefix of vendorPrefixes) {
+    if (trimmed.startsWith(prefix)) {
+      return undefined
+    }
+  }
+  return trimmed
+}
+
 export async function cancelBooking(
   bookingId: string,
   userId: string,
@@ -607,14 +626,27 @@ export async function cancelBooking(
       }
     }
 
+    const safeReason = sanitizeCancellationReason(reason)
+
+    let storedReason: string
+    if (role === 'VENDOR') {
+      if (reason) {
+        storedReason = reason.startsWith('Cancelled by vendor') ? reason : `Cancelled by vendor: ${reason}`
+      } else {
+        storedReason = 'Cancelled by vendor'
+      }
+    } else {
+      storedReason = safeReason || 'Cancelled by customer'
+    }
+
     const result = await transitionBooking(
       bookingId,
       'CANCELLED',
       userId,
       role,
-      reason || (role === 'CUSTOMER' ? 'Cancelled by customer' : 'Cancelled by vendor'),
-      { cancelledAt: new Date(), cancellationReason: reason },
-      { cancelledAt: new Date(), cancellationReason: reason || (role === 'CUSTOMER' ? 'Cancelled by customer' : 'Cancelled by vendor') },
+      storedReason,
+      { cancelledAt: new Date(), cancellationReason: storedReason },
+      { cancelledAt: new Date(), cancellationReason: storedReason },
       perf
     )
 

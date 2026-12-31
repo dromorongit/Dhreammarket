@@ -196,6 +196,23 @@ describe('getPayoutEligibleBookings', () => {
     expect(result).toHaveLength(0)
   })
 
+  it('timed-out booking (vendor cancel) pays the vendor 0', async () => {
+    const { getPayoutEligibleBookings } = await import('./payouts')
+    // A booking the vendor-response-timeout cron cancelled: vendor never
+    // responded, so the status history records a VENDOR cancellation and the
+    // refund claim intent records the amount due. The vendor must be paid 0.
+    const b = booking({
+      status: 'CANCELLED',
+      cancelledAt: past,
+      statusHistory: [{ status: 'CANCELLED', actorType: 'VENDOR', createdAt: past }],
+      refundClaims: [{ intent: { outcome: 'VENDOR_TIMEOUT', amountDueGhs: 100, reason: 'Vendor did not respond within 24 hours', claimToken: 'tok', claimedAt: '2020-01-01T00:00:00Z' }, progress: null }],
+    })
+    mocks.bookingFindMany.mockResolvedValue([b])
+
+    const result = await getPayoutEligibleBookings(vendorId)
+    expect(result).toHaveLength(0)
+  })
+
   it('excludes a provider no-show', async () => {
     const { getPayoutEligibleBookings } = await import('./payouts')
     const b = booking({

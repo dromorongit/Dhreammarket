@@ -419,6 +419,41 @@ describeIntegration('settleBookingPayment (real DB)', () => {
       expect(mConfirmed).toHaveBeenCalledTimes(1)
     })
 
+    it('REQUEST-mode retake goes to PENDING for vendor approval, not CONFIRMED', async () => {
+      if (!isIntegrationEnabled) return
+      f = await createFixtures()
+      // Switch to REQUEST mode: first payment would settle PAID_ONLY, booking stays PENDING.
+      await prisma.service.update({
+        where: { id: f.service.id },
+        data: { bookingMode: 'REQUEST' },
+      })
+      const cancelledAt = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000)
+      await prisma.booking.update({
+        where: { id: f.booking.id },
+        data: { status: 'CANCELLED', cancelledAt, cancellationReason: 'Hold expired after 15 minutes without payment' },
+      })
+      await prisma.bookingStatusHistory.create({
+        data: { bookingId: f.booking.id, status: 'CANCELLED', changedBy: f.customerUser.id, actorType: 'CUSTOMER', notes: 'hold expired' },
+      })
+      await prisma.bookingSlot.update({ where: { id: f.slot.id }, data: { bookedCount: 0, status: 'AVAILABLE' } })
+
+      const result = await settleBookingPayment(f.payment.reference, paystackResult())
+
+      expect(result.error).toBeUndefined()
+      expect(result.action).toBe('RETAKEN_AND_CONFIRMED')
+      const payment = (await prisma.bookingPayment.findUnique({ where: { id: f.payment.id } }))!
+      expect(payment.status).toBe('PAID')
+      expect(payment.unapplied).toBe(false)
+      const booking = (await prisma.booking.findUnique({ where: { id: f.booking.id } }))!
+      // REQUEST mode: slot is retaken but booking stays PENDING for vendor approval.
+      expect(booking.status).toBe('PENDING')
+      expect(booking.confirmedAt).toBeNull()
+      const slot = (await prisma.bookingSlot.findUnique({ where: { id: f.slot.id } }))!
+      expect(slot.bookedCount).toBe(1)
+      // No confirmed notification for REQUEST-mode retake (vendor must approve first).
+      expect(mConfirmed).not.toHaveBeenCalled()
+    })
+
     it('success after hold-expiry cancellation but slot not free/future: PAID + unapplied, booking undisturbed', async () => {
       if (!isIntegrationEnabled) return
       f = await createFixtures()

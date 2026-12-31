@@ -21,7 +21,7 @@ export interface SettlePaymentResult {
   settled: boolean
   action: SettlePaymentAction
   payment?: { id: string; status: string; reference: string; amount: Prisma.Decimal; unapplied: boolean } | null
-  booking?: { id: string; status: string; customerId: string | null; vendorId: string; service?: { title: string } | null } | null
+  booking?: { id: string; status: string; customerId: string | null; vendorId: string; service?: { title: string; bookingMode: string } | null } | null
   cancelled?: boolean
   error?: string
 }
@@ -214,6 +214,23 @@ export async function settleBookingPayment(
           where: { id: slot!.id },
           data: { bookedCount: { increment: booking.quantity } },
         })
+
+        // REQUEST-mode services are retaken into PENDING: the slot is held
+        // but the vendor must still approve before the booking confirms.
+        const bookingMode = booking.service?.bookingMode ?? 'INSTANT'
+        if (bookingMode === 'REQUEST') {
+          await tx.booking.update({
+            where: { id: booking.id },
+            data: { status: 'PENDING', confirmedAt: null },
+          })
+          return {
+            settled: true,
+            action: 'RETAKEN_AND_CONFIRMED',
+            payment: { ...payment, unapplied: false },
+            booking: { ...booking, status: 'PENDING' },
+          }
+        }
+
         await tx.booking.update({
           where: { id: booking.id },
           data: { status: 'CONFIRMED', confirmedAt: now },
@@ -272,8 +289,24 @@ async function notifyAfterCommit(outcome: SettlePaymentResult): Promise<void> {
   const serviceTitle = booking.service?.title ?? ''
 
   try {
-    if (action === 'PAID_AND_CONFIRMED' || action === 'RETAKEN_AND_CONFIRMED') {
+    if (action === 'PAID_AND_CONFIRMED') {
       await sendBookingConfirmedNotification(booking.id, customerId, vendorId, serviceTitle)
+    } else if (action === 'RETAKEN_AND_CONFIRMED') {
+      const bookingMode = booking.service?.bookingMode
+      if (bookingMode === 'REQUEST') {
+        // Retaken REQUEST booking is PENDING awaiting vendor approval: notify
+        // the vendor to confirm, do not send a confirmed notification yet.
+        if (vendorId) {
+          await createNotification(
+            vendorId,
+            NotificationType.BOOKING_CONFIRMED,
+            'New Booking Request',
+            `A retaken booking for your service "${serviceTitle}" requires your confirmation.`
+          )
+        }
+      } else {
+        await sendBookingConfirmedNotification(booking.id, customerId, vendorId, serviceTitle)
+      }
     } else if (action === 'CANCELLED_AND_RELEASED') {
       await sendBookingCancelledNotification(
         booking.id,

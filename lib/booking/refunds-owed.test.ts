@@ -43,6 +43,36 @@ describe('detectOwed', () => {
     expect(entry!.detection).toContain('Cancelled by the vendor')
   })
 
+  it('vendor-timeout booking (reason starts with "Cancelled by vendor") owes 100%, not customer-cancel pct', () => {
+    const entry = detectOwed(
+      booking({
+        cancellationReason: 'Cancelled by vendor: did not respond within 24 hours',
+        policySnapshot: { cancelRefundPct: 0 },
+        payments: [payment({ amount: 100, refundedAmount: 0 })],
+      }),
+      now
+    )
+    expect(entry).not.toBeNull()
+    expect(entry!.owed).toBe(100)
+    expect(entry!.kind).toBe('cancel')
+    expect(entry!.detection).toContain('Cancelled by the vendor')
+  })
+
+  it('vendor cancels with a typed reason is stored as "Cancelled by vendor: <reason>" and owes 100%', () => {
+    const entry = detectOwed(
+      booking({
+        cancellationReason: 'Cancelled by vendor: I am sick',
+        policySnapshot: { cancelRefundPct: 0 },
+        payments: [payment({ amount: 100, refundedAmount: 0 })],
+      }),
+      now
+    )
+    expect(entry).not.toBeNull()
+    expect(entry!.owed).toBe(100)
+    expect(entry!.kind).toBe('cancel')
+    expect(entry!.detection).toContain('Cancelled by the vendor')
+  })
+
   it('customer cancelled 49 hours before start owes 100% of payable, not the full deposit', () => {
     const entry = detectOwed(booking(), now)
     expect(entry!.owed).toBe(100)
