@@ -21,6 +21,8 @@ function createContext(
     paymentStatus: string
     completedAt: Date
     noShowAt: Date
+    source: string
+    checkedInAt: Date | null
   }> = {}
 ) {
   const now = new Date()
@@ -32,8 +34,10 @@ function createContext(
       customerId: 'customer_1',
       vendorId: 'vendor_1',
       startAt: now,
+      source: overrides.source ?? 'OFFLINE',
       completedAt: overrides.completedAt ?? null,
       noShowAt: overrides.noShowAt ?? null,
+      checkedInAt: overrides.checkedInAt ?? null,
       payments: overrides.paymentStatus ? [{ status: overrides.paymentStatus }] : [],
       slot: {
         startAt: overrides.slotStartAt ?? new Date(now.getTime() + 24 * 60 * 60 * 1000),
@@ -96,7 +100,7 @@ describe('State Machine - Transition Rules', () => {
       { from: 'NO_SHOW', to: 'DISPUTED', actors: ['CUSTOMER'], hasGuard: true },
       { from: 'RESCHEDULED', to: 'CONFIRMED', actors: ['CUSTOMER', 'VENDOR', 'ADMIN', 'SYSTEM'], hasGuard: false },
       { from: 'RESCHEDULED', to: 'CANCELLED', actors: ['CUSTOMER', 'VENDOR', 'ADMIN'], hasGuard: true },
-      { from: 'RESCHEDULED', to: 'COMPLETED', actors: ['VENDOR', 'ADMIN'], hasGuard: false },
+      { from: 'RESCHEDULED', to: 'COMPLETED', actors: ['VENDOR', 'ADMIN'], hasGuard: true },
       { from: 'RESCHEDULED', to: 'NO_SHOW', actors: ['VENDOR', 'ADMIN'], hasGuard: true },
       { from: 'DISPUTED', to: 'CANCELLED', actors: ['ADMIN'], hasGuard: true },
       { from: 'COMPLETED', to: 'REFUNDED', actors: ['ADMIN'], hasGuard: false },
@@ -199,8 +203,10 @@ describe('State Machine - Transition Rules', () => {
       { name: 'RESCHEDULED->CANCELLED by CUSTOMER (past slot)', from: 'RESCHEDULED', to: 'CANCELLED', actorRole: 'CUSTOMER', contextOverrides: { slotStartAt: new Date('2020-01-01') }, expectedValid: false, expectedErrorContains: 'Guard condition failed' },
 
       // RESCHEDULED -> COMPLETED
-      { name: 'RESCHEDULED->COMPLETED by VENDOR', from: 'RESCHEDULED', to: 'COMPLETED', actorRole: 'VENDOR', contextOverrides: {}, expectedValid: true },
-      { name: 'RESCHEDULED->COMPLETED by ADMIN', from: 'RESCHEDULED', to: 'COMPLETED', actorRole: 'ADMIN', contextOverrides: {}, expectedValid: true },
+      { name: 'RESCHEDULED->COMPLETED by VENDOR (OFFLINE, no check-in)', from: 'RESCHEDULED', to: 'COMPLETED', actorRole: 'VENDOR', contextOverrides: { source: 'OFFLINE' }, expectedValid: true },
+      { name: 'RESCHEDULED->COMPLETED by ADMIN (OFFLINE, no check-in)', from: 'RESCHEDULED', to: 'COMPLETED', actorRole: 'ADMIN', contextOverrides: { source: 'OFFLINE' }, expectedValid: true },
+      { name: 'RESCHEDULED->COMPLETED by VENDOR (ONLINE, no check-in)', from: 'RESCHEDULED', to: 'COMPLETED', actorRole: 'VENDOR', contextOverrides: { source: 'ONLINE' }, expectedValid: false, expectedErrorContains: 'Guard condition failed' },
+      { name: 'RESCHEDULED->COMPLETED by VENDOR (ONLINE, checked-in)', from: 'RESCHEDULED', to: 'COMPLETED', actorRole: 'VENDOR', contextOverrides: { source: 'ONLINE', checkedInAt: new Date() }, expectedValid: true },
       { name: 'RESCHEDULED->COMPLETED by CUSTOMER', from: 'RESCHEDULED', to: 'COMPLETED', actorRole: 'CUSTOMER', contextOverrides: {}, expectedValid: false, expectedErrorContains: 'not allowed' },
 
       // RESCHEDULED -> NO_SHOW

@@ -105,6 +105,7 @@ export const TRANSITION_RULES: TransitionRule[] = [
     from: 'RESCHEDULED',
     to: 'COMPLETED',
     actors: ['VENDOR', 'ADMIN'],
+    guard: (ctx) => ctx.booking.source !== 'ONLINE' || !!ctx.booking.checkedInAt,
   },
   {
     from: 'RESCHEDULED',

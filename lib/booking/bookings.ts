@@ -764,6 +764,10 @@ export async function completeBooking(bookingId: string, vendorId: string, perf?
       return { booking: null, error: 'Forbidden' }
     }
 
+    // RESCHEDULED -> COMPLETED is allowed for the same roles as
+    // CONFIRMED -> COMPLETED (VENDOR, ADMIN). An ONLINE rescheduled booking
+    // carries the same check-in guard: it must be checked in before completion.
+    // No fake CONFIRMED step is written; the history records RESCHEDULED -> COMPLETED.
     return transitionBooking(
       bookingId,
       'COMPLETED',
@@ -805,9 +809,11 @@ export async function checkInBooking(
       return { booking: null, error: 'Forbidden' }
     }
 
-    // State machine rules: only a confirmed booking whose start time has
-    // arrived can be checked in (started) by the vendor.
-    if (booking.status !== 'CONFIRMED') {
+    // State machine rules: only a confirmed booking (or one rescheduled onto a
+    // paid slot) whose start time has arrived can be checked in (started) by the
+    // vendor. A PENDING booking — unpaid, or a REQUEST request not yet approved —
+    // must never be checked in, because it is not confirmed-like.
+    if (booking.status === 'PENDING' || !isConfirmedLike(booking.status)) {
       return { booking: null, error: 'Only confirmed bookings can be checked in' }
     }
 
@@ -877,7 +883,7 @@ export async function markNoShow(
       return { booking: null, error: 'Forbidden' }
     }
 
-    if (booking.status !== 'CONFIRMED') {
+    if (booking.status === 'PENDING' || !isConfirmedLike(booking.status)) {
       return { booking: null, error: 'Only confirmed bookings can be marked as no-show' }
     }
 
@@ -988,6 +994,13 @@ export async function markNoShow(
   }
 }
 
+// A booking acts like a confirmed one for vendor actions (check-in, no-show)
+// only when it is CONFIRMED or RESCHEDULED, and rescheduling is refused for
+// PENDING so a RESCHEDULED booking is always payable.
+export function isConfirmedLike(status: string): boolean {
+  return status === 'CONFIRMED' || status === 'RESCHEDULED'
+}
+
 export async function rescheduleBooking(
   bookingId: string,
   userId: string,
@@ -1057,6 +1070,15 @@ export async function rescheduleBooking(
         booking: null,
         error: `Reschedule must be requested at least ${policy.rescheduleWindowHours} hours before start`,
       }
+    }
+
+    // Only a genuinely payable booking can be rescheduled. A PENDING booking is
+    // unpaid, or a REQUEST request the vendor has not approved, so rescheduling
+    // it must not let it skip payment/approval: it is refused outright rather
+    // than being rescheduled and later treated as confirmed-like. CANCELLED,
+    // COMPLETED, NO_SHOW and other non-payable statuses are refused as well.
+    if (!isConfirmedLike(booking.status)) {
+      return { booking: null, error: 'Only confirmed bookings can be rescheduled' }
     }
 
     const maxReschedules = getMaxReschedules()
@@ -1134,6 +1156,7 @@ export async function rescheduleBooking(
           servicePrice: newSlot.price,
           totalAmount: newSlot.price.mul(booking.quantity),
           rescheduledAt: new Date(),
+          checkedInAt: null,
           reminderSentAt: null,
           stuckNudgeAt: null,
         },

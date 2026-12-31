@@ -131,7 +131,7 @@ export default function BookingDetailPage() {
   }
 
   const canCancel = booking && ['PENDING', 'CONFIRMED', 'RESCHEDULED'].includes(booking.status) && new Date(booking.startAt) > new Date()
-  const canReschedule = booking && ['CONFIRMED'].includes(booking.status) && new Date(booking.startAt) > new Date()
+  const canReschedule = booking && ['CONFIRMED', 'RESCHEDULED'].includes(booking.status) && new Date(booking.startAt) > new Date()
   const canDispute = booking && ['COMPLETED', 'NO_SHOW'].includes(booking.status) && !booking.dispute
   const canReview = booking && booking.status === 'COMPLETED'
 

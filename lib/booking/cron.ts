@@ -240,9 +240,13 @@ export async function sendBookingReminders() {
   const now = new Date()
   const windowEnd = new Date(now.getTime() + 24 * 60 * 60 * 1000)
 
+  // Reminders treat a booking as payable when it is CONFIRMED or RESCHEDULED
+  // (rescheduling keeps the payment/approval intact). PENDING is deliberately
+  // excluded: an unpaid or unapproved REQUEST booking must not be reminded as
+  // if it were confirmed.
   const bookings = await getPrisma().booking.findMany({
     where: {
-      status: 'CONFIRMED',
+      status: { in: ['CONFIRMED', 'RESCHEDULED'] },
       reminderSentAt: null,
       startAt: { gte: now, lte: windowEnd },
     },
@@ -296,9 +300,12 @@ export async function stuckNudge() {
   const now = new Date()
   const cutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000)
 
+  // Same rule as reminders: a CONFIRMED or RESCHEDULED booking is eligible for
+  // a "did the service happen?" nudge. PENDING (unpaid / unapproved REQUEST)
+  // is excluded so it is never nudged as if the service had taken place.
   const candidates = await getPrisma().booking.findMany({
     where: {
-      status: 'CONFIRMED',
+      status: { in: ['CONFIRMED', 'RESCHEDULED'] },
       stuckNudgeAt: null,
       slot: { endAt: { lt: cutoff } },
     },

@@ -111,6 +111,7 @@ let getBookings: typeof import('./bookings').getBookings
 let confirmBooking: typeof import('./bookings').confirmBooking
 let cancelBooking: typeof import('./bookings').cancelBooking
 let completeBooking: typeof import('./bookings').completeBooking
+let checkInBooking: typeof import('./bookings').checkInBooking
 let markNoShow: typeof import('./bookings').markNoShow
 let rescheduleBooking: typeof import('./bookings').rescheduleBooking
 let initializePaystackPayment: MockedFunction<typeof import('@/lib/paystack').initializePaystackPayment>
@@ -125,6 +126,7 @@ beforeAll(async () => {
     confirmBooking = bookingsMod.confirmBooking
     cancelBooking = bookingsMod.cancelBooking
     completeBooking = bookingsMod.completeBooking
+    checkInBooking = bookingsMod.checkInBooking
     markNoShow = bookingsMod.markNoShow
     rescheduleBooking = bookingsMod.rescheduleBooking
     refundBooking = bookingsMod.refundBooking
@@ -748,6 +750,42 @@ describe('completeBooking', () => {
     )
   })
 
+  it('rejects completing a rescheduled ONLINE booking without check-in', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(mockBooking({ status: 'RESCHEDULED', source: 'ONLINE' }))
+
+    const result = await completeBooking('booking_1', 'vendor_1')
+
+    expect(result.error).toBe('Guard condition failed for RESCHEDULED -> COMPLETED')
+    expect(result.booking).toBeNull()
+    expect(mocks.bookingUpdate).not.toHaveBeenCalled()
+  })
+
+  it('allows vendor to complete a rescheduled ONLINE booking after check-in', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(mockBooking({ status: 'RESCHEDULED', source: 'ONLINE', checkedInAt: new Date() }))
+    mocks.bookingUpdate.mockResolvedValue(mockBooking({ status: 'COMPLETED', completedAt: new Date() }))
+
+    const result = await completeBooking('booking_1', 'vendor_1')
+
+    expect(result.error).toBeUndefined()
+    expect(result.booking.status).toBe('COMPLETED')
+    expect(mocks.bookingUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'booking_1' },
+        data: expect.objectContaining({ status: 'COMPLETED', completedAt: expect.any(Date) }),
+      })
+    )
+  })
+
+  it('allows vendor to complete a rescheduled OFFLINE booking without check-in', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(mockBooking({ status: 'RESCHEDULED', source: 'OFFLINE' }))
+    mocks.bookingUpdate.mockResolvedValue(mockBooking({ status: 'COMPLETED', completedAt: new Date() }))
+
+    const result = await completeBooking('booking_1', 'vendor_1')
+
+    expect(result.error).toBeUndefined()
+    expect(result.booking.status).toBe('COMPLETED')
+  })
+
   it('rejects when booking not found', async () => {
     mocks.bookingFindUnique.mockResolvedValue(null)
 
@@ -784,6 +822,40 @@ describe('completeBooking', () => {
   })
 })
 
+describe('checkInBooking', () => {
+  beforeEach(() => {
+    resetMocks()
+    mocks.bookingStatusHistoryCreate.mockResolvedValue({})
+  })
+
+  it('allows vendor to check in a rescheduled booking whose start time has arrived', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(
+      mockBooking({ status: 'RESCHEDULED', startAt: new Date('2020-01-15T10:00:00.000Z'), slot: { id: 'slot_1', startAt: new Date('2020-01-15T10:00:00.000Z') } })
+    )
+    mocks.bookingUpdate.mockResolvedValue(mockBooking({ status: 'RESCHEDULED', checkedInAt: new Date() }))
+
+    const result = await checkInBooking('booking_1', 'vendor_1')
+
+    expect(result.error).toBeUndefined()
+    expect(result.booking.checkedInAt).toBeDefined()
+    expect(mocks.bookingUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'booking_1' },
+        data: expect.objectContaining({ checkedInAt: expect.any(Date) }),
+      })
+    )
+  })
+
+  it('rejects check-in when booking is not confirmed-like', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(mockBooking({ status: 'PENDING' }))
+
+    const result = await checkInBooking('booking_1', 'vendor_1')
+
+    expect(result.error).toBe('Only confirmed bookings can be checked in')
+    expect(mocks.bookingUpdate).not.toHaveBeenCalled()
+  })
+})
+
 describe('markNoShow', () => {
   beforeEach(() => {
     resetMocks()
@@ -792,6 +864,18 @@ describe('markNoShow', () => {
   it('allows vendor to mark no-show for past confirmed booking', async () => {
     mocks.bookingFindUnique.mockResolvedValue(
       mockBooking({ status: 'CONFIRMED', startAt: new Date('2020-01-15T10:00:00.000Z'), slot: { startAt: new Date('2020-01-15T10:00:00.000Z'), service: { title: 'Test Service' } } })
+    )
+    mocks.bookingUpdate.mockResolvedValue(mockBooking({ status: 'NO_SHOW' }))
+
+    const result = await markNoShow('booking_1', 'vendor_1')
+
+    expect(result.error).toBeUndefined()
+    expect(result.booking.status).toBe('NO_SHOW')
+  })
+
+  it('allows vendor to mark no-show for past rescheduled booking', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(
+      mockBooking({ status: 'RESCHEDULED', startAt: new Date('2020-01-15T10:00:00.000Z'), slot: { startAt: new Date('2020-01-15T10:00:00.000Z'), service: { title: 'Test Service' } } })
     )
     mocks.bookingUpdate.mockResolvedValue(mockBooking({ status: 'NO_SHOW' }))
 
@@ -1194,6 +1278,89 @@ describe('rescheduleBooking', () => {
           status: 'RESCHEDULED',
           slotId: 'slot_2',
         }),
+      })
+    )
+  })
+
+  it('refuses to reschedule a PENDING booking so it cannot skip payment/approval', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(
+      mockBooking({ status: 'PENDING', service: { id: 'service_1', title: 'Test Service', bookingMode: 'INSTANT' } } as any)
+    )
+
+    const result = await rescheduleBooking('booking_1', 'customer_1', 'CUSTOMER', 'slot_2')
+
+    expect(result.error).toBe('Only confirmed bookings can be rescheduled')
+    expect(result.booking).toBeNull()
+    expect(mocks.bookingUpdate).not.toHaveBeenCalled()
+  })
+
+  it('refuses to reschedule a REQUEST-mode booking that is still PENDING approval', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(
+      mockBooking({ status: 'PENDING', service: { id: 'service_1', title: 'Test Service', bookingMode: 'REQUEST' } } as any)
+    )
+
+    const result = await rescheduleBooking('booking_1', 'customer_1', 'CUSTOMER', 'slot_2')
+
+    expect(result.error).toBe('Only confirmed bookings can be rescheduled')
+    expect(mocks.bookingUpdate).not.toHaveBeenCalled()
+  })
+
+  it('refuses to reschedule a CANCELLED booking', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(
+      mockBooking({ status: 'CANCELLED', service: { id: 'service_1', title: 'Test Service', bookingMode: 'INSTANT' } } as any)
+    )
+
+    const result = await rescheduleBooking('booking_1', 'customer_1', 'CUSTOMER', 'slot_2')
+
+    expect(result.error).toBe('Only confirmed bookings can be rescheduled')
+    expect(result.booking).toBeNull()
+    expect(mocks.bookingUpdate).not.toHaveBeenCalled()
+  })
+
+  it('refuses to reschedule a COMPLETED booking', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(
+      mockBooking({ status: 'COMPLETED', service: { id: 'service_1', title: 'Test Service', bookingMode: 'INSTANT' } } as any)
+    )
+
+    const result = await rescheduleBooking('booking_1', 'customer_1', 'CUSTOMER', 'slot_2')
+
+    expect(result.error).toBe('Only confirmed bookings can be rescheduled')
+    expect(result.booking).toBeNull()
+    expect(mocks.bookingUpdate).not.toHaveBeenCalled()
+  })
+
+  it('refuses to reschedule a NO_SHOW booking', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(
+      mockBooking({ status: 'NO_SHOW', service: { id: 'service_1', title: 'Test Service', bookingMode: 'INSTANT' } } as any)
+    )
+
+    const result = await rescheduleBooking('booking_1', 'customer_1', 'CUSTOMER', 'slot_2')
+
+    expect(result.error).toBe('Only confirmed bookings can be rescheduled')
+    expect(result.booking).toBeNull()
+    expect(mocks.bookingUpdate).not.toHaveBeenCalled()
+  })
+
+  it('still allows a vendor to reschedule a CONFIRMED booking', async () => {
+    const result = await rescheduleBooking('booking_1', 'vendor_1', 'VENDOR', 'slot_2')
+
+    expect(result.error).toBeUndefined()
+    expect(result.booking).toBeDefined()
+  })
+
+  it('clears checkedInAt when rescheduling', async () => {
+    mocks.bookingFindUnique.mockResolvedValue(
+      mockBooking({ status: 'CONFIRMED', checkedInAt: new Date(), service: { id: 'service_1', title: 'Test Service', bookingMode: 'INSTANT' } } as any)
+    )
+
+    const result = await rescheduleBooking('booking_1', 'vendor_1', 'VENDOR', 'slot_2')
+
+    expect(result.error).toBeUndefined()
+    expect(result.booking).toBeDefined()
+    expect(mocks.bookingUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'booking_1' },
+        data: expect.objectContaining({ checkedInAt: null }),
       })
     )
   })

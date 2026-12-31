@@ -81,4 +81,36 @@ describe('sendBookingReminders', () => {
     await sendBookingReminders()
     expect(mocks.sendBookingReminderNotification).not.toHaveBeenCalled()
   })
+
+  it('queries for CONFIRMED and RESCHEDULED bookings only', async () => {
+    await sendBookingReminders()
+
+    expect(mocks.bookingFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ status: { in: ['CONFIRMED', 'RESCHEDULED'] } }),
+      })
+    )
+  })
+
+  it('sends a reminder for a RESCHEDULED booking at its new time', async () => {
+    mocks.bookingFindMany.mockResolvedValue([{ ...booking, status: 'RESCHEDULED', startAt: new Date('2027-01-05T10:00:00Z') }])
+
+    await sendBookingReminders()
+
+    expect(mocks.sendBookingReminderNotification).toHaveBeenCalledWith(
+      'booking-1',
+      'customer-1',
+      'vendor-1',
+      'Test Service',
+      new Date('2027-01-05T10:00:00Z'),
+      createdAt
+    )
+  })
+
+  it('never includes a PENDING booking in the reminder query', async () => {
+    await sendBookingReminders()
+
+    const where = mocks.bookingFindMany.mock.calls[0][0].where
+    expect(JSON.stringify(where.status)).not.toContain('PENDING')
+  })
 })

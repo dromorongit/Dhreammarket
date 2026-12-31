@@ -120,6 +120,12 @@ export async function getPayoutEligibleBookings(vendorId: string, prisma?: Prism
         }
         break
       }
+      case 'RESCHEDULED': {
+        // Not terminal: a rescheduled booking keeps its paid slot and stays
+        // payable until it completes, is cancelled or no-shows. Skipping it
+        // here (rather than falling through) keeps that explicit.
+        continue
+      }
       case 'NO_SHOW': {
         terminalAt = booking.noShowAt ?? null
         const providerNoShow = booking.vendorPenalties?.some((p) => p.type === 'PROVIDER_NO_SHOW') ?? false
