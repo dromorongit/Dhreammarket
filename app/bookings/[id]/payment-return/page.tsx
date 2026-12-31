@@ -25,6 +25,7 @@ export default function BookingPaymentReturnPage() {
   const [bookingStatus, setBookingStatus] = useState<string | null>(null)
   const [amount, setAmount] = useState<string | null>(null)
   const [paidAt, setPaidAt] = useState<string | null>(null)
+  const [serviceId, setServiceId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [restart, setRestart] = useState(0)
   const startTime = useRef<number>(Date.now())
@@ -69,6 +70,8 @@ export default function BookingPaymentReturnPage() {
         }
 
         const data = await res.json()
+        if (data.serviceId) setServiceId(data.serviceId)
+        if (data.amount !== undefined) setAmount(data.amount ?? null)
         if (data.status === 'PAID') {
           setStatus('PAID')
           setBookingStatus(data.bookingStatus ?? null)
@@ -142,7 +145,7 @@ export default function BookingPaymentReturnPage() {
               <Button variant="outline" onClick={() => router.push(`/bookings/${bookingId}`)}>
                 View Booking
               </Button>
-              <Button variant="primary" onClick={() => router.push(`/bookings/new?serviceId=${bookingId}`)}>
+              <Button variant="primary" onClick={() => serviceId ? router.push(`/bookings/new?serviceId=${serviceId}`) : router.push(`/bookings/${bookingId}`)}>
                 Book Again
               </Button>
             </div>

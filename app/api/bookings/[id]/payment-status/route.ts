@@ -45,6 +45,7 @@ export async function GET(
       select: {
         id: true,
         status: true,
+        serviceId: true,
         customerId: true,
         vendorId: true,
       },
@@ -65,12 +66,12 @@ export async function GET(
     const payment = reference
       ? await getPrisma().bookingPayment.findFirst({
           where: { reference, bookingId: booking.id },
-          select: { id: true, status: true, reference: true, paystackRef: true, paidAt: true, unapplied: true },
+          select: { id: true, status: true, reference: true, paystackRef: true, paidAt: true, unapplied: true, amount: true },
         })
       : await getPrisma().bookingPayment.findFirst({
           where: { bookingId: booking.id, status: { in: ['PENDING', 'PAID'] } },
           orderBy: { createdAt: 'desc' },
-          select: { id: true, status: true, reference: true, paystackRef: true, paidAt: true, unapplied: true },
+          select: { id: true, status: true, reference: true, paystackRef: true, paidAt: true, unapplied: true, amount: true },
         })
 
     if (!payment) {
@@ -82,10 +83,14 @@ export async function GET(
     if (payment.status === 'PAID') {
       perf.markPrismaEnd(prismaPerfStart)
       perf.log()
-      if (payment.unapplied) {
-        return NextResponse.json({ status: 'REVIEW', bookingStatus: booking.status, paidAt: payment.paidAt })
+      const payload = {
+        status: payment.unapplied ? 'REVIEW' : 'PAID',
+        bookingStatus: booking.status,
+        paidAt: payment.paidAt,
+        amount: payment.amount?.toString() ?? null,
+        serviceId: booking.serviceId,
       }
-      return NextResponse.json({ status: 'PAID', bookingStatus: booking.status, paidAt: payment.paidAt })
+      return NextResponse.json(payload)
     }
 
     const paystackResponse = await verifyPaystackPayment(payment.paystackRef || payment.reference)
@@ -99,31 +104,35 @@ export async function GET(
 
     const freshBooking = await getPrisma().booking.findUnique({
       where: { id: booking.id },
-      select: { status: true },
+      select: { status: true, serviceId: true },
     })
     const freshPayment = await getPrisma().bookingPayment.findUnique({
       where: { id: payment.id },
-      select: { status: true, paidAt: true, unapplied: true },
+      select: { status: true, paidAt: true, unapplied: true, amount: true },
     })
 
     const bookingStatus = freshBooking?.status ?? booking.status
     const paidAt = freshPayment?.paidAt ?? null
     const unapplied = Boolean(freshPayment?.unapplied)
     const paystackStatus = String(paystackResponse.data.status ?? '').toUpperCase()
+    const amount = freshPayment?.amount?.toString() ?? null
+    const serviceId = freshBooking?.serviceId ?? booking.serviceId
 
     perf.markPrismaEnd(prismaPerfStart)
     perf.log()
 
+    const base = { bookingStatus, paidAt, amount, serviceId }
+
     if (unapplied || result.action === 'PAID_UNAPPLIED') {
-      return NextResponse.json({ status: 'REVIEW', bookingStatus, paidAt })
+      return NextResponse.json({ status: 'REVIEW', ...base })
     }
     if (freshPayment?.status === 'PAID') {
-      return NextResponse.json({ status: 'PAID', bookingStatus, paidAt })
+      return NextResponse.json({ status: 'PAID', ...base })
     }
     if (['FAILED', 'ABANDONED', 'CANCELLED'].includes(paystackStatus)) {
-      return NextResponse.json({ status: paystackStatus, bookingStatus })
+      return NextResponse.json({ status: paystackStatus, ...base })
     }
-    return NextResponse.json({ status: paystackStatus || 'PENDING', bookingStatus })
+    return NextResponse.json({ status: paystackStatus || 'PENDING', ...base })
   } catch (error) {
     perf.markPrismaEnd(prismaPerfStart)
     perf.log()

@@ -6,10 +6,18 @@ import { createNotification } from '@/lib/notifications'
 import { NotificationType } from '@prisma/client'
 import { pesewasToGhs, decimalToNumber, type BookingPaymentInput } from './types'
 
+export type CreateBookingPaymentResult = {
+  payment: any
+  checkoutUrl?: string
+  reused?: boolean
+  needsCheckout?: boolean
+  error?: string
+}
+
 export async function createBookingPayment(
   input: BookingPaymentInput,
   perf?: PerformanceLogger
-): Promise<{ payment: any; error?: string }> {
+): Promise<CreateBookingPaymentResult> {
   const prismaPerfStart = perf ? perf.markPrismaStart() : 0
 
   try {
@@ -28,6 +36,26 @@ export async function createBookingPayment(
       return { payment: null, error: 'Booking is not in pending status' }
     }
 
+    // Look up by bookingId (not by payment id). A PENDING payment is reused so
+    // a customer can never open two checkouts for the same booking. A PAID
+    // payment is refused outright. These checks run before amount validation so
+    // an existing payment is always reused/refused regardless of the amount
+    // the caller happens to pass.
+    const existingPayment = await getPrisma().bookingPayment.findFirst({
+      where: { bookingId },
+    })
+
+    if (existingPayment) {
+      if (existingPayment.status === 'PAID') {
+        return { payment: null, error: 'Booking already paid' }
+      }
+      return {
+        payment: existingPayment,
+        checkoutUrl: existingPayment.authorizationUrl ?? undefined,
+        reused: true,
+      }
+    }
+
     const amountDecimal = pesewasToGhs(amount)
     if (!amountDecimal.equals(booking.totalAmount)) {
       return { payment: null, error: 'Payment amount does not match booking total' }
@@ -37,12 +65,8 @@ export async function createBookingPayment(
       return { payment: null, error: 'Payment currency does not match booking currency' }
     }
 
-    const existingPayment = await getPrisma().bookingPayment.findUnique({
-      where: { id: bookingId },
-    })
-
-    if (existingPayment) {
-      return { payment: null, error: 'Payment already exists for this booking' }
+    if (!paystackRef || !authorizationUrl) {
+      return { payment: null, needsCheckout: true }
     }
 
     const payment = await getPrisma().bookingPayment.create({
@@ -60,7 +84,7 @@ export async function createBookingPayment(
 
     perf?.markPrismaEnd(prismaPerfStart)
     logInfo('Booking payment created', { paymentId: payment.id, bookingId, amount: amountDecimal.toString() })
-    return { payment }
+    return { payment, checkoutUrl: authorizationUrl }
   } catch (error) {
     perf?.markPrismaEnd(prismaPerfStart)
     logError('Error creating booking payment', error)

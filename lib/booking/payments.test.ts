@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client'
 const mocks = vi.hoisted(() => ({
   bookingFindUnique: vi.fn(),
   bookingPaymentFindUnique: vi.fn(),
+  bookingPaymentFindFirst: vi.fn(),
   bookingPaymentCreate: vi.fn(),
   bookingPaymentUpdate: vi.fn(),
   bookingUpdate: vi.fn(),
@@ -18,6 +19,7 @@ vi.mock('@/lib/prisma', () => ({
     booking: { findUnique: mocks.bookingFindUnique, update: mocks.bookingUpdate },
     bookingPayment: {
       findUnique: mocks.bookingPaymentFindUnique,
+      findFirst: mocks.bookingPaymentFindFirst,
       create: mocks.bookingPaymentCreate,
       update: mocks.bookingPaymentUpdate,
     },
@@ -121,6 +123,7 @@ describe('createBookingPayment', () => {
     resetMocks()
     mocks.bookingFindUnique.mockResolvedValue(mockBooking())
     mocks.bookingPaymentFindUnique.mockResolvedValue(null)
+    mocks.bookingPaymentFindFirst.mockResolvedValue(null)
     mocks.bookingPaymentCreate.mockResolvedValue(mockPayment())
   })
 
@@ -200,8 +203,8 @@ describe('createBookingPayment', () => {
     expect(result.error).toBe('Payment currency does not match booking currency')
   })
 
-  it('rejects when payment already exists', async () => {
-    mocks.bookingPaymentFindUnique.mockResolvedValue(mockPayment())
+  it('refuses when a PAID payment already exists', async () => {
+    mocks.bookingPaymentFindFirst.mockResolvedValue(mockPayment({ status: 'PAID' }))
 
     const result = await createBookingPayment({
       bookingId: 'booking_1',
@@ -210,7 +213,43 @@ describe('createBookingPayment', () => {
       reference: 'PAY-abc123',
     })
 
-    expect(result.error).toBe('Payment already exists for this booking')
+    expect(result.error).toBe('Booking already paid')
+    expect(mocks.bookingPaymentCreate).not.toHaveBeenCalled()
+  })
+
+  it('reuses the existing PENDING payment checkout URL instead of creating a new one', async () => {
+    mocks.bookingPaymentFindFirst.mockResolvedValue(mockPayment({ status: 'PENDING', authorizationUrl: 'https://paystack.com/pay/existing' }))
+
+    const result = await createBookingPayment({
+      bookingId: 'booking_1',
+      amount: 5000,
+      currency: 'GHS',
+      reference: 'PAY-abc123',
+      paystackRef: 'PS-new',
+      authorizationUrl: 'https://paystack.com/pay/new',
+    })
+
+    expect(result.error).toBeUndefined()
+    expect(result.reused).toBe(true)
+    expect(result.checkoutUrl).toBe('https://paystack.com/pay/existing')
+    expect(result.payment.id).toBe('payment_1')
+    expect(mocks.bookingPaymentCreate).not.toHaveBeenCalled()
+  })
+
+  it('returns needsCheckout when no payment exists and no Paystack ref is supplied', async () => {
+    mocks.bookingPaymentFindFirst.mockResolvedValue(null)
+
+    const result = await createBookingPayment({
+      bookingId: 'booking_1',
+      amount: 5000,
+      currency: 'GHS',
+      reference: 'PAY-abc123',
+    })
+
+    expect(result.error).toBeUndefined()
+    expect(result.needsCheckout).toBe(true)
+    expect(result.payment).toBeNull()
+    expect(mocks.bookingPaymentCreate).not.toHaveBeenCalled()
   })
 })
 

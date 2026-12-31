@@ -78,13 +78,6 @@ export async function POST(
       return NextResponse.json({ error: 'Booking is not in pending status' }, { status: 400 })
     }
 
-    const existingPayment = booking.payments[0]
-    if (existingPayment && existingPayment.status === 'PAID') {
-      perf.markPrismaEnd(prismaPerfStart)
-      perf.log()
-      return NextResponse.json({ error: 'Booking already paid' }, { status: 400 })
-    }
-
     const depositAmount = booking.depositAmount
     if (depositAmount.isZero()) {
       perf.markPrismaEnd(prismaPerfStart)
@@ -96,6 +89,26 @@ export async function POST(
       perf.markPrismaEnd(prismaPerfStart)
       perf.log()
       return NextResponse.json({ error: 'Booking customer email not found' }, { status: 400 })
+    }
+
+    const existingPayment = booking.payments[0]
+    if (existingPayment && existingPayment.status === 'PAID') {
+      perf.markPrismaEnd(prismaPerfStart)
+      perf.log()
+      return NextResponse.json({ error: 'Booking already paid' }, { status: 400 })
+    }
+
+    // A PENDING payment already exists: reuse its checkout URL and never
+    // initialize a second Paystack checkout for the same booking.
+    if (existingPayment && existingPayment.status === 'PENDING') {
+      perf.markPrismaEnd(prismaPerfStart)
+      perf.log()
+      return NextResponse.json({
+        reference: existingPayment.reference,
+        authorizationUrl: existingPayment.authorizationUrl,
+        amount: depositAmount.toString(),
+        currency: booking.currency,
+      })
     }
 
     const reference = `PAY-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`

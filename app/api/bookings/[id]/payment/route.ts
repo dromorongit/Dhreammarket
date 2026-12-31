@@ -12,6 +12,23 @@ interface RouteParams {
   params: { id: string }
 }
 
+// Response consumers:
+// - GET/POST /api/bookings/[id]/payment: no in-app client caller; exercised by
+//   unit tests and possibly external/mobile clients.
+// - GET /api/bookings/[id]/payment-status: polled by
+//   app/bookings/[id]/payment-return/page.tsx.
+//
+// Customer/vendor emails must never be leaked in these responses.
+function sanitizeEmails(obj: any): any {
+  if (!obj) return obj
+  const out = { ...obj }
+  const booking = out.booking ?? out
+  if (booking.customer) booking.customer = { ...booking.customer, email: undefined }
+  if (booking.vendor) booking.vendor = { ...booking.vendor, email: undefined }
+  if (out.booking) out.booking = booking
+  return out
+}
+
 export const dynamic = 'force-dynamic'
 
 export async function GET(request: NextRequest, { params }: RouteParams) {
@@ -76,7 +93,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
 
     perf.markPrismaEnd(prismaPerfStart)
     perf.log()
-    return NextResponse.json({ payment })
+    return NextResponse.json({ payment: sanitizeEmails(payment) })
   } catch (error) {
     perf.markPrismaEnd(prismaPerfStart)
     perf.log()
@@ -167,7 +184,10 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     perf.markPrismaEnd(prismaPerfStart)
     perf.log()
-    return NextResponse.json({ payment: settledPayment ?? result.payment, booking: settledBooking })
+    return NextResponse.json({
+      payment: sanitizeEmails(settledPayment ?? result.payment),
+      booking: sanitizeEmails(settledBooking),
+    })
   } catch (error) {
     perf.markPrismaEnd(prismaPerfStart)
     perf.log()

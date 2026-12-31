@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import crypto from 'crypto'
+import { getPrisma } from '@/lib/prisma'
 import { verifyPaystackPayment } from '@/lib/paystack'
 import { logInfo, logError } from '@/lib/logger'
 import { settleBookingPayment } from './settle-payment'
@@ -83,9 +84,18 @@ export async function handleBookingWebhook(
       return NextResponse.json({ received: true })
     }
 
+    // Look up the payment by reference first. An unknown reference is
+    // acknowledged (200) so Paystack doesn't retry, before any Paystack call.
+    const payment = await getPrisma().bookingPayment.findUnique({
+      where: { reference },
+    })
+    if (!payment) {
+      return NextResponse.json({ received: true })
+    }
+
     let paystackResponse
     try {
-      paystackResponse = await verifyPaystackPayment(reference)
+      paystackResponse = await verifyPaystackPayment(payment.paystackRef || reference)
     } catch (error) {
       logError('[Booking Webhook] Paystack verify failed', error, { reference })
       return NextResponse.json({ error: 'Payment verification failed' }, { status: 500 })

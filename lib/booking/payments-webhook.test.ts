@@ -5,6 +5,13 @@ const mockVerifyPaystackPayment = vi.fn()
 const mockSettleBookingPayment = vi.fn()
 const mockLogInfo = vi.fn()
 const mockLogError = vi.fn()
+const mockBookingPaymentFindUnique = vi.fn()
+
+vi.mock('@/lib/prisma', () => ({
+  getPrisma: () => ({
+    bookingPayment: { findUnique: mockBookingPaymentFindUnique },
+  }),
+}))
 
 vi.mock('@/lib/paystack', () => ({
   verifyPaystackPayment: mockVerifyPaystackPayment,
@@ -32,6 +39,7 @@ function sign(body: string): string {
 describe('payments-webhook', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockBookingPaymentFindUnique.mockResolvedValue({ id: 'payment_1', reference: 'ref_1', paystackRef: null, status: 'PENDING' })
     mockVerifyPaystackPayment.mockResolvedValue({ status: true, data: { status: 'success', amount: 100000, currency: 'GHS' } })
     mockSettleBookingPayment.mockResolvedValue({
       settled: true,
@@ -148,7 +156,7 @@ describe('payments-webhook', () => {
 
   it('returns 200 when reference is unknown', async () => {
     const { handleBookingWebhook } = await import('./payments-webhook')
-    mockSettleBookingPayment.mockResolvedValue({ settled: false, action: 'UNCHANGED', error: 'Payment not found' })
+    mockBookingPaymentFindUnique.mockResolvedValue(null)
 
     const body = JSON.stringify({ event: 'charge.success', data: { reference: 'ref_missing' } })
     const res = await handleBookingWebhook(body, sign(body), {
@@ -159,5 +167,7 @@ describe('payments-webhook', () => {
     expect(res.status).toBe(200)
     const json = await res.json()
     expect(json.received).toBe(true)
+    expect(mockVerifyPaystackPayment).not.toHaveBeenCalled()
+    expect(mockSettleBookingPayment).not.toHaveBeenCalled()
   })
 })
