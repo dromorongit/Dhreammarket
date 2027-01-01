@@ -216,7 +216,7 @@ export async function getSuperAdminAnalytics(filter: AnalyticsFilter) {
       WHERE "createdAt" >= ${from} AND "createdAt" <= ${to}
     `,
     prisma.$queryRaw<Array<{ avg: number | null }>>`
-      SELECT ROUND(AVG("total"), 2) as avg FROM "orders"
+      SELECT ROUND(AVG("total")::numeric, 2) as avg FROM "orders"
       WHERE "paymentStatus" = 'PAID' AND "createdAt" >= ${from} AND "createdAt" <= ${to}
     `,
     prisma.$queryRaw<Array<{ pct: number | null }>>`
