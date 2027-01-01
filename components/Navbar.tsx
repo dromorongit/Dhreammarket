@@ -41,12 +41,13 @@ function getDisplayName(user: User | null): string {
   
   if (user.role === 'VENDOR') {
     if (user.store?.name) return user.store.name
-    if (user.profile?.firstName && user.profile?.lastName) {
-      return `${user.profile.firstName} ${user.profile.lastName}`
-    }
-    return user.email
   }
-  
+
+  if (user.role === 'CUSTOMER') {
+    if (user.profile?.firstName) return user.profile.firstName
+    return 'Account'
+  }
+
   if (user.profile?.firstName && user.profile?.lastName) {
     return `${user.profile.firstName} ${user.profile.lastName}`
   }
@@ -283,7 +284,7 @@ export function Navbar({ returnsFlowEnabled = false }: { returnsFlowEnabled?: bo
           </div>
 
           {/* Desktop: Centered Global Search */}
-          <div className="hidden lg:block flex-1 max-w-2xl mx-8">
+          <div className="hidden lg:block flex-1 max-w-2xl mx-8 min-w-[240px]">
             <SearchDropdown />
           </div>
 
