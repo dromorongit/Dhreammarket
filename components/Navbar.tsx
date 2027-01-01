@@ -41,17 +41,13 @@ function getDisplayName(user: User | null): string {
   
   if (user.role === 'VENDOR') {
     if (user.store?.name) return user.store.name
+  }
+
   if (user.role === 'CUSTOMER') {
     if (user.profile?.firstName) return user.profile.firstName
     return 'Account'
   }
 
-  if (user.profile?.firstName && user.profile?.lastName) {
-      return `${user.profile.firstName} ${user.profile.lastName}`
-    }
-    return user.email
-  }
-  
   if (user.profile?.firstName && user.profile?.lastName) {
     return `${user.profile.firstName} ${user.profile.lastName}`
   }
