@@ -45,57 +45,75 @@ export async function POST(request: NextRequest) {
   const scope = url.searchParams.get('scope')
 
   const results: Record<string, unknown> = {}
+  let hasError = false
+
+  function recordResult(key: string, result: unknown) {
+    results[key] = result
+    if (result && typeof result === 'object') {
+      const r = result as Record<string, unknown>
+      if (r.error || (typeof r.failed === 'number' && r.failed > 0)) {
+        hasError = true
+      }
+    }
+  }
 
   // Step 1: expire holds
   try {
-    results.expireHolds = await expireHolds()
+    recordResult('expireHolds', await expireHolds())
   } catch (error) {
-    results.expireHolds = { error: error instanceof Error ? error.message : String(error) }
+    recordResult('expireHolds', { error: error instanceof Error ? error.message : String(error) })
   }
 
   // Step 2: vendor timeout
   try {
-    results.vendorTimeout = await vendorTimeout()
+    recordResult('vendorTimeout', await vendorTimeout())
   } catch (error) {
-    results.vendorTimeout = { error: error instanceof Error ? error.message : String(error) }
+    recordResult('vendorTimeout', { error: error instanceof Error ? error.message : String(error) })
   }
 
   // Step 3: reminders (24h customer reminder; once-only via reminderSentAt)
   try {
-    results.reminders = await sendBookingReminders()
+    recordResult('reminders', await sendBookingReminders())
   } catch (error) {
-    results.reminders = { error: error instanceof Error ? error.message : String(error) }
+    recordResult('reminders', { error: error instanceof Error ? error.message : String(error) })
   }
 
   // Step 4: stuck nudge (notify only, no status change; once-only via stuckNudgeAt)
   try {
-    results.stuckNudge = await stuckNudge()
+    recordResult('stuckNudge', await stuckNudge())
   } catch (error) {
-    results.stuckNudge = { error: error instanceof Error ? error.message : String(error) }
+    recordResult('stuckNudge', { error: error instanceof Error ? error.message : String(error) })
   }
 
   if (scope === 'daily') {
     // Step 5: generate slots (idempotent: unique index + P2002 skip)
     try {
       const slots = await generateAllSlots({ daysAhead: 30 })
-      results.generateSlots = {
+      const generateSlotsResult = {
         ok: true,
         totalCreated: slots.totalCreated,
         totalSkipped: slots.totalSkipped,
         servicesProcessed: slots.results.length,
       }
+      // Also check for errors in individual service results
+      const hasErrors = slots.results.some(r => r.errors && r.errors.length > 0)
+      if (hasErrors) {
+        (generateSlotsResult as Record<string, unknown>).failed = 1
+      }
+      recordResult('generateSlots', generateSlotsResult)
     } catch (error) {
-      results.generateSlots = { error: error instanceof Error ? error.message : String(error) }
+      recordResult('generateSlots', { error: error instanceof Error ? error.message : String(error) })
     }
 
     // Step 6: recompute vendor reliability
     try {
       const { count } = await recomputeAllStoreReliability(new Date())
-      results.reliability = { ok: true, count, updatedAt: new Date() }
+      recordResult('reliability', { ok: true, count, updatedAt: new Date() })
     } catch (error) {
-      results.reliability = { error: error instanceof Error ? error.message : String(error) }
+      recordResult('reliability', { error: error instanceof Error ? error.message : String(error) })
     }
   }
 
-  return NextResponse.json({ ok: true, scope: scope ?? 'default', ...results })
+  const status = hasError ? 500 : 200
+  return NextResponse.json({ ok: !hasError, scope: scope ?? 'default', ...results }, { status })
 }
