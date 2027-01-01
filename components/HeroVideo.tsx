@@ -17,13 +17,15 @@ export function HeroVideo({ src, opacity = 0.14, mobileOpacity = 0.55, blur = 0 
   const videoRef = React.useRef<HTMLVideoElement>(null)
 
   React.useEffect(() => {
-    const motionOk = !window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    const nav = navigator as unknown as { connection?: { saveData?: boolean } }
-    const saveData = !!nav.connection?.saveData
+    if (typeof matchMedia === 'function') {
+      const motionOk = !matchMedia('(prefers-reduced-motion: reduce)').matches
+      const nav = navigator as unknown as { connection?: { saveData?: boolean } }
+      const saveData = !!nav.connection?.saveData
 
-    if (motionOk && !saveData) {
-      setPreload(window.matchMedia(MOBILE_QUERY).matches ? 'auto' : 'metadata')
-      setMounted(true)
+      if (motionOk && !saveData) {
+        setPreload(matchMedia(MOBILE_QUERY).matches ? 'auto' : 'metadata')
+        setMounted(true)
+      }
     }
   }, [])
 

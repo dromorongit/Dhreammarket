@@ -1006,7 +1006,16 @@ function PopularCategoriesSection() {
   const categories = categoriesData?.categories ?? []
 
   const shuffledCategories = useMemo(() => {
-    const shuffled = [...categories].sort(() => Math.random() - 0.5)
+    // Use a stable shuffle based on category IDs to avoid hydration mismatch
+    const seededRandom = (seed: number) => {
+      const x = Math.sin(seed) * 10000
+      return x - Math.floor(x)
+    }
+    const shuffled = [...categories].sort((a, b) => {
+      const seedA = a.id.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0)
+      const seedB = b.id.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0)
+      return seededRandom(seedA) - seededRandom(seedB)
+    })
     return shuffled.slice(0, 4)
   }, [categories])
 

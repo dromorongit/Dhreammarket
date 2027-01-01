@@ -1,3 +1,6 @@
+'use client'
+
+import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
 import { FiInstagram } from 'react-icons/fi'
@@ -7,6 +10,12 @@ import { FaFacebook } from 'react-icons/fa'
 import { SOCIAL_LINKS } from '@/lib/social-links'
 
 export function Footer() {
+  const [year, setYear] = useState(new Date().getFullYear())
+
+  useEffect(() => {
+    setYear(new Date().getFullYear())
+  }, [])
+
   return (
     <footer className="relative bg-deep-navy text-white overflow-hidden">
       {/* Decorative gradient blob */}
@@ -243,10 +252,10 @@ export function Footer() {
           </div>
 
          {/* Bottom section */}
-        <div className="relative flex flex-col sm:flex-row items-center justify-between gap-4 pt-8 border-t border-slate-700/50">
-          <p className="text-slate-500 text-sm">
-            © {new Date().getFullYear()} Dhream Market. All rights reserved.
-          </p>
+         <div className="relative flex flex-col sm:flex-row items-center justify-between gap-4 pt-8 border-t border-slate-700/50">
+           <p className="text-slate-500 text-sm">
+             © {year} Dhream Market. All rights reserved.
+           </p>
           <div className="flex items-center gap-6">
             <span className="text-slate-500 text-sm">Ghana-First Marketplace</span>
             <span className="w-1 h-1 bg-slate-600 rounded-full"></span>

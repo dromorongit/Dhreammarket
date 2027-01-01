@@ -9,13 +9,15 @@ export default function WhatsAppFloatButton() {
   const [attention, setAttention] = useState(false)
 
   useEffect(() => {
-    const media = window.matchMedia('(prefers-reduced-motion: reduce)')
-    if (!media.matches) {
-      setAttention(true)
-      const timer = setTimeout(() => setAttention(false), 1500)
-      return () => clearTimeout(timer)
+    if (typeof matchMedia === 'function') {
+      const media = matchMedia('(prefers-reduced-motion: reduce)')
+      if (!media.matches) {
+        setAttention(true)
+        const timer = setTimeout(() => setAttention(false), 1500)
+        return () => clearTimeout(timer)
+      }
+      return () => media.removeEventListener('change', () => {})
     }
-    return () => media.removeEventListener('change', () => {})
   }, [])
 
   return (

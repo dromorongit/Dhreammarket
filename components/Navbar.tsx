@@ -284,99 +284,99 @@ export function Navbar({ returnsFlowEnabled = false }: { returnsFlowEnabled?: bo
           </div>
 
           {/* Desktop: Centered Global Search */}
-          <div className="hidden lg:block flex-1 max-w-2xl mx-8 min-w-[240px]">
+          <div className="hidden lg:block flex-1 max-w-2xl mx-8 min-w-0">
             <SearchDropdown />
           </div>
 
           {/* Desktop Navigation + Auth */}
-          <div className="hidden lg:flex lg:items-center lg:space-x-1">
+          <div className="hidden lg:flex lg:items-center lg:space-x-1 lg:px-2">
             <Link
               href="/"
-              className="relative px-3 py-2 text-sm font-medium text-slate-600 hover:text-deep-navy transition-colors duration-200 group"
+              className="relative px-2.5 py-2 text-sm font-medium text-slate-600 hover:text-deep-navy transition-colors duration-200 group"
             >
               <span>Home</span>
               <span className="absolute bottom-0 left-3 right-3 h-0.5 bg-gradient-to-r from-royal-blue to-premium-gold rounded-full transform scale-x-0 group-hover:scale-x-100 transition-transform duration-300"></span>
             </Link>
             <Link
               href="/marketplace"
-              className="relative px-3 py-2 text-sm font-medium text-slate-600 hover:text-deep-navy transition-colors duration-200 group"
+              className="relative px-2.5 py-2 text-sm font-medium text-slate-600 hover:text-deep-navy transition-colors duration-200 group"
             >
               <span>Marketplace</span>
               <span className="absolute bottom-0 left-3 right-3 h-0.5 bg-gradient-to-r from-royal-blue to-premium-gold rounded-full transform scale-x-0 group-hover:scale-x-100 transition-transform duration-300"></span>
             </Link>
             <Link
               href="/about"
-              className="relative px-3 py-2 text-sm font-medium text-slate-600 hover:text-deep-navy transition-colors duration-200 group"
+              className="relative px-2.5 py-2 text-sm font-medium text-slate-600 hover:text-deep-navy transition-colors duration-200 group"
             >
               <span>About</span>
               <span className="absolute bottom-0 left-3 right-3 h-0.5 bg-gradient-to-r from-royal-blue to-premium-gold rounded-full transform scale-x-0 group-hover:scale-x-100 transition-transform duration-300"></span>
             </Link>
             <Link
               href="/contact"
-              className="relative px-3 py-2 text-sm font-medium text-slate-600 hover:text-deep-navy transition-colors duration-200 group"
+              className="relative px-2.5 py-2 text-sm font-medium text-slate-600 hover:text-deep-navy transition-colors duration-200 group"
             >
               <span>Contact</span>
               <span className="absolute bottom-0 left-3 right-3 h-0.5 bg-gradient-to-r from-royal-blue to-premium-gold rounded-full transform scale-x-0 group-hover:scale-x-100 transition-transform duration-300"></span>
             </Link>
             <Link
               href="/help"
-              className="relative px-3 py-2 text-sm font-medium text-slate-600 hover:text-deep-navy transition-colors duration-200 group"
+              className="relative px-2.5 py-2 text-sm font-medium text-slate-600 hover:text-deep-navy transition-colors duration-200 group"
             >
               <span>Support</span>
               <span className="absolute bottom-0 left-3 right-3 h-0.5 bg-gradient-to-r from-royal-blue to-premium-gold rounded-full transform scale-x-0 group-hover:scale-x-100 transition-transform duration-300"></span>
             </Link>
             <Link
               href="/app-waitlist"
-              className="relative px-3 py-2 text-sm font-medium text-dhream-orange hover:text-dhream-orange-deep transition-colors duration-200 group"
+              className="relative px-2.5 py-2 text-sm font-medium text-dhream-orange hover:text-dhream-orange-deep transition-colors duration-200 group"
             >
               <span>Get App</span>
               <span className="absolute bottom-0 left-3 right-3 h-0.5 bg-gradient-to-r from-dhream-orange to-dhream-orange-deep rounded-full transform scale-x-0 group-hover:scale-x-100 transition-transform duration-300"></span>
             </Link>
              {user && user.role !== 'INFLUENCER' && (
-               <>
-                 <Link
-                   href="/cart"
-                  className="relative px-3 py-2 text-sm font-medium text-slate-600 hover:text-deep-navy transition-colors duration-200 group"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 010 4m0-2a2 2 0 01-2 2m2 2v1a2 2 0 002 2h2" />
-                    </svg>
-                    Cart
-                  </span>
-                  {cartTotalQuantity > 0 && (
-                    <span className="absolute -top-1 -right-1 bg-gradient-to-r from-rose-500 to-red-500 text-white text-[10px] font-bold min-w-[18px] h-4 rounded-full flex items-center justify-center px-0.5 animate-scale-in">
-                      {cartTotalQuantity > 99 ? '99+' : cartTotalQuantity}
+                <>
+                  <Link
+                    href="/cart"
+                    className="relative px-2.5 py-2 text-sm font-medium text-slate-600 hover:text-deep-navy transition-colors duration-200 group"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 010 4m0-2a2 2 0 01-2 2m2 2v1a2 2 0 002 2h2" />
+                      </svg>
+                      Cart
                     </span>
-                  )}
-                </Link>
-                <Link
-                  href="/dashboard/customer/wishlist"
-                  className="relative px-3 py-2 text-sm font-medium text-slate-600 hover:text-deep-navy transition-colors duration-200 group"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <FiHeart className="w-4 h-4" />
-                    Wishlist
-                  </span>
-                  {wishlistCount > 0 && (
-                    <span className="absolute -top-1 -right-1 bg-gradient-to-r from-pink-500 to-rose-500 text-white text-[10px] font-bold min-w-[18px] h-4 rounded-full flex items-center justify-center px-0.5 animate-scale-in">
-                      {wishlistCount > 99 ? '99+' : wishlistCount}
+                    {cartTotalQuantity > 0 && (
+                      <span className="absolute -top-1 -right-1 bg-gradient-to-r from-rose-500 to-red-500 text-white text-[10px] font-bold min-w-[18px] h-4 rounded-full flex items-center justify-center px-0.5 animate-scale-in">
+                        {cartTotalQuantity > 99 ? '99+' : cartTotalQuantity}
+                      </span>
+                    )}
+                  </Link>
+                  <Link
+                    href="/dashboard/customer/wishlist"
+                    className="relative px-2.5 py-2 text-sm font-medium text-slate-600 hover:text-deep-navy transition-colors duration-200 group"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <FiHeart className="w-4 h-4" />
+                      Wishlist
                     </span>
-                  )}
-                </Link>
-              </>
-            )}
+                    {wishlistCount > 0 && (
+                      <span className="absolute -top-1 -right-1 bg-gradient-to-r from-pink-500 to-rose-500 text-white text-[10px] font-bold min-w-[18px] h-4 rounded-full flex items-center justify-center px-0.5 animate-scale-in">
+                        {wishlistCount > 99 ? '99+' : wishlistCount}
+                      </span>
+                    )}
+                  </Link>
+                </>
+              )}
           </div>
 
           {/* Desktop Auth & User Actions */}
-          <div className="hidden lg:flex lg:items-center lg:space-x-3">
+          <div className="hidden lg:flex lg:items-center lg:space-x-2 lg:ml-2">
             {user ? (
               <>
                 {/* Notifications */}
                 <div className="relative" ref={notificationRef}>
                   <button
                     onClick={() => setNotificationsOpen(!notificationsOpen)}
-                    className="relative p-2 text-slate-500 hover:text-deep-navy transition-colors duration-200 rounded-full hover:bg-slate-100"
+                    className="relative p-1.5 text-slate-500 hover:text-deep-navy transition-colors duration-200 rounded-full hover:bg-slate-100"
                     aria-label="Notifications"
                   >
                     <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -451,14 +451,14 @@ export function Navbar({ returnsFlowEnabled = false }: { returnsFlowEnabled?: bo
                   <button
                     type="button"
                     onClick={() => setUserMenuOpen(!userMenuOpen)}
-                    className="flex items-center gap-2 px-3 py-1.5 rounded-xl hover:bg-slate-100 transition-colors duration-200"
+                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl hover:bg-slate-100 transition-colors duration-200"
                     aria-expanded={userMenuOpen}
                     aria-haspopup="true"
                   >
-                    <div className="w-7 h-7 rounded-full bg-gradient-to-br from-royal-blue to-purple-600 flex items-center justify-center text-white text-xs font-semibold">
+                    <div className="w-7 h-7 rounded-full bg-gradient-to-br from-royal-blue to-purple-600 flex items-center justify-center text-white text-xs font-semibold flex-shrink-0">
                       {getAvatarInitials(user)}
                     </div>
-                    <span className="text-sm font-medium text-slate-700 hidden sm:inline">
+                    <span className="text-sm font-medium text-slate-700 hidden sm:inline truncate max-w-[140px] lg:max-w-[180px]">
                       {getDisplayName(user)}
                     </span>
                     <svg className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${userMenuOpen ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
