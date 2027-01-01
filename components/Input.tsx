@@ -6,10 +6,11 @@ interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   error?: string
   wrapperClassName?: string
   icon?: React.ReactNode
+  rightElement?: React.ReactNode
 }
 
 export const Input = forwardRef<HTMLInputElement, InputProps>(
-  ({ label, error, className, wrapperClassName, icon, ...props }, ref) => {
+  ({ label, error, className, wrapperClassName, icon, rightElement, ...props }, ref) => {
     return (
       <div className={cn('space-y-2', wrapperClassName)}>
         {label && (
@@ -21,6 +22,11 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
           {icon && (
             <div className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">
               {icon}
+            </div>
+          )}
+          {rightElement && (
+            <div className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400">
+              {rightElement}
             </div>
           )}
           <input
