@@ -14,6 +14,7 @@ interface Order {
   createdAt: string
   customerName: string
   storeNames: string[] | null
+  customerEmail?: string | null
   vendorContact: string | null
   daysOutstanding?: number
   vendorAccepted: boolean
@@ -28,7 +29,7 @@ interface Order {
       lastName: string | null
       phone: string | null
     }
-  }
+  } | null
   _count: {
     items: number
   }
@@ -406,7 +407,7 @@ export default function AdminOrdersPage() {
                           <span className="text-sm font-medium text-gray-900">
                             {order.customerName}
                           </span>
-                          <p className="text-xs text-gray-500">{order.user.email}</p>
+                          <p className="text-xs text-gray-500">{order.user ? order.user.email : (order.customerEmail || 'Deleted user')}</p>
                         </td>
                         <td className="px-4 py-4">
                           {order.storeNames ? (
