@@ -1012,8 +1012,8 @@ function PopularCategoriesSection() {
       return x - Math.floor(x)
     }
     const shuffled = [...categories].sort((a, b) => {
-      const seedA = a.id.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0)
-      const seedB = b.id.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0)
+      const seedA = a.id.split('').reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0)
+      const seedB = b.id.split('').reduce((acc: number, char: string) => acc + char.charCodeAt(0), 0)
       return seededRandom(seedA) - seededRandom(seedB)
     })
     return shuffled.slice(0, 4)
