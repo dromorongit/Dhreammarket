@@ -449,9 +449,9 @@ export default function BookingFlowClient({ initialServiceId }: { initialService
 
                 {isAtCustomer && (
                   <div>
-                    <label className="block text-sm font-semibold text-slate-700 mb-2">
-                      Your Address <span className="text-slate-400 font-normal text-xs">(we check it against the vendor's service area)</span>
-                    </label>
+                     <label className="block text-sm font-semibold text-slate-700 mb-2">
+                       Your Address <span className="text-slate-400 font-normal text-xs">(we check it against the vendor&apos;s service area)</span>
+                     </label>
                     <Input
                       value={address}
                       onChange={(e) => {
@@ -605,7 +605,7 @@ export default function BookingFlowClient({ initialServiceId }: { initialService
                   </svg>
                 </div>
                 <h3 className="text-lg font-bold text-[#0F1F3D] mb-2">Redirecting to payment...</h3>
-                <p className="text-slate-600 mb-6">You'll be sent to Paystack to complete your deposit payment.</p>
+                <p className="text-slate-600 mb-6">You&apos;ll be sent to Paystack to complete your deposit payment.</p>
                 <Button variant="outline" onClick={handleCreateBooking}>
                   Retry Payment
                 </Button>

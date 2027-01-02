@@ -114,7 +114,7 @@ export default function BookingPaymentReturnPage() {
             <Skeleton className="w-12 h-12 rounded-full mx-auto mb-4" />
             <h3 className="text-lg font-bold text-[#0F1F3D] mb-2">Processing Payment</h3>
             <p className="text-slate-600 mb-6">
-              We're confirming your payment with Paystack. Please wait...
+              We&apos;re confirming your payment with Paystack. Please wait...
             </p>
             <div className="flex gap-2 justify-center">
               <Button variant="outline" size="sm" onClick={() => router.push(`/bookings/${bookingId}`)}>
@@ -167,7 +167,7 @@ export default function BookingPaymentReturnPage() {
             </div>
             <h2 className="text-xl font-bold text-[#0F1F3D] mb-2">Payment Needs Review</h2>
             <p className="text-slate-600 mb-6">
-              Your payment needs review. Don't pay again. Contact support.
+              Your payment needs review. Don&apos;t pay again. Contact support.
             </p>
             <Button variant="outline" onClick={() => router.push(`/bookings/${bookingId}`)}>
               View bookings

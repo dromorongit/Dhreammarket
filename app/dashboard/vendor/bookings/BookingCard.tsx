@@ -351,9 +351,9 @@ export function BookingCard({
           <Card className="w-full max-w-md" onClick={(e) => e.stopPropagation()}>
             <CardContent className="p-6 space-y-4">
               <h3 className="text-lg font-semibold text-slate-900">Decline Booking</h3>
-              <p className="text-sm text-slate-600">
-                This will decline the booking request and refund the customer's deposit.
-              </p>
+               <p className="text-sm text-slate-600">
+                 This will decline the booking request and refund the customer&apos;s deposit.
+               </p>
               <Input
                 label="Reason (optional)"
                 placeholder="Enter reason for declining..."

@@ -627,9 +627,9 @@ export default function VendorNewServicePageClient() {
                         placeholder="0.00"
                       />
                       {errors.depositAmount && <div className="text-red-600 text-sm mt-1">{errors.depositAmount}</div>}
-                      <p className="text-xs text-slate-500 mt-1">
-                        Deposit falls back to your category's deposit rate when set to 0.
-                      </p>
+                       <p className="text-xs text-slate-500 mt-1">
+                         Deposit falls back to your category&apos;s deposit rate when set to 0.
+                       </p>
                     </div>
                     <div>
                       <label htmlFor="bufferMins" className="block text-sm font-medium text-gray-700 mb-2">
@@ -694,10 +694,10 @@ export default function VendorNewServicePageClient() {
                           <span>Service published</span>
                         </div>
                       </div>
-                      <p className="text-xs text-slate-500 mt-2">
-                        Online bookings require a deposit (above 0, or your category's deposit rate applies when the
-                        deposit is 0), configured weekly hours, and a published service.
-                      </p>
+                       <p className="text-xs text-slate-500 mt-2">
+                         Online bookings require a deposit (above 0, or your category&apos;s deposit rate applies when the
+                         deposit is 0), configured weekly hours, and a published service.
+                       </p>
                     </div>
                   </div>
 
