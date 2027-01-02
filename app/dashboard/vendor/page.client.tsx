@@ -37,6 +37,28 @@ interface DashboardStats {
   topProducts: Array<{ id: string; name: string; salesCount: number; averageRating: number }>
   topServices: Array<{ id: string; title: string }>
   followerCount: number
+  reliability: {
+    acceptanceRate: number
+    onTimeRate: number
+    completionRate: number
+    noShowRate: number
+    cancellationRate: number
+    medianResponseMins: number
+    repeatClientRate: number
+    sampleSize: number
+  } | null
+  activePenalties: Array<{
+    id: string
+    type: string
+    note: string | null
+    createdAt: string
+    booking: {
+      id: string
+      service: { title: string } | null
+      startAt: string
+      status: string
+    } | null
+  }>
 }
 
 const PAGE_SIZE = 10
@@ -167,6 +189,25 @@ export default function VendorDashboardPage() {
   const totalServicePages = Math.ceil(allServices.length / PAGE_SIZE)
   const paginatedProducts = allProducts.slice(0, PAGE_SIZE)
   const paginatedServices = allServices.slice(0, PAGE_SIZE)
+
+  const formatDate = (dateStr: string | null) => {
+    if (!dateStr) return '—'
+    return new Date(dateStr).toLocaleDateString('en-GH', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    })
+  }
+
+  const reliability = stats?.reliability
+  const activePenalties = stats?.activePenalties || []
+  const checkIns = reliability?.sampleSize ?? 0
+
+  const penaltyTypeLabel = (type: string) => {
+    if (type === 'PROVIDER_NO_SHOW') return 'Provider No-show'
+    if (type === 'VENDOR_CANCEL') return 'Vendor Cancellation'
+    return type
+  }
 
   const getProductStatusBadge = (status: string) => {
     switch (status) {
@@ -464,8 +505,95 @@ export default function VendorDashboardPage() {
 
               <SalesSummaryCard />
 
-          </div>
-         )}
+              {/* Reliability panel */}
+              <Card variant="elevated" className="mb-8">
+                <CardContent className="p-6">
+                  <h3 className="text-lg font-semibold text-deep-navy mb-4">Reliability</h3>
+                  {!reliability ? (
+                    <p className="text-slate-500">
+                      Reliability metrics will appear here once you have completed bookings.
+                    </p>
+                  ) : checkIns < 5 ? (
+                    <div className="space-y-2">
+                      <p className="text-slate-600">New provider</p>
+                      <p className="text-sm text-slate-500">
+                        Based on {checkIns} check-in{checkIns !== 1 ? 's' : ''} &mdash; not enough
+                        bookings yet to compute a reliable score.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+                        <Card padding="md">
+                          <CardContent className="p-0">
+                            <p className="text-xs text-slate-500">Acceptance Rate</p>
+                            <p className="text-xl font-bold text-deep-navy">{reliability.acceptanceRate}%</p>
+                          </CardContent>
+                        </Card>
+                        <Card padding="md">
+                          <CardContent className="p-0">
+                            <p className="text-xs text-slate-500">On-time Rate</p>
+                            <p className="text-xl font-bold text-deep-navy">{reliability.onTimeRate}%</p>
+                          </CardContent>
+                        </Card>
+                        <Card padding="md">
+                          <CardContent className="p-0">
+                            <p className="text-xs text-slate-500">Completion Rate</p>
+                            <p className="text-xl font-bold text-deep-navy">{reliability.completionRate}%</p>
+                          </CardContent>
+                        </Card>
+                        <Card padding="md">
+                          <CardContent className="p-0">
+                            <p className="text-xs text-slate-500">No-show Rate</p>
+                            <p className="text-xl font-bold text-deep-navy">{reliability.noShowRate}%</p>
+                          </CardContent>
+                        </Card>
+                      </div>
+                      <p className="text-sm text-slate-500 mb-1">
+                        Based on {checkIns} check-in{checkIns !== 1 ? 's' : ''}. Median response:
+                        {reliability.medianResponseMins} min &middot; Repeat client rate:
+                        {reliability.repeatClientRate}% &middot; Cancellation rate:
+                        {reliability.cancellationRate}%
+                      </p>
+                    </>
+                  )}
+
+                  {activePenalties.length > 0 ? (
+                    <div className="mt-6">
+                      <h4 className="text-sm font-semibold text-rose-800 mb-2 flex items-center gap-1">
+                        Active Penalties
+                      </h4>
+                      <div className="space-y-3">
+                        {activePenalties.map((p) => (
+                          <Card key={p.id} className="border-rose-200 bg-rose-50/50">
+                            <CardContent className="p-4">
+                              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                                <div>
+                                  <p className="text-sm font-semibold text-rose-900">
+                                    {penaltyTypeLabel(p.type)}
+                                  </p>
+                                  <p className="text-sm text-rose-700">
+                                    {p.note || 'No explanation provided.'}
+                                  </p>
+                                  {p.booking && (
+                                    <p className="text-xs text-rose-600 mt-1">
+                                      Booking #{p.booking.id.slice(-6)} &middot; {p.booking.service?.title || 'Service'}
+                                      &middot; {formatDate(p.booking.startAt)}
+                                    </p>
+                                  )}
+                                </div>
+                                <Badge variant="danger" size="sm">Active</Badge>
+                              </div>
+                            </CardContent>
+                          </Card>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </CardContent>
+              </Card>
+            </div>
+          )}
 
         {activeTab === 'analytics' && (
           <div>

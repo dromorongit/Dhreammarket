@@ -18,14 +18,22 @@ vi.mock('@/lib/audit-log', () => ({
   createAuditLog: vi.fn(),
 }))
 
+vi.mock('@/lib/rate-limit', () => ({
+  rateLimit: vi.fn(() => (request: any) => ({ success: true })),
+  resetRateLimitStore: vi.fn(() => {}),
+}))
+
 import { getPrisma } from '@/lib/prisma'
 import { verifyToken } from '@/lib/auth-middleware'
+import { rateLimit, resetRateLimitStore } from '@/lib/rate-limit'
 import { requireAdmin } from '@/lib/adminAuth'
 import { requireSuperAdmin } from '@/lib/adminAuth'
 import { createAuditLog } from '@/lib/audit-log'
 
 const mockGetPrisma = vi.mocked(getPrisma)
 const mockVerifyToken = vi.mocked(verifyToken)
+const rateLimitMock = vi.mocked(rateLimit)
+const mockResetRateLimitStore = vi.mocked(resetRateLimitStore)
 const mockRequireAdmin = vi.mocked(requireAdmin)
 const mockRequireSuperAdmin = vi.mocked(requireSuperAdmin)
 const mockCreateAuditLog = vi.mocked(createAuditLog)
@@ -92,17 +100,13 @@ function buildMockPrisma() {
       }),
     },
     orderItem: {
-      aggregate: vi.fn(async ({ where }: any) => {
-        const sum = orderItems
-          .filter((item: any) => {
-            if (item.vendorId !== where.vendorId) return false
-            if (!where.order?.status?.in?.includes(item.orderStatus)) return false
-            if (where.order?.paymentStatus !== item.paymentStatus) return false
-            return true
-          })
-          .reduce((acc: number, item: any) => acc + (item.vendorEarnings || 0), 0)
+      aggregate: vi.fn(async () => {
+        const sum = orderItems.reduce((acc, i) => acc + (i.vendorEarnings || 0), 0)
         return { _sum: { vendorEarnings: sum } }
       }),
+      findMany: vi.fn(async () => orderItems),
+    },
+    vendorBalanceAdjustment: {
       findMany: vi.fn(async () => []),
     },
   }
@@ -120,8 +124,10 @@ describe('Vendor payout routes', () => {
   let mockPrisma: ReturnType<typeof buildMockPrisma>['mockPrisma']
   let ctx: ReturnType<typeof buildMockPrisma>
 
-  beforeEach(() => {
-    vi.clearAllMocks()
+beforeEach(() => {
+  vi.clearAllMocks()
+  mockResetRateLimitStore()
+    rateLimitMock.mockReturnValue(() => ({ success: true }))
     ctx = buildMockPrisma()
     mockPrisma = ctx.mockPrisma
     ;(mockGetPrisma as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockPrisma as any)
@@ -169,6 +175,69 @@ describe('Vendor payout routes', () => {
       expect(response.status).toBe(200)
       expect(data.payouts).toHaveLength(1)
     })
+
+    it('kind=booking returns only payouts with non-empty bookingIds', async () => {
+      mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'vendor-1', role: 'VENDOR', sessionId: 'session-1' } as any)
+      ctx.stores.push({ id: 'store-1', userId: 'vendor-1' })
+      ctx.payouts.push(
+        { id: 'payout-order-empty', vendorId: 'vendor-1', storeId: 'store-1', amount: 10, status: 'PENDING', bookingIds: [] },
+        { id: 'payout-order-null', vendorId: 'vendor-1', storeId: 'store-1', amount: 20, status: 'PENDING', bookingIds: null },
+        { id: 'payout-booking-1', vendorId: 'vendor-1', storeId: 'store-1', amount: 30, status: 'PENDING', bookingIds: ['b-1'] },
+      )
+
+      const { GET } = await import('@/app/api/vendor/payouts/route')
+      const url = new URL('http://localhost/api/vendor/payouts')
+      url.searchParams.set('kind', 'booking')
+      const request = { cookies: { get: () => ({ value: 'token' }) }, url: url.toString() } as any
+
+      const response = await GET(request)
+      const data = await response.json()
+      expect(response.status).toBe(200)
+      expect(data.payouts).toHaveLength(1)
+      expect(data.payouts[0].id).toBe('payout-booking-1')
+      expect(data.pagination.total).toBe(1)
+    })
+
+    it('kind=order returns payouts with NULL or empty bookingIds and excludes booking payouts', async () => {
+      mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'vendor-1', role: 'VENDOR', sessionId: 'session-1' } as any)
+      ctx.stores.push({ id: 'store-1', userId: 'vendor-1' })
+      ctx.payouts.push(
+        { id: 'payout-order-empty', vendorId: 'vendor-1', storeId: 'store-1', amount: 10, status: 'PENDING', bookingIds: [] },
+        { id: 'payout-order-null', vendorId: 'vendor-1', storeId: 'store-1', amount: 20, status: 'PENDING', bookingIds: null },
+        { id: 'payout-booking-1', vendorId: 'vendor-1', storeId: 'store-1', amount: 30, status: 'PENDING', bookingIds: ['b-1'] },
+      )
+
+      const { GET } = await import('@/app/api/vendor/payouts/route')
+      const url = new URL('http://localhost/api/vendor/payouts')
+      url.searchParams.set('kind', 'order')
+      const request = { cookies: { get: () => ({ value: 'token' }) }, url: url.toString() } as any
+
+      const response = await GET(request)
+      const data = await response.json()
+      expect(response.status).toBe(200)
+      expect(data.payouts).toHaveLength(2)
+      expect(data.payouts.map((p) => p.id).sort()).toEqual(['payout-order-empty', 'payout-order-null'])
+      expect(data.pagination.total).toBe(2)
+    })
+
+    it('no kind returns all payouts (current behaviour)', async () => {
+      mockVerifyToken.mockResolvedValue({ authenticated: true, userId: 'vendor-1', role: 'VENDOR', sessionId: 'session-1' } as any)
+      ctx.stores.push({ id: 'store-1', userId: 'vendor-1' })
+      ctx.payouts.push(
+        { id: 'payout-order-empty', vendorId: 'vendor-1', storeId: 'store-1', amount: 10, status: 'PENDING', bookingIds: [] },
+        { id: 'payout-booking-1', vendorId: 'vendor-1', storeId: 'store-1', amount: 30, status: 'PENDING', bookingIds: ['b-1'] },
+      )
+
+      const { GET } = await import('@/app/api/vendor/payouts/route')
+      const url = new URL('http://localhost/api/vendor/payouts')
+      const request = { cookies: { get: () => ({ value: 'token' }) }, url: url.toString() } as any
+
+      const response = await GET(request)
+      const data = await response.json()
+      expect(response.status).toBe(200)
+      expect(data.payouts).toHaveLength(2)
+      expect(data.pagination.total).toBe(2)
+    })
   })
 
   describe('POST /api/vendor/payouts', () => {
@@ -211,6 +280,33 @@ describe('Vendor payout routes', () => {
       const response = await POST(request)
       expect(response.status).toBe(400)
     })
+
+    it('booking payout does not reduce unpaid eligible earnings', async () => {
+      mockRequireSuperAdmin.mockResolvedValue({ userId: 'superadmin-1', role: 'SUPER_ADMIN' } as any)
+      ctx.stores.push({ id: 'store-1', userId: 'vendor-1' })
+      ctx.users.push({ id: 'vendor-1', role: 'VENDOR' })
+      ctx.payouts.push({ id: 'payout-1', vendorId: 'vendor-1', storeId: 'store-1', amount: 50, status: 'PAID', bookingIds: ['booking_1'] })
+      ctx.orderItems.push({ id: 'item-1', vendorId: 'vendor-1', vendorEarnings: 100, paymentStatus: 'PAID', orderStatus: 'DELIVERED', deliveredAt: new Date(Date.now() - 10 * 86400000) })
+
+      const { POST } = await import('@/app/api/vendor/payouts/route')
+      const request = { cookies: { get: () => ({ value: 'token' }) }, json: async () => ({ vendorId: 'vendor-1', storeId: 'store-1', amount: 60 }) } as any
+
+      const response = await POST(request)
+      expect(response.status).toBe(201)
+    })
+
+    it('429 when rate limit exceeded for payouts POST', async () => {
+      rateLimitMock.mockReturnValue(() => ({
+        success: false,
+        response: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+      }))
+      mockRequireSuperAdmin.mockResolvedValue({ userId: 'superadmin-1', role: 'SUPER_ADMIN' } as any)
+      const { POST } = await import('@/app/api/vendor/payouts/route')
+      const request = { cookies: { get: () => ({ value: 'token' }) }, json: async () => ({ vendorId: 'vendor-1', storeId: 'store-1', amount: 10 }) } as any
+
+      const response = await POST(request)
+      expect(response.status).toBe(429)
+    })
   })
 
   describe('PATCH /api/vendor/payouts/[payoutId]', () => {
@@ -229,6 +325,17 @@ describe('Vendor payout routes', () => {
 
       const { PATCH } = await import('@/app/api/vendor/payouts/[payoutId]/route')
       const request = { cookies: { get: () => ({ value: 'token' }) }, json: async () => ({ status: 'PENDING' }) } as any
+
+      const response = await PATCH(request, { params: { payoutId: 'payout-1' } })
+      expect(response.status).toBe(400)
+    })
+
+    it('booking payout cannot be marked paid via vendor PATCH route', async () => {
+      mockRequireAdmin.mockResolvedValue({ userId: 'admin-1', role: 'ADMIN' } as any)
+      ctx.payouts.push({ id: 'payout-1', vendorId: 'vendor-1', storeId: 'store-1', amount: 100, status: 'PENDING', bookingIds: ['booking_1'] })
+
+      const { PATCH } = await import('@/app/api/vendor/payouts/[payoutId]/route')
+      const request = { cookies: { get: () => ({ value: 'token' }) }, json: async () => ({ status: 'PAID' }) } as any
 
       const response = await PATCH(request, { params: { payoutId: 'payout-1' } })
       expect(response.status).toBe(400)

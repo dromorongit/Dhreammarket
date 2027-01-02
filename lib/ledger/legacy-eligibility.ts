@@ -53,10 +53,15 @@ export async function getLegacyEligibleEarnings(
     },
     select: {
       amount: true,
+      bookingIds: true,
     },
   })
 
-  const alreadyPaidOut = pendingPayouts.reduce(
+  const orderPayouts = pendingPayouts.filter(
+    (p) => !p.bookingIds || p.bookingIds.length === 0
+  )
+
+  const alreadyPaidOut = orderPayouts.reduce(
     (sum, payout) => sum + (payout.amount as number),
     0
   )

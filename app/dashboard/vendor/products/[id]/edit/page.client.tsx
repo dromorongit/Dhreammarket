@@ -5,10 +5,12 @@ import { useRouter, useParams } from 'next/navigation'
 import { Card, CardContent, CardHeader } from '@/components/Card'
 import { Button } from '@/components/Button'
 import { Input } from '@/components/Input'
+import { Skeleton } from '@/components/Skeleton'
 import ImageUpload from '@/components/ImageUpload'
 import { SearchableCategorySelector } from '@/components/SearchableCategorySelector'
 import Toggle from '@/components/settings/Toggle'
 import Link from 'next/link'
+import { formatPrice } from '@/lib/currency'
 
 interface Category {
   id: string
@@ -54,6 +56,9 @@ interface Product {
   reservedQuantity?: number
   lowStockThreshold?: number
   categoryId: string
+  store?: {
+    id: string
+  }
   availabilityType?: string
   expectedArrivalDate?: string | null
   estimatedFulfillmentDays?: number | null
@@ -93,6 +98,26 @@ export default function VendorEditProductPageClient() {
   const [saving, setSaving] = useState(false)
   const [isOnboarded, setIsOnboarded] = useState<boolean | null>(null)
   const [store, setStore] = useState<Store | null>(null)
+  const [storeId, setStoreId] = useState<string | null>(null)
+  const [availableServices, setAvailableServices] = useState<Array<{
+    id: string
+    title: string
+    slug: string
+    bookingEnabled: boolean
+    thumbnail: string | null
+    startingPrice: number
+    depositAmount: number
+  }>>([])
+  const [serviceLinks, setServiceLinks] = useState<Array<{
+    serviceId: string
+    label: string
+    sortOrder: number
+  }>>([])
+  const [servicesLoading, setServicesLoading] = useState(false)
+  const [linksLoading, setLinksLoading] = useState(false)
+  const [linkEdits, setLinkEdits] = useState<Record<string, string>>({})
+  const [newLinkServiceId, setNewLinkServiceId] = useState<string | null>(null)
+  const [newLinkLabel, setNewLinkLabel] = useState('')
   const [formData, setFormData] = useState({
     name: '',
     description: '',
@@ -121,12 +146,11 @@ export default function VendorEditProductPageClient() {
 
   useEffect(() => {
     const loadAllData = async () => {
-      await Promise.all([
-        checkOnboardingStatus(),
-        fetchCategories(),
-        fetchBrands(),
-        fetchProduct()
-      ])
+      await checkOnboardingStatus()
+      await fetchCategories()
+      await fetchBrands()
+      await fetchProduct() // sets storeId before services are loaded
+      await Promise.all([fetchAvailableServices(), fetchProductLinks()])
       setLoading(false)
     }
     loadAllData()
@@ -177,6 +201,51 @@ export default function VendorEditProductPageClient() {
     }
   }
 
+  const fetchAvailableServices = async () => {
+    if (!storeId) return
+    setServicesLoading(true)
+    try {
+      const response = await fetch(`/api/services?vendorId=${encodeURIComponent(storeId)}&limit=100`)
+      if (response.ok) {
+        const data = await response.json()
+        const services = (data.services || []).filter((s: any) => s.bookingEnabled)
+        setAvailableServices(services.map((s: any) => ({
+          id: s.id,
+          title: s.title,
+          slug: s.slug,
+          bookingEnabled: s.bookingEnabled,
+          thumbnail: s.thumbnail,
+          startingPrice: Number(s.startingPrice || 0),
+          depositAmount: Number(s.depositAmount || 0),
+        })))
+      }
+    } catch (error) {
+      console.error('Error fetching available services:', error)
+    } finally {
+      setServicesLoading(false)
+    }
+  }
+
+  const fetchProductLinks = async () => {
+    setLinksLoading(true)
+    try {
+      const response = await fetch(`/api/products/${productId}/services`)
+      if (response.ok) {
+        const data = await response.json()
+        const links = (data.services || []).map((s: any) => ({
+          serviceId: s.id,
+          label: s.label || s.service?.title || '',
+          sortOrder: s.sortOrder ?? 0,
+        }))
+        setServiceLinks(links)
+      }
+    } catch (error) {
+      console.error('Error fetching product service links:', error)
+    } finally {
+      setLinksLoading(false)
+    }
+  }
+
   const fetchProduct = async () => {
     try {
       const response = await fetch(`/api/products/${productId}`)
@@ -184,6 +253,9 @@ export default function VendorEditProductPageClient() {
         const data = await response.json()
         const p = data.product as Product
         setProduct(p)
+        if (p.store?.id) {
+          setStoreId(p.store.id)
+        }
 
         const categoryIds = (p.categoryAssignments || [])
           .map((assignment: any) => assignment.productCategoryId)
@@ -245,6 +317,38 @@ export default function VendorEditProductPageClient() {
     })
   }
 
+  const handleLinkLabelChange = (serviceId: string, value: string) => {
+    setLinkEdits(prev => ({ ...prev, [serviceId]: value }))
+  }
+
+  const handleAddLink = () => {
+    if (!newLinkServiceId) return
+    const alreadyLinked = serviceLinks.some((l) => l.serviceId === newLinkServiceId)
+    if (alreadyLinked) return
+    const service = availableServices.find((s) => s.id === newLinkServiceId)
+    setServiceLinks(prev => [
+      ...prev,
+      {
+        serviceId: newLinkServiceId,
+        label: newLinkLabel.trim() || (service?.title || 'Book service'),
+        sortOrder: prev.length,
+      },
+    ])
+    setNewLinkServiceId(null)
+    setNewLinkLabel('')
+  }
+
+  const handleRemoveLink = (serviceId: string) => {
+    setServiceLinks(prev => prev.filter((l) => l.serviceId !== serviceId))
+    setLinkEdits(prev => {
+      const next = { ...prev }
+      delete next[serviceId]
+      return next
+    })
+  }
+
+  const linkedServiceIds = new Set(serviceLinks.map((l) => l.serviceId))
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setErrors({})
@@ -289,6 +393,11 @@ export default function VendorEditProductPageClient() {
         expectedRestockDate: formData.expectedRestockDate || null,
         backOrderNotes: formData.backOrderNotes || null,
         isReturnable: formData.isReturnable,
+        productServiceLinks: serviceLinks.map((l) => ({
+          serviceId: l.serviceId,
+          label: linkEdits[l.serviceId] ?? l.label,
+          sortOrder: l.sortOrder,
+        })),
       }
 
       const response = await fetch(`/api/products/${productId}`, {
@@ -790,6 +899,102 @@ export default function VendorEditProductPageClient() {
                   checked={!formData.isReturnable}
                   onChange={(checked) => setFormData(prev => ({ ...prev, isReturnable: !checked }))}
                 />
+              </div>
+
+              <div className="border-t border-gray-200 pt-6 mb-6">
+                <h3 className="text-sm font-semibold text-gray-700 mb-3">Link to Services</h3>
+                <p className="text-xs text-slate-500 mb-3">
+                  Link this product to booking-enabled services from your store. Customers can book the service directly from the product page.
+                </p>
+
+                <div className="mb-4">
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Available Services <span className="text-slate-400 text-xs font-normal">(booking enabled, same store)</span>
+                  </label>
+                  {servicesLoading ? (
+                    <Skeleton className="h-8 w-32 rounded" />
+                  ) : availableServices.length === 0 ? (
+                    <p className="text-xs text-slate-500">No booking-enabled services found for your store.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {availableServices
+                        .filter((s) => !linkedServiceIds.has(s.id))
+                        .map((s) => (
+                          <div key={s.id} className="flex items-center gap-3 px-3 py-2 border border-slate-200 rounded-lg bg-white">
+                            <div className="flex-1">
+                              <div className="text-sm font-medium text-slate-900">{s.title}</div>
+                              <div className="text-xs text-slate-500">Deposit {formatPrice(s.depositAmount)} · {s.startingPrice === 0 ? 'Custom quote' : formatPrice(s.startingPrice)}</div>
+                            </div>
+                            <select
+                              value={newLinkServiceId === s.id ? '' : ''}
+                              onChange={(e) => setNewLinkServiceId(e.target.value || null)}
+                              className="w-32 px-2 py-1 text-xs border border-slate-300 rounded-md"
+                            >
+                              <option value="">Select label</option>
+                              <option value="Book installation">Book installation</option>
+                              <option value="Book setup">Book setup</option>
+                              <option value="Book consultation">Book consultation</option>
+                            </select>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={newLinkServiceId !== s.id || !newLinkLabel.trim()}
+                              onClick={handleAddLink}
+                            >
+                              Add
+                            </Button>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                  {newLinkServiceId && (
+                    <div className="mt-2 flex items-center gap-2">
+                      <Input
+                        value={newLinkLabel}
+                        onChange={(e) => setNewLinkLabel(e.target.value)}
+                        placeholder="Custom label (e.g. Book installation)"
+                        className="flex-1"
+                      />
+                      <Button type="button" size="sm" onClick={handleAddLink} disabled={!newLinkLabel.trim()}>
+                        Add Link
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                {serviceLinks.length > 0 && (
+                  <div className="mt-4">
+                    <label className="block text-sm font-medium text-gray-700 mb-2">Linked Services</label>
+                    <div className="space-y-2">
+                      {serviceLinks.map((l) => {
+                        const service = availableServices.find((s) => s.id === l.serviceId)
+                        return (
+                          <div key={l.serviceId} className="flex items-center gap-3 px-3 py-2 border border-slate-200 rounded-lg bg-white">
+                            <div className="flex-1">
+                              <div className="text-sm font-medium text-slate-900">{service?.title || 'Service'}</div>
+                              <div className="text-xs text-slate-500">{service?.slug}</div>
+                            </div>
+                            <Input
+                              value={linkEdits[l.serviceId] ?? l.label}
+                              onChange={(e) => handleLinkLabelChange(l.serviceId, e.target.value)}
+                              placeholder="Label"
+                              className="w-48 text-xs border border-slate-300 rounded-md"
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => handleRemoveLink(l.serviceId)}
+                            >
+                              Remove
+                            </Button>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {errors.general && (

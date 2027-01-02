@@ -12,6 +12,7 @@ import {
   PUBLIC_PRODUCT_SELECT,
   PUBLIC_VARIANT_SELECT,
 } from '@/lib/public-selects'
+import { ProductAvailabilityType } from '@prisma/client'
 
 export const runtime = 'nodejs'
 export const revalidate = 60
@@ -209,6 +210,18 @@ export async function PUT(
 
     const body = await request.json()
     const { name, description, price, stock, lowStockThreshold, categoryId, productCategoryId, categoryIds, imageUrls, brandId, salesPrice, dealsPrice, costPrice, variants, availabilityType, expectedArrivalDate, estimatedFulfillmentDays, preOrderNotes, expectedRestockDate, backOrderNotes, isReturnable } = body
+
+interface ProductVariantInput {
+  id?: string
+  color?: string | null
+  size?: string | null
+  age?: string | null
+  sku?: string | null
+  price?: string | number | null | undefined
+  stock?: string | number | null | undefined
+  active?: boolean | undefined
+  costPrice?: number | null | undefined
+}
 
     // Support both categoryId and productCategoryId for backward compatibility
     // Also support categoryIds array for multi-category selection
@@ -409,7 +422,7 @@ if (finalAvailabilityType === 'PREORDER') {
         salesPrice: salesPrice ? parseFloat(salesPrice) : null,
         dealsPrice: dealsPrice ? parseFloat(dealsPrice) : null,
         ...(productCostPrice !== undefined ? { costPrice: productCostPrice } : {}),
-        availabilityType: finalAvailabilityType as any,
+        availabilityType: finalAvailabilityType as ProductAvailabilityType,
         expectedArrivalDate: expectedArrivalDate ? new Date(expectedArrivalDate) : null,
         estimatedFulfillmentDays: estimatedFulfillmentDays !== undefined && estimatedFulfillmentDays !== null ? parseInt(estimatedFulfillmentDays, 10) : null,
         preOrderNotes: sanitizedPreOrderNotes || null,
@@ -423,6 +436,44 @@ if (finalAvailabilityType === 'PREORDER') {
         variants: true,
       },
     })
+
+    // Sync product <-> service links. Only services from the same store that
+    // are booking-enabled may be linked; ownership is validated server-side.
+    const incomingLinks = Array.isArray(body.productServiceLinks) ? body.productServiceLinks : []
+    const isLink = (value: unknown): value is { serviceId: string; label: string; sortOrder?: number } =>
+      typeof value === 'object' && value !== null &&
+      typeof (value as { serviceId?: unknown }).serviceId === 'string' &&
+      typeof (value as { label?: unknown }).label === 'string'
+
+    const validLinks = incomingLinks.filter(isLink)
+    const serviceIds = validLinks.map((l: { serviceId: string; label: string; sortOrder?: number }) => l.serviceId)
+    const services = serviceIds.length
+      ? await getPrisma().service.findMany({
+          where: { id: { in: serviceIds } },
+          select: { id: true, vendorId: true, bookingEnabled: true },
+        })
+      : []
+    const serviceById = new Map(services.map((s) => [s.id, s]))
+
+    const allowedLinks = validLinks.filter((l: { serviceId: string; label: string; sortOrder?: number }) => {
+      const svc = serviceById.get(l.serviceId)
+      return Boolean(svc && svc.vendorId === store.id && svc.bookingEnabled)
+    })
+
+    // Replace all existing links for this product (UNIQUE(productId, serviceId)).
+    await getPrisma().productServiceLink.deleteMany({ where: { productId: params.id } })
+
+    if (allowedLinks.length > 0) {
+      await getPrisma().productServiceLink.createMany({
+        data: allowedLinks.map((l: { serviceId: string; label: string; sortOrder?: number }, index: number) => ({
+          productId: params.id,
+          serviceId: l.serviceId,
+          label: l.label.trim(),
+          sortOrder: typeof l.sortOrder === 'number' && !isNaN(l.sortOrder) ? l.sortOrder : index,
+        })),
+        skipDuplicates: true,
+      })
+    }
 
     // Create audit log for product update
     await createAuditLog({
@@ -495,10 +546,12 @@ if (finalAvailabilityType === 'PREORDER') {
       })
 
       const existingVariantMap = new Map(existingVariants.map(v => [v.id, v.stock]))
-      const incomingVariants = variants as any[]
+      const incomingVariants = (Array.isArray(variants) ? variants : []) as ProductVariantInput[]
 
       // Delete variants that are no longer present
-      const incomingIds = incomingVariants.filter(v => v.id).map(v => v.id)
+      const incomingIds = incomingVariants
+        .filter((v): v is { id: string } => typeof v.id === 'string')
+        .map((v) => v.id)
       if (incomingIds.length > 0) {
         await getPrisma().productVariant.deleteMany({
           where: { productId: params.id, id: { notIn: incomingIds } },
@@ -515,7 +568,7 @@ if (finalAvailabilityType === 'PREORDER') {
         const variantCostPrice = variantCostPrices.get(variantIndex)
         const variantCostData =
           variantCostPrice === undefined ? {} : { costPrice: variantCostPrice }
-        const variantStock = variant.stock !== undefined && variant.stock !== null ? parseInt(variant.stock, 10) : 0
+        const variantStock = variant.stock !== undefined && variant.stock !== null ? parseInt(String(variant.stock), 10) : 0
 
         if (variant.id) {
           // Update existing variant
@@ -529,7 +582,7 @@ if (finalAvailabilityType === 'PREORDER') {
                size: variant.size || null,
                age: variant.age || null,
                sku: variant.sku || null,
-               price: variant.price !== undefined && variant.price !== null && variant.price !== '' ? parseFloat(variant.price) : null,
+               price: variant.price !== undefined && variant.price !== null && variant.price !== '' ? parseFloat(String(variant.price)) : null,
                stock: variantStock,
                active: variant.active !== undefined ? variant.active : true,
                ...variantCostData,
@@ -555,7 +608,7 @@ if (finalAvailabilityType === 'PREORDER') {
               size: variant.size || null,
               age: variant.age || null,
               sku: variant.sku || null,
-              price: variant.price !== undefined && variant.price !== null && variant.price !== '' ? parseFloat(variant.price) : null,
+              price: variant.price !== undefined && variant.price !== null && variant.price !== '' ? parseFloat(String(variant.price)) : null,
               stock: variantStock,
               active: variant.active !== undefined ? variant.active : true,
               ...variantCostData,

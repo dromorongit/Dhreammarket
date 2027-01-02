@@ -43,6 +43,19 @@ interface ProductForMetadata {
   reviewCount: number
   vendorProducts: RelatedProduct[]
   relatedProducts: RelatedProduct[]
+  linkedServices: Array<{
+    label: string
+    sortOrder: number
+    service: {
+      id: string
+      slug: string
+      title: string
+      startingPrice: number
+      depositAmount: number
+      thumbnail: string | null
+      bookingEnabled: boolean
+    }
+  }>
 }
 
 async function getProductInfo(idOrSlug: string): Promise<ProductForMetadata | null> {
@@ -122,6 +135,39 @@ async function getProductInfo(idOrSlug: string): Promise<ProductForMetadata | nu
         relatedProducts = categoryProducts.filter((p) => !vendorProductIds.has(p.id))
       }
 
+      const links = await getPrisma().productServiceLink.findMany({
+        where: { productId: product.id },
+        orderBy: { sortOrder: 'asc' },
+        select: {
+          label: true,
+          sortOrder: true,
+          service: {
+            select: {
+              id: true,
+              slug: true,
+              title: true,
+              startingPrice: true,
+              depositAmount: true,
+              thumbnail: true,
+              bookingEnabled: true,
+            },
+          },
+        },
+      })
+      const linkedServices = links.map((l) => ({
+        label: l.label,
+        sortOrder: l.sortOrder,
+        service: {
+          id: l.service.id,
+          slug: l.service.slug,
+          title: l.service.title,
+          startingPrice: Number(l.service.startingPrice || 0),
+          depositAmount: Number(l.service.depositAmount || 0),
+          thumbnail: l.service.thumbnail,
+          bookingEnabled: l.service.bookingEnabled,
+        },
+      }))
+
       return {
         id: product.id,
         slug: product.slug,
@@ -137,6 +183,7 @@ async function getProductInfo(idOrSlug: string): Promise<ProductForMetadata | nu
         reviewCount: product.reviewCount ?? 0,
         vendorProducts,
         relatedProducts,
+        linkedServices,
       }
     }
 
@@ -246,7 +293,7 @@ export default async function ProductPage({ params }: { params: { id: string } }
             }),
           }}
         />
-        <ProductClient vendorProducts={[]} relatedProducts={[]} />
+        <ProductClient vendorProducts={[]} relatedProducts={[]} linkedServices={[]} />
       </>
     )
   }
@@ -266,7 +313,7 @@ export default async function ProductPage({ params }: { params: { id: string } }
           { name: product?.name ?? 'Product', url: `/marketplace/product/${product?.slug ?? product?.id}` },
         ]}
       />
-      <ProductClient vendorProducts={product.vendorProducts} relatedProducts={product.relatedProducts} />
+      <ProductClient vendorProducts={product.vendorProducts} relatedProducts={product.relatedProducts} linkedServices={product.linkedServices} />
     </>
   )
 }

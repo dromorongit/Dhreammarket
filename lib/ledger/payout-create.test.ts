@@ -40,7 +40,7 @@ function buildClient(seed: any = {}) {
           if (where.storeId !== undefined && p.storeId !== where.storeId) return false
           if (where.status?.in !== undefined && !where.status.in.includes(p.status)) return false
           return true
-        }).map((p: any) => ({ amount: p.amount }))
+        }).map((p: any) => ({ amount: p.amount, bookingIds: p.bookingIds }))
       }),
       create: vi.fn(async (args: any) => ({ id: 'payout_created', ...(args?.data ?? {}) })),
     },
@@ -92,6 +92,16 @@ describe('createPayoutWithinLedger', () => {
     if (!r2.ok && r2.reason === 'EXCEEDS_AVAILABLE') {
       expect(Number(r2.available.toString())).toBe(40)
     }
+  })
+
+  it('booking payout does not reduce available for order payout', async () => {
+    const seed: any = {
+      items: [{ id: 'i1', storeId: 'store-1', vendorEarnings: 100, deliveredAt: new Date(Date.now() - 10 * 86400000), paymentStatus: 'PAID', orderStatus: 'DELIVERED', source: 'ONLINE' }],
+      payouts: [{ storeId: 'store-1', amount: 60, status: 'PAID', bookingIds: ['booking_1'] }],
+    }
+    const { client } = buildClient(seed)
+    const r = await createPayoutWithinLedger(client, { vendorId: 'vendor-1', storeId: 'store-1', amount: 100 })
+    expect(r.ok).toBe(true)
   })
 
   it('exactly-equal succeeds, one pesewa more rejected', async () => {

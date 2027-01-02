@@ -37,17 +37,60 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
 
     const sanitizedMessage = sanitizeUserContent(message.trim(), { maxLength: 2000 })
 
-    const review = await getPrisma().vendorReview.findUnique({
+    // A vendor may reply to a given review only once.
+    const existingReply = await getPrisma().vendorReviewReply.findFirst({
+      where: { reviewId, vendorId: payload.userId },
+    })
+    if (existingReply) {
+      return NextResponse.json({ error: 'You can only reply to this review once' }, { status: 400 })
+    }
+
+    // Resolve the review: it may be a vendor review (order-linked) or a service
+    // review (booking-linked). The vendor must own the store behind the review.
+    const vendorReview = await getPrisma().vendorReview.findUnique({
       where: { id: reviewId },
       include: { store: { select: { userId: true } } },
     })
 
-    if (!review) {
+    if (vendorReview) {
+      const vendorId = vendorReview.store.userId
+      if (vendorId !== payload.userId && payload.role !== 'SUPER_ADMIN' && payload.role !== 'ADMIN') {
+        return NextResponse.json({ error: 'You can only reply to reviews of your own store' }, { status: 403 })
+      }
+
+      const reply = await getPrisma().vendorReviewReply.create({
+        data: {
+          reviewId,
+          vendorId: payload.userId,
+          message: sanitizedMessage,
+        },
+      })
+
+      return NextResponse.json({ reply }, { status: 201 })
+    }
+
+    const serviceReview = await getPrisma().serviceReview.findUnique({
+      where: { id: reviewId },
+      include: {
+        booking: {
+          select: {
+            id: true,
+            storeId: true,
+            store: { select: { userId: true } },
+          },
+        },
+      },
+    })
+
+    if (!serviceReview) {
       return NextResponse.json({ error: 'Review not found' }, { status: 404 })
     }
 
-    const vendorId = review.store.userId
+    if (!serviceReview.booking?.store) {
+      return NextResponse.json({ error: 'Review is not linked to a store' }, { status: 400 })
+    }
 
+    const vendorId = serviceReview.booking.store.userId
     if (vendorId !== payload.userId && payload.role !== 'SUPER_ADMIN' && payload.role !== 'ADMIN') {
       return NextResponse.json({ error: 'You can only reply to reviews of your own store' }, { status: 403 })
     }

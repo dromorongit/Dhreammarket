@@ -47,6 +47,8 @@ interface Service {
   }>
   tags: string[]
   estimatedDeliveryTime: string | null
+  bookingEnabled?: boolean
+  nextAvailableSlot?: string | null
 }
 
 interface Category {
@@ -76,6 +78,9 @@ function ServicesContent() {
   const [selectedCategory, setSelectedCategory] = useState('')
   const [selectedPricingType, setSelectedPricingType] = useState('')
   const [selectedAvailability, setSelectedAvailability] = useState('')
+  const [selectedLocationType, setSelectedLocationType] = useState('')
+  const [selectedLocation, setSelectedLocation] = useState('')
+  const [selectedAvailableSoon, setSelectedAvailableSoon] = useState('')
   const [minPrice, setMinPrice] = useState('')
   const [maxPrice, setMaxPrice] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
@@ -85,11 +90,17 @@ function ServicesContent() {
     const categoryParam = searchParams?.get('category') ?? ''
     const pricingParam = searchParams?.get('pricingType') ?? ''
     const availabilityParam = searchParams?.get('availabilityStatus') ?? ''
+    const locationTypeParam = searchParams?.get('locationType') ?? ''
+    const locationParam = searchParams?.get('location') ?? ''
+    const availableSoonParam = searchParams?.get('availableSoon') ?? ''
     const sortParam = searchParams?.get('sortBy') ?? 'newest'
     const searchParam = searchParams?.get('search') ?? ''
     setSelectedCategory(categoryParam)
     setSelectedPricingType(pricingParam)
     setSelectedAvailability(availabilityParam)
+    setSelectedLocationType(locationTypeParam)
+    setSelectedLocation(locationParam)
+    setSelectedAvailableSoon(availableSoonParam)
     setSortBy(sortParam)
     setSearchQuery(searchParam)
   }, [searchParams])
@@ -105,7 +116,7 @@ function ServicesContent() {
       fetchServices()
     }, 300)
     return () => clearTimeout(debounceTimer)
-  }, [selectedCategory, selectedPricingType, selectedAvailability, minPrice, maxPrice, sortBy])
+  }, [selectedCategory, selectedPricingType, selectedAvailability, selectedLocationType, selectedLocation, selectedAvailableSoon, minPrice, maxPrice, sortBy])
 
   const fetchCategories = async () => {
     try {
@@ -130,6 +141,9 @@ function ServicesContent() {
       if (selectedCategory) params.set('categoryId', selectedCategory)
       if (selectedPricingType) params.set('pricingType', selectedPricingType)
       if (selectedAvailability) params.set('availabilityStatus', selectedAvailability)
+      if (selectedLocationType) params.set('locationType', selectedLocationType)
+      if (selectedLocation) params.set('location', selectedLocation)
+      if (selectedAvailableSoon) params.set('availableSoon', selectedAvailableSoon)
       if (minPrice) params.set('minPrice', minPrice)
       if (maxPrice) params.set('maxPrice', maxPrice)
       if (searchQuery.trim()) params.set('search', searchQuery.trim())
@@ -168,6 +182,9 @@ function ServicesContent() {
     if (selectedCategory) params.set('category', selectedCategory)
     if (selectedPricingType) params.set('pricingType', selectedPricingType)
     if (selectedAvailability) params.set('availabilityStatus', selectedAvailability)
+    if (selectedLocationType) params.set('locationType', selectedLocationType)
+    if (selectedLocation) params.set('location', selectedLocation)
+    if (selectedAvailableSoon) params.set('availableSoon', selectedAvailableSoon)
     if (sortBy !== 'newest') params.set('sortBy', sortBy)
     if (minPrice) params.set('minPrice', minPrice)
     if (maxPrice) params.set('maxPrice', maxPrice)
@@ -180,6 +197,9 @@ function ServicesContent() {
     setSelectedCategory('')
     setSelectedPricingType('')
     setSelectedAvailability('')
+    setSelectedLocationType('')
+    setSelectedLocation('')
+    setSelectedAvailableSoon('')
     setMinPrice('')
     setMaxPrice('')
     setSearchQuery('')
@@ -270,6 +290,27 @@ function ServicesContent() {
                       <option value="UNAVAILABLE">Unavailable</option>
                     </select>
                   </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">Location Type</label>
+                    <select value={selectedLocationType} onChange={(e) => setSelectedLocationType(e.target.value)} className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-royal-blue/50">
+                      <option value="">All</option>
+                      <option value="AT_VENDOR">At Vendor</option>
+                      <option value="AT_CUSTOMER">At Customer</option>
+                      <option value="ONLINE">Online</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">Location</label>
+                    <input type="text" value={selectedLocation} onChange={(e) => setSelectedLocation(e.target.value)} placeholder="City / area" className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-royal-blue/50" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">Available Soon</label>
+                    <select value={selectedAvailableSoon} onChange={(e) => setSelectedAvailableSoon(e.target.value)} className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-royal-blue/50">
+                      <option value="">Any time</option>
+                      <option value="today">Today</option>
+                      <option value="this-week">This Week</option>
+                    </select>
+                  </div>
                   <div className="flex gap-2">
                     <div className="flex-1">
                       <label className="block text-xs font-medium text-slate-600 mb-1">Min Price</label>
@@ -298,6 +339,7 @@ function ServicesContent() {
                   <option value="oldest">Oldest</option>
                   <option value="price-low">Price: Low to High</option>
                   <option value="price-high">Price: High to Low</option>
+                  <option value="nextAvailableSlot">Next Available Slot</option>
                 </select>
               </div>
 
@@ -323,7 +365,15 @@ function ServicesContent() {
                 <>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                     {services.map((service) => (
-                      <ServiceCard key={service.id} service={service} wishlistServiceIds={wishlistServiceIds} />
+                      <ServiceCard
+                        key={service.id}
+                        service={{
+                          ...service,
+                          bookingEnabled: service.bookingEnabled,
+                          nextAvailableSlot: service.nextAvailableSlot,
+                        }}
+                        wishlistServiceIds={wishlistServiceIds}
+                      />
                     ))}
                   </div>
 

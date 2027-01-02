@@ -48,6 +48,8 @@ interface Service {
   tags: string[]
   estimatedDeliveryTime: string | null
   requirementsFromCustomer?: string | null
+  bookingEnabled?: boolean
+  nextAvailableSlot?: string | null
 }
 
 interface ServiceCardProps {
@@ -131,11 +133,19 @@ export default memo(function ServiceCard({ service, wishlistServiceIds, classNam
             View Service
           </Button>
         </Link>
-        <Link href={`/services/request?serviceId=${service.id}`} className="w-full">
-          <Button variant="outline" size="sm" className="w-full h-7 text-[11px] px-2 py-1 rounded-lg">
-            Book Service
-          </Button>
-        </Link>
+        {service.bookingEnabled && service.nextAvailableSlot ? (
+          <Link href={`/bookings/new?serviceId=${service.id}`} className="w-full">
+            <Button variant="outline" size="sm" className="w-full h-7 text-[11px] px-2 py-1 rounded-lg">
+              Book
+            </Button>
+          </Link>
+        ) : (
+          <Link href={`/services/request?serviceId=${service.id}`} className="w-full">
+            <Button variant="outline" size="sm" className="w-full h-7 text-[11px] px-2 py-1 rounded-lg">
+              Book Service
+            </Button>
+          </Link>
+        )}
         <div className="flex items-center gap-1.5 min-w-0">
           {service.store && (
             <p className="text-[10px] text-slate-500 truncate min-w-0">

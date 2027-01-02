@@ -137,6 +137,8 @@ interface Service {
   tags: string[]
   estimatedDeliveryTime: string | null
   requirementsFromCustomer?: string | null
+  bookingEnabled?: boolean
+  nextAvailableSlot?: string | null
 }
 
 interface ServiceCategory {
@@ -305,6 +307,9 @@ function MarketplaceContent() {
   const [serviceMinPrice, setServiceMinPrice] = useState('')
   const [serviceMaxPrice, setServiceMaxPrice] = useState('')
   const [serviceSearchQuery, setServiceSearchQuery] = useState('')
+  const [serviceLocationType, setServiceLocationType] = useState('')
+  const [serviceLocation, setServiceLocation] = useState('')
+  const [serviceAvailableSoon, setServiceAvailableSoon] = useState<'today' | 'this-week' | ''>('')
 
   useEffect(() => {
     if (viewMode === 'products') {
@@ -384,18 +389,21 @@ function MarketplaceContent() {
   })
 
   const { data: servicesData, isPending: servicesPending } = useQuery({
-    queryKey: ['services', 'marketplace', servicePagination.page, servicePagination.limit, selectedServiceCategory, serviceSortBy, serviceMinPrice, serviceMaxPrice, serviceSearchQuery],
+    queryKey: ['services', 'marketplace', servicePagination.page, servicePagination.limit, selectedServiceCategory, serviceSortBy, serviceMinPrice, serviceMaxPrice, serviceSearchQuery, serviceLocationType, serviceLocation, serviceAvailableSoon],
     queryFn: async () => {
       try {
         const params = new URLSearchParams()
         params.set('page', String(servicePagination.page))
         params.set('limit', String(servicePagination.limit))
-        params.set('sortBy', serviceSortBy === 'newest' ? 'createdAt' : serviceSortBy === 'price-low' ? 'startingPrice' : serviceSortBy === 'price-high' ? 'startingPrice' : serviceSortBy === 'alphabetical' ? 'alphabetical' : serviceSortBy === 'featured' ? 'featured' : 'createdAt')
-        params.set('sortOrder', serviceSortBy === 'price-high' || serviceSortBy === 'price-low' || serviceSortBy === 'alphabetical' ? 'asc' : 'desc')
+        params.set('sortBy', serviceSortBy === 'newest' ? 'createdAt' : serviceSortBy === 'price-low' ? 'startingPrice' : serviceSortBy === 'price-high' ? 'startingPrice' : serviceSortBy === 'alphabetical' ? 'alphabetical' : serviceSortBy === 'featured' ? 'featured' : serviceSortBy === 'nextAvailableSlot' ? 'nextAvailableSlot' : 'createdAt')
+        params.set('sortOrder', serviceSortBy === 'price-high' || serviceSortBy === 'price-low' || serviceSortBy === 'alphabetical' || serviceSortBy === 'nextAvailableSlot' ? 'asc' : 'desc')
         if (selectedServiceCategory) params.set('categoryId', selectedServiceCategory)
         if (serviceMinPrice) params.set('minPrice', serviceMinPrice)
         if (serviceMaxPrice) params.set('maxPrice', serviceMaxPrice)
         if (serviceSearchQuery) params.set('search', serviceSearchQuery)
+        if (serviceLocationType) params.set('locationType', serviceLocationType)
+        if (serviceLocation) params.set('location', serviceLocation)
+        if (serviceAvailableSoon) params.set('availableSoon', serviceAvailableSoon)
         const response = await fetch(`/api/services?${params.toString()}`)
         if (!response.ok) throw new Error('Failed to fetch services')
         return response.json()
@@ -407,7 +415,7 @@ function MarketplaceContent() {
   })
 
   const { data: servicesCountData } = useQuery({
-    queryKey: ['services', 'count', selectedServiceCategory, serviceMinPrice, serviceMaxPrice, serviceSearchQuery],
+    queryKey: ['services', 'count', selectedServiceCategory, serviceMinPrice, serviceMaxPrice, serviceSearchQuery, serviceLocationType, serviceLocation, serviceAvailableSoon],
     queryFn: async () => {
       try {
         const params = new URLSearchParams()
@@ -415,6 +423,9 @@ function MarketplaceContent() {
         if (serviceMinPrice) params.set('minPrice', serviceMinPrice)
         if (serviceMaxPrice) params.set('maxPrice', serviceMaxPrice)
         if (serviceSearchQuery) params.set('search', serviceSearchQuery)
+        if (serviceLocationType) params.set('locationType', serviceLocationType)
+        if (serviceLocation) params.set('location', serviceLocation)
+        if (serviceAvailableSoon) params.set('availableSoon', serviceAvailableSoon)
         const countResponse = await fetch(`/api/services?${params.toString()}&limit=1`)
         if (countResponse.ok) {
           const countData = await countResponse.json()
@@ -571,7 +582,7 @@ function MarketplaceContent() {
 
   useEffect(() => {
     setServicePagination({ page: 1, limit: 12, totalPages: servicePagination.totalPages })
-  }, [selectedServiceCategory, serviceSortBy, serviceMinPrice, serviceMaxPrice, serviceSearchQuery])
+  }, [selectedServiceCategory, serviceSortBy, serviceMinPrice, serviceMaxPrice, serviceSearchQuery, serviceLocationType, serviceLocation, serviceAvailableSoon])
 
   useEffect(() => {
     setProductPagination(prev => ({ ...prev, totalPages: totalProductCount > 0 ? Math.ceil(totalProductCount / prev.limit) : 0 }))
@@ -601,6 +612,9 @@ function MarketplaceContent() {
     const productMinPriceParam = searchParams?.get('minPrice') ?? ''
     const productMaxPriceParam = searchParams?.get('maxPrice') ?? ''
     const productAvailabilityParam = searchParams?.get('availability') ?? ''
+    const serviceLocationTypeParam = searchParams?.get('serviceLocationType') ?? ''
+    const serviceLocationParam = searchParams?.get('serviceLocation') ?? ''
+    const serviceAvailableSoonParam = searchParams?.get('serviceAvailableSoon') ?? ''
     setSelectedCategory(categoryParam)
     setSelectedBrand(brandParam)
     setSelectedVendorCategory(vendorCategoryParam)
@@ -621,6 +635,15 @@ function MarketplaceContent() {
     }
     if (productAvailabilityParam) {
       setProductAvailabilityType(productAvailabilityParam)
+    }
+    if (serviceLocationTypeParam) {
+      setServiceLocationType(serviceLocationTypeParam)
+    }
+    if (serviceLocationParam) {
+      setServiceLocation(serviceLocationParam)
+    }
+    if (serviceAvailableSoonParam) {
+      setServiceAvailableSoon(serviceAvailableSoonParam as 'today' | 'this-week')
     }
   }, [searchParams])
 
@@ -1117,20 +1140,39 @@ function MarketplaceContent() {
 
           {viewMode === 'services' && (
             <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
-              <div className="p-4 flex items-center gap-3 border-b border-slate-100">
-                <input
-                  type="text"
-                  placeholder="Search services..."
-                  value={serviceSearchQuery}
-                  onChange={(e) => { setServiceSearchQuery(e.target.value); syncFilterToUrl('search', e.target.value) }}
-                  className="flex-1 px-4 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-royal-blue/50"
-                />
+               <div className="p-4 flex flex-col sm:flex-row gap-3 border-b border-slate-100">
+                 <input
+                   type="text"
+                   placeholder="Search services..."
+                   value={serviceSearchQuery}
+                   onChange={(e) => { setServiceSearchQuery(e.target.value); syncFilterToUrl('search', e.target.value) }}
+                   className="flex-1 px-4 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-royal-blue/50"
+                 />
+                 <select value={serviceLocationType} onChange={(e) => { setServiceLocationType(e.target.value); syncFilterToUrl('serviceLocationType', e.target.value) }} className="px-3 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-royal-blue/50">
+                   <option value="">Any location type</option>
+                   <option value="AT_VENDOR">At Vendor</option>
+                   <option value="AT_CUSTOMER">At Customer</option>
+                   <option value="ONLINE">Online</option>
+                 </select>
+                 <input
+                   type="text"
+                   placeholder="Location / area"
+                   value={serviceLocation}
+                   onChange={(e) => { setServiceLocation(e.target.value); syncFilterToUrl('serviceLocation', e.target.value) }}
+                   className="px-3 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-royal-blue/50"
+                 />
+                 <select value={serviceAvailableSoon} onChange={(e) => { setServiceAvailableSoon(e.target.value as 'today' | 'this-week'); syncFilterToUrl('serviceAvailableSoon', e.target.value) }} className="px-3 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-royal-blue/50">
+                   <option value="">Availability</option>
+                   <option value="today">Available today</option>
+                   <option value="this-week">Available this week</option>
+                 </select>
                  <select value={serviceSortBy} onChange={(e) => { setServiceSortBy(e.target.value); syncFilterToUrl('serviceSort', e.target.value) }} className="px-3 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-royal-blue/50">
                    <option value="newest">Newest</option>
                    <option value="price-low">Price: Low to High</option>
                    <option value="price-high">Price: High to Low</option>
                    <option value="alphabetical">Alphabetical</option>
                    <option value="featured">Featured</option>
+                   <option value="nextAvailableSlot">Next Available Slot</option>
                  </select>
                </div>
                
@@ -1148,10 +1190,10 @@ function MarketplaceContent() {
                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
                        </svg>
                      }
-                     title="No services found"
-                     description="Try adjusting your filters or search query."
-                      actionLabel="Clear Filters"
-                      onAction={() => { setSelectedServiceCategory(''); setServiceSearchQuery(''); setServiceMinPrice(''); setServiceMaxPrice(''); setServiceSortBy('newest'); syncFilterToUrl('serviceCategory', ''); syncFilterToUrl('search', ''); syncFilterToUrl('serviceSort', 'newest'); }}
+                      title="No services found"
+                      description="Try adjusting your filters or search query."
+                       actionLabel="Clear Filters"
+                       onAction={() => { setSelectedServiceCategory(''); setServiceSearchQuery(''); setServiceMinPrice(''); setServiceMaxPrice(''); setServiceSortBy('newest'); setServiceLocationType(''); setServiceLocation(''); setServiceAvailableSoon(''); syncFilterToUrl('serviceCategory', ''); syncFilterToUrl('search', ''); syncFilterToUrl('serviceSort', 'newest'); syncFilterToUrl('serviceLocationType', ''); syncFilterToUrl('serviceLocation', ''); syncFilterToUrl('serviceAvailableSoon', ''); }}
                    />
                  </div>
                ) : (

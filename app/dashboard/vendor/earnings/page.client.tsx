@@ -1,102 +1,122 @@
 'use client'
 
 import { useEffect, useState, useCallback } from 'react'
+import Link from 'next/link'
 import { Card, CardContent } from '@/components/Card'
 import { Button } from '@/components/Button'
 import { Badge } from '@/components/Badge'
 import { EmptyState } from '@/components/EmptyState'
 import { Skeleton, SkeletonCard } from '@/components/Skeleton'
-import { formatPrice } from '@/lib/currency'
+import { formatCurrency } from '@/lib/currency'
+import { formatGhanaPhoneNumber } from '@/lib/phone'
 
-interface OrderItemEarnings {
-  id: string
-  orderId: string
-  productId: string
-  quantity: number
-  price: number
-  grossAmount: number
-  processorFee: number | null
-  netAmount: number | null
-  platformCommission: number
-  vendorEarnings: number
-  commissionRate: number
-  createdAt: string
-  product: {
-    name: string
-  }
-  order: {
-    id: string
-    createdAt: string
-    paymentStatus: string
-    status?: string
-  }
+interface EarningsSummary {
+  onlinePaid: number
+  offlineRecorded: number
+  awaitingPayout: number
+  paidOut: number
+  inDisputeWindow: number
+  onHoldDisputed: number
 }
 
-interface Payout {
+interface EarningsBooking {
   id: string
-  amount: number
-  status: 'PENDING' | 'PROCESSING' | 'PAID' | 'FAILED' | 'CANCELLED'
-  reference?: string
-  note?: string
-  paidAt?: string
-  createdAt: string
+  service: { id: string; title: string; slug: string } | null
+  customer: { id: string; email: string; profile: { firstName: string | null; lastName: string | null; phone: string | null } } | null
+  guestName: string | null
+  guestPhone: string | null
+  source: string
+  status: string
+  totalAmount: number
+  currency: string
+  startAt: string
+  payments: Array<{
+    id: string
+    amount: number
+    status: string
+    method: string | null
+    reference: string
+    paidAt: string | null
+  }>
+}
+
+const BOOKING_SOURCE_LABELS: Record<string, string> = {
+  ONLINE: 'Online',
+  WALK_IN: 'Walk-in',
+  WHATSAPP: 'WhatsApp',
+}
+
+const BOOKING_STATUS_LABELS: Record<string, string> = {
+  PENDING: 'Pending',
+  CONFIRMED: 'Confirmed',
+  RESCHEDULED: 'Rescheduled',
+  CANCELLED: 'Cancelled',
+  COMPLETED: 'Completed',
+  NO_SHOW: 'No Show',
+  DISPUTED: 'Disputed',
+  REFUNDED: 'Refunded',
+}
+
+const STATUS_VARIANTS: Record<string, 'default' | 'success' | 'warning' | 'danger' | 'info'> = {
+  PENDING: 'warning',
+  CONFIRMED: 'info',
+  RESCHEDULED: 'info',
+  CANCELLED: 'danger',
+  COMPLETED: 'success',
+  NO_SHOW: 'danger',
+  DISPUTED: 'warning',
+  REFUNDED: 'default',
+}
+
+const SOURCE_VARIANTS: Record<string, 'default' | 'success' | 'warning' | 'danger' | 'info'> = {
+  ONLINE: 'info',
+  WALK_IN: 'success',
+  WHATSAPP: 'default',
+}
+
+const PAYMENT_STATUS_LABELS: Record<string, string> = {
+  PENDING: 'Pending',
+  PAID: 'Paid',
+  FAILED: 'Failed',
+  CANCELLED: 'Cancelled',
+  REFUNDED: 'Refunded',
 }
 
 export default function VendorEarningsPageClient() {
-  const [earnings, setEarnings] = useState<OrderItemEarnings[]>([])
-  const [payouts, setPayouts] = useState<Payout[]>([])
-  const [availableBalance, setAvailableBalance] = useState<number>(0)
-  const [deductions, setDeductions] = useState<any[]>([])
-  const [totalDeductions, setTotalDeductions] = useState<number>(0)
-  const [deductionMode, setDeductionMode] = useState<string>('off')
-  const [payoutSummary, setPayoutSummary] = useState<{ totalPaid: number; totalPending: number; totalProcessing: number } | null>(null)
+  const [summary, setSummary] = useState<EarningsSummary | null>(null)
+  const [bookings, setBookings] = useState<EarningsBooking[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState<'earnings' | 'payouts'>('earnings')
+  const [page, setPage] = useState(1)
+  const [limit] = useState(50)
+  const [totalPages, setTotalPages] = useState(1)
+  const [total, setTotal] = useState(0)
 
   const fetchEarnings = useCallback(async () => {
     try {
-      const response = await fetch('/api/vendor/earnings')
-      if (response.ok) {
-        const data = await response.json()
-        setEarnings(data.earnings || [])
-      } else {
-        setError('Failed to load earnings')
-      }
-    } catch (err) {
-      console.error('Error fetching earnings:', err)
-      setError('Failed to load earnings')
-    }
-  }, [])
-
-  const fetchPayouts = useCallback(async () => {
-    try {
-      const response = await fetch('/api/vendor/payouts/me')
-      if (response.ok) {
-        const data = await response.json()
-        setPayouts(data.payouts || [])
-        setAvailableBalance(data.availableBalance || 0)
-        setDeductions(data.openDeductions || [])
-        setTotalDeductions(data.totalOpenDeductions || 0)
-        setDeductionMode(data.mode || 'off')
-        setPayoutSummary(data.summary || null)
-      } else {
-        setError('Failed to load payouts')
-      }
-    } catch (err) {
-      console.error('Error fetching payouts:', err)
-      setError('Failed to load payouts')
-    }
-  }, [])
-
-  useEffect(() => {
-    const fetchData = async () => {
       setLoading(true)
-      await Promise.all([fetchEarnings(), fetchPayouts()])
+      setError(null)
+      const params = new URLSearchParams({ page: page.toString(), limit: limit.toString() })
+      const res = await fetch(`/api/vendor/earnings-summary?${params.toString()}`)
+      if (!res.ok) {
+        setError('Failed to load earnings')
+        return
+      }
+      const data = await res.json()
+      setSummary(data.summary || { onlinePaid: 0, offlineRecorded: 0, awaitingPayout: 0, paidOut: 0 })
+      setBookings(data.bookings || [])
+      setTotalPages(data.pagination?.totalPages || 1)
+      setTotal(data.pagination?.total || 0)
+    } catch (err) {
+      setError('Failed to load earnings')
+    } finally {
       setLoading(false)
     }
-    fetchData()
-  }, [fetchEarnings, fetchPayouts])
+  }, [page, limit])
+
+  useEffect(() => {
+    fetchEarnings()
+  }, [fetchEarnings])
 
   const formatDate = (dateStr: string) => {
     return new Date(dateStr).toLocaleDateString('en-GH', {
@@ -106,32 +126,12 @@ export default function VendorEarningsPageClient() {
     })
   }
 
-  const getPayoutStatusBadge = (status: string) => {
-    const colors: Record<string, string> = {
-      PENDING: 'bg-yellow-100 text-yellow-800',
-      PROCESSING: 'bg-blue-100 text-blue-800',
-      PAID: 'bg-green-100 text-green-800',
-      FAILED: 'bg-red-100 text-red-800',
-      CANCELLED: 'bg-gray-100 text-gray-800',
-    }
-    return colors[status] || 'bg-gray-100 text-gray-800'
-  }
+  const getStatusVariant = (status: string) => STATUS_VARIANTS[status] || 'default'
+  const getSourceVariant = (source: string) => SOURCE_VARIANTS[source] || 'default'
+  const paymentStatusVariant = (status: string) => (status === 'PAID' ? 'success' : status === 'PENDING' ? 'warning' : 'danger')
 
-  const totalGross = earnings.reduce((sum, item) => sum + item.grossAmount, 0)
-  const totalCommission = earnings.reduce((sum, item) => sum + item.platformCommission, 0)
-  const totalEarnings = earnings.reduce((sum, item) => sum + item.vendorEarnings, 0)
-  const totalPaid = payoutSummary?.totalPaid ?? 0
-  const totalPending = payoutSummary?.totalPending ?? 0
-
-  // The API already excludes non-sale orders, and this is the second half of
-  // the same rule: a row that somehow slipped through with a cancelled order
-  // must not be summed into the totals.
-  const saleEarnings = earnings.filter(item =>
-    item.order.paymentStatus === 'PAID' && item.order.status !== 'CANCELLED'
-  )
-  const totalGrossSale = saleEarnings.reduce((sum, item) => sum + item.grossAmount, 0)
-  const totalCommissionSale = saleEarnings.reduce((sum, item) => sum + item.platformCommission, 0)
-  const totalEarningsSale = saleEarnings.reduce((sum, item) => sum + item.vendorEarnings, 0)
+  const empty = { onlinePaid: 0, offlineRecorded: 0, awaitingPayout: 0, paidOut: 0, inDisputeWindow: 0, onHoldDisputed: 0 }
+  const s = summary || empty
 
   if (loading) {
     return (
@@ -168,279 +168,170 @@ export default function VendorEarningsPageClient() {
   return (
     <div className="min-h-screen bg-slate-50 py-8">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        {/* Header */}
         <div className="mb-8">
-          <h1 className="text-3xl font-bold text-deep-navy">Earnings & Payouts</h1>
-          <p className="text-slate-600 mt-1">Track your earnings and payout history</p>
+          <h1 className="text-3xl font-bold text-deep-navy">Earnings</h1>
+          <p className="text-slate-600 mt-1">
+            Online amounts are collected by Dhream. Offline amounts are recorded by you,
+            not paid out by Dhream.
+          </p>
         </div>
 
-        {/* Summary Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+        {/* Summary cards */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
           <Card variant="elevated">
             <CardContent className="p-6">
-              <p className="text-sm text-slate-500 mb-1">Total Gross Sales</p>
-              <p className="text-2xl font-bold text-deep-navy">{formatPrice(totalGrossSale)}</p>
+              <p className="text-sm text-slate-500 mb-1 flex items-center gap-2">
+                <span className="text-info">Online</span> Paid
+              </p>
+              <p className="text-2xl font-bold text-emerald-600">{formatCurrency(s.onlinePaid)}</p>
+              <p className="text-xs text-slate-500 mt-2">Collected by Dhream from online bookings</p>
             </CardContent>
           </Card>
+
           <Card variant="elevated">
             <CardContent className="p-6">
-              <p className="text-sm text-slate-500 mb-1">Platform Commission</p>
-              <p className="text-2xl font-bold text-royal-blue">{formatPrice(totalCommissionSale)}</p>
+              <p className="text-sm text-slate-500 mb-1 flex items-center gap-2">
+                <span className="text-success">Offline</span> Recorded
+              </p>
+              <p className="text-2xl font-bold text-amber-600">{formatCurrency(s.offlineRecorded)}</p>
+              <p className="text-xs text-slate-500 mt-2">Recorded by you &mdash; not paid out by Dhream</p>
             </CardContent>
           </Card>
+
           <Card variant="elevated">
             <CardContent className="p-6">
-              <p className="text-sm text-slate-500 mb-1">Your Earnings</p>
-              <p className="text-2xl font-bold text-emerald-600">{formatPrice(totalEarningsSale)}</p>
+              <p className="text-sm text-slate-500 mb-1">Awaiting Payout</p>
+              <p className="text-2xl font-bold text-royal-blue">{formatCurrency(s.awaitingPayout)}</p>
+              <p className="text-xs text-slate-500 mt-2">Online earnings not yet paid out</p>
+            </CardContent>
+          </Card>
+
+          <Card variant="elevated">
+            <CardContent className="p-6">
+              <p className="text-sm text-slate-500 mb-1">Paid Out</p>
+              <p className="text-2xl font-bold text-slate-700">{formatCurrency(s.paidOut)}</p>
+              <p className="text-xs text-slate-500 mt-2">Payouts already sent to you</p>
+            </CardContent>
+          </Card>
+
+          <Card variant="elevated">
+            <CardContent className="p-6">
+              <p className="text-sm text-slate-500 mb-1 flex items-center gap-2">
+                <span className="text-warning">In Dispute Window</span>
+              </p>
+              <p className="text-2xl font-bold text-amber-600">{formatCurrency(s.inDisputeWindow)}</p>
+              <p className="text-xs text-slate-500 mt-2">Completed online bookings customers can still dispute</p>
+            </CardContent>
+          </Card>
+
+          <Card variant="elevated">
+            <CardContent className="p-6">
+              <p className="text-sm text-slate-500 mb-1 flex items-center gap-2">
+                <span className="text-danger">On Hold (Disputed)</span>
+              </p>
+              <p className="text-2xl font-bold text-rose-600">{formatCurrency(s.onHoldDisputed)}</p>
+              <p className="text-xs text-slate-500 mt-2">Online bookings with an open dispute are held</p>
             </CardContent>
           </Card>
         </div>
 
-        {/* Payout Summary */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
-          <Card variant="elevated">
-            <CardContent className="p-6">
-              <p className="text-sm text-slate-500 mb-1">Total Paid Out</p>
-              <p className="text-2xl font-bold text-emerald-600">{formatPrice(totalPaid)}</p>
-            </CardContent>
-          </Card>
-          <Card variant="elevated">
-            <CardContent className="p-6">
-              <p className="text-sm text-slate-500 mb-1">Pending Payouts</p>
-              <p className="text-2xl font-bold text-amber-600">{formatPrice(totalPending)}</p>
-            </CardContent>
-          </Card>
-        </div>
-
-        {/* Tabs */}
-        <div className="flex gap-4 mb-6">
-          <button
-            onClick={() => setActiveTab('earnings')}
-            className={`px-4 py-2 font-medium rounded-lg transition-colors ${
-              activeTab === 'earnings'
-                ? 'bg-royal-blue text-white'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            Earnings History
-          </button>
-          <button
-            onClick={() => setActiveTab('payouts')}
-            className={`px-4 py-2 font-medium rounded-lg transition-colors ${
-              activeTab === 'payouts'
-                ? 'bg-royal-blue text-white'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            Payout History
-          </button>
-        </div>
-
-        {/* Earnings Tab */}
-        {activeTab === 'earnings' && (
-          <Card variant="elevated">
-            <CardContent className="p-0">
-              {earnings.length === 0 ? (
-                <EmptyState
-                  icon={
-                    <svg className="w-12 h-12 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                    </svg>
-                  }
-                  title="No Earnings Yet"
-                  description="Your earnings will appear here when you make sales."
-                />
-              ) : (
-                <>
-                  {/* Mobile Card View */}
-                  <div className="block md:hidden divide-y divide-gray-200">
-                    {earnings.map((item) => (
-                      <div key={item.id} className="p-4 space-y-3">
-                        <div className="flex justify-between items-start">
-                          <div>
-                            <p className="font-medium text-gray-900">#{item.orderId.slice(-8)}</p>
-                            <p className="text-sm text-gray-500">{item.product.name}</p>
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2 text-sm">
-                          <div>
-                            <span className="text-gray-500">Gross:</span>
-                            <span className="ml-1">{formatPrice(item.grossAmount)}</span>
-                          </div>
-                          <div>
-                            <span className="text-gray-500">Commission:</span>
-                            <span className="ml-1 text-royal-blue">{formatPrice(item.platformCommission)}</span>
-                          </div>
-                          <div>
-                            <span className="text-gray-500">Your Earnings:</span>
-                            <span className="ml-1 font-medium text-emerald-600">{formatPrice(item.vendorEarnings)}</span>
-                          </div>
-                          <div>
-                            <span className="text-gray-500">Date:</span>
-                            <span className="ml-1">{formatDate(item.createdAt)}</span>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* Desktop Table View */}
-                  <div className="hidden md:block overflow-x-auto">
-                    <table className="w-full">
-                      <thead className="bg-slate-50 border-b border-slate-200">
-                        <tr>
-                          <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Order</th>
-                          <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Product</th>
-                           <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Gross</th>
-                           <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Payment fee</th>
-                           <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Commission</th>
-                           <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Your Earnings</th>
-                          <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Date</th>
+        {/* Bookings table */}
+        <Card variant="elevated">
+          <CardContent className="p-0">
+            <div className="overflow-x-auto">
+              <table className="w-full">
+                <thead className="bg-slate-50 border-b border-slate-200">
+                  <tr>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Booking</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Service</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Client</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Source</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Amount</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Payment</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Date</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {bookings.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="px-6 py-8 text-center text-slate-500">
+                        No bookings yet
+                      </td>
+                    </tr>
+                  ) : (
+                    bookings.map((b) => {
+                      const clientName = b.customer
+                        ? [(b.customer.profile?.firstName ?? ''), (b.customer.profile?.lastName ?? '')].filter(Boolean).join(' ') || 'Client'
+                        : b.guestName || 'Guest'
+                      const clientPhone = b.customer?.profile?.phone || b.guestPhone
+                      const latestPayment = b.payments[0]
+                      return (
+                        <tr key={b.id} className="hover:bg-slate-50">
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <p className="font-medium text-deep-navy">#{b.id.slice(-6)}</p>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <p className="text-slate-700">{b.service?.title || 'Service'}</p>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <p className="text-slate-700">{clientName}</p>
+                            {clientPhone && (
+                              <p className="text-xs text-slate-500">{formatGhanaPhoneNumber(clientPhone)}</p>
+                            )}
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <Badge variant={getSourceVariant(b.source)} size="sm">
+                              {BOOKING_SOURCE_LABELS[b.source] || b.source}
+                            </Badge>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <p className="text-slate-700 font-medium">{formatCurrency(b.totalAmount)}</p>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <Badge variant={paymentStatusVariant(latestPayment?.status || 'PENDING')} size="sm">
+                              {PAYMENT_STATUS_LABELS[latestPayment?.status || 'PENDING'] || 'Pending'}
+                            </Badge>
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap text-slate-600">
+                            {formatDate(b.startAt)}
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <Badge variant={getStatusVariant(b.status)} size="sm">
+                              {BOOKING_STATUS_LABELS[b.status] || b.status}
+                            </Badge>
+                          </td>
                         </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200">
-                        {earnings.map((item) => (
-                          <tr key={item.id} className="hover:bg-slate-50">
-                            <td className="px-6 py-4 whitespace-nowrap">
-                              <p className="font-medium text-deep-navy">#{item.orderId.slice(-8)}</p>
-                            </td>
-                            <td className="px-6 py-4 whitespace-nowrap">
-                              <p className="text-slate-700">{item.product.name}</p>
-                            </td>
-                             <td className="px-6 py-4 whitespace-nowrap">
-                               <p className="text-slate-700">{formatPrice(item.grossAmount)}</p>
-                             </td>
-                             <td className="px-6 py-4 whitespace-nowrap">
-                               <p className="text-slate-700">{formatPrice(item.processorFee ?? 0)}</p>
-                             </td>
-                             <td className="px-6 py-4 whitespace-nowrap">
-                               <p className="text-royal-blue">{formatPrice(item.platformCommission)} {item.commissionRate === 0 ? '(0% (WhatsApp/manual order))' : `(${(item.commissionRate * 100).toFixed(0)}%)`}</p>
-                             </td>
-                            <td className="px-6 py-4 whitespace-nowrap">
-                              <p className="font-medium text-emerald-600">{formatPrice(item.vendorEarnings)}</p>
-                            </td>
-                            <td className="px-6 py-4 whitespace-nowrap text-slate-600">
-                              {formatDate(item.createdAt)}
-                            </td>
-                          </tr>
-                        ))}
-                       </tbody>
-                      </table>
-                    </div>
-                </>
-              )}
-            </CardContent>
-          </Card>
-        )}
+                      )
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
 
-        {/* Payouts Tab */}
-        {activeTab === 'payouts' && (
-          <Card variant="elevated">
-            <CardContent className="p-0">
-              <div className="p-4 border-b">
-                <p>Available to pay out: {formatPrice(availableBalance)}</p>
-                <p>Deductions: {formatPrice(totalDeductions)}</p>
-                {deductions.length === 0 ? (
-                  <p>No deductions.</p>
-                ) : (
-                  deductions.map((d) => (
-                    <div key={d.id} className="text-sm">
-                      {new Date(d.createdAt).toLocaleDateString()} {d.orderNumber} {formatPrice(d.amount)} Refund
-                    </div>
-                  ))
-                )}
-                <p className="text-xs text-slate-500">
-                  {deductionMode === 'enforce'
-                    ? 'Deductions come from refunds you approved. They reduce your next payout.'
-                    : 'Deductions are recorded but your payouts are currently reviewed manually.'}
+            {totalPages > 1 && (
+              <div className="flex items-center justify-between p-4 border-t border-slate-200 bg-slate-50">
+                <p className="text-sm text-slate-600">
+                  Showing {((page - 1) * limit) + 1} to {Math.min(page * limit, total)} of {total} bookings
                 </p>
+                <div className="flex gap-2">
+                  <Button variant="outline" size="sm" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page === 1}>
+                    Previous
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={page === totalPages}>
+                    Next
+                  </Button>
+                </div>
               </div>
-              {payouts.length === 0 ? (
-                <EmptyState
-                  icon={
-                    <svg className="w-12 h-12 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6m5 4h6" />
-                    </svg>
-                  }
-                  title="No Payouts Yet"
-                  description="Payouts will appear here when the platform processes your earnings."
-                />
-              ) : (
-                <>
-                  {/* Mobile Card View */}
-                  <div className="block md:hidden divide-y divide-gray-200">
-                    {payouts.map((payout) => (
-                      <div key={payout.id} className="p-4 space-y-3">
-                        <div className="flex justify-between items-start">
-                          <div>
-                            <p className="font-medium text-gray-900">{formatPrice(payout.amount)}</p>
-                          </div>
-                          <span className={`inline-flex px-2 py-1 text-xs font-medium rounded-full ${getPayoutStatusBadge(payout.status)}`}>
-                            {payout.status}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2 text-sm">
-                          <div>
-                            <span className="text-gray-500">Date:</span>
-                            <span className="ml-1">{formatDate(payout.createdAt)}</span>
-                          </div>
-                          <div>
-                            <span className="text-gray-500">Paid:</span>
-                            <span className="ml-1">{payout.paidAt ? formatDate(payout.paidAt) : '-'}</span>
-                          </div>
-                        </div>
-                        {payout.note && (
-                          <div className="text-sm">
-                            <span className="text-gray-500">Note:</span>
-                            <span className="ml-1">{payout.note}</span>
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
+            )}
+          </CardContent>
+        </Card>
 
-                  {/* Desktop Table View */}
-                  <div className="hidden md:block overflow-x-auto">
-                    <table className="w-full">
-                      <thead className="bg-slate-50 border-b border-slate-200">
-                        <tr>
-                          <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Amount</th>
-                          <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Status</th>
-                          <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Date</th>
-                          <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Paid Date</th>
-                          <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Note</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200">
-                        {payouts.map((payout) => (
-                          <tr key={payout.id} className="hover:bg-slate-50">
-                            <td className="px-6 py-4 whitespace-nowrap">
-                              <p className="font-medium text-deep-navy">{formatPrice(payout.amount)}</p>
-                            </td>
-                            <td className="px-6 py-4 whitespace-nowrap">
-                              <Badge className={getPayoutStatusBadge(payout.status)}>
-                                {payout.status}
-                              </Badge>
-                            </td>
-                            <td className="px-6 py-4 whitespace-nowrap text-slate-600">
-                              {formatDate(payout.createdAt)}
-                            </td>
-                            <td className="px-6 py-4 whitespace-nowrap text-slate-600">
-                              {payout.paidAt ? formatDate(payout.paidAt) : '-'}
-                            </td>
-                            <td className="px-6 py-4 whitespace-nowrap text-slate-600">
-                              {payout.note || '-'}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </>
-              )}
-            </CardContent>
-          </Card>
-        )}
+        <p className="mt-6 text-xs text-slate-400">
+          Offline amounts (walk-in / WhatsApp) are recorded by you and are not part of Dhream&rsquo;s payouts.
+          Use <Link href="/dashboard/vendor/payouts" className="text-royal-blue hover:underline">Payouts</Link>
+          to view online payouts processed by Dhream.
+        </p>
       </div>
     </div>
   )

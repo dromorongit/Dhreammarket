@@ -6,6 +6,7 @@ import { createAuditLog } from '@/lib/audit-log'
 import { getPayoutLedgerMode } from '@/lib/ledger/payout-config'
 import { computeStoreBalance } from '@/lib/ledger/payout-eligibility'
 import { createPayoutWithinLedger, type CreatePayoutResult } from '@/lib/ledger/payout-create'
+import { rateLimit } from '@/lib/rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -25,6 +26,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const requestedVendorId = searchParams.get('vendorId')
     const status = searchParams.get('status')
+    const kind = searchParams.get('kind')
     const limit = parseInt(searchParams.get('limit') || '50')
     const offset = parseInt(searchParams.get('offset') || '0')
 
@@ -51,7 +53,11 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
 
-    const payouts = await getPrisma().vendorPayout.findMany({
+    // Fetch every payout matching the base where so the kind filter (which must
+    // treat NULL or empty bookingIds as order payouts) is applied before
+    // pagination. Totals are computed on the filtered set so pagination stays
+    // correct.
+    const allPayouts = await getPrisma().vendorPayout.findMany({
       where,
       include: {
         vendor: {
@@ -74,11 +80,18 @@ export async function GET(request: NextRequest) {
         },
       },
       orderBy: { createdAt: 'desc' },
-      take: limit,
-      skip: offset,
     })
 
-    const total = await getPrisma().vendorPayout.count({ where })
+    const isBookingPayout = (p: any) => Array.isArray(p.bookingIds) && p.bookingIds.length > 0
+    const filtered =
+      kind === 'booking'
+        ? allPayouts.filter(isBookingPayout)
+        : kind === 'order'
+          ? allPayouts.filter((p) => !isBookingPayout(p))
+          : allPayouts
+
+    const total = filtered.length
+    const payouts = filtered.slice(offset, offset + limit)
 
     return NextResponse.json({
       payouts,
@@ -100,6 +113,11 @@ export async function POST(request: NextRequest) {
     const authResult = await requireSuperAdmin()
     if (authResult instanceof Response) {
       return authResult
+    }
+
+    const rateLimitCheck = rateLimit('vendor-payouts', authResult.userId)(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
     }
 
     const { vendorId, storeId, amount, reference, note } = await request.json()
@@ -303,6 +321,30 @@ export async function PATCH(
       return NextResponse.json({ error: 'Payout not found' }, { status: 404 })
     }
 
+    const isBookingPayout =
+      Array.isArray(existingPayout.bookingIds) && existingPayout.bookingIds.length > 0
+
+    if (isBookingPayout) {
+      if (status === 'PAID') {
+        return NextResponse.json(
+          { error: 'Booking payouts cannot be marked paid from this route' },
+          { status: 400 }
+        )
+      }
+      if (reference !== undefined) {
+        return NextResponse.json(
+          { error: 'Reference cannot be changed on booking payouts' },
+          { status: 400 }
+        )
+      }
+      if (paidAt !== undefined) {
+        return NextResponse.json(
+          { error: 'paidAt cannot be changed on booking payouts' },
+          { status: 400 }
+        )
+      }
+    }
+
     const allowedTransitions: Record<string, string[]> = {
       PENDING: ['PROCESSING', 'PAID', 'FAILED', 'CANCELLED'],
       PROCESSING: ['PAID', 'FAILED'],
@@ -332,7 +374,7 @@ export async function PATCH(
       }
     }
 
-    if (body.hasOwnProperty('paidAt') || paidAt !== undefined) {
+    if (paidAt !== undefined) {
       if (status !== 'PAID') {
         return NextResponse.json(
           { error: 'paidAt may only be set when status is PAID' },
@@ -467,13 +509,16 @@ async function getVendorUnpaidEligibleEarnings(vendorId: string) {
     },
     select: {
       amount: true,
+      bookingIds: true,
     },
   })
 
-  const alreadyPaidOut = pendingPayouts.reduce(
-    (sum, payout) => sum + payout.amount,
-    0
-  )
+  const alreadyPaidOut = pendingPayouts.reduce((sum, payout) => {
+    // Only order payouts count against earnings: missing or empty bookingIds.
+    const isBookingPayout = Array.isArray(payout.bookingIds) && payout.bookingIds.length > 0
+    if (isBookingPayout) return sum
+    return sum + payout.amount
+  }, 0)
 
   return Math.max(eligibleEarnings - alreadyPaidOut, 0)
 }

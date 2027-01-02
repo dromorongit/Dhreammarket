@@ -1,0 +1,26 @@
+-- Additive migration: track the slice of a booking payment's refundedAmount
+-- that is awaiting Paystack confirmation (manual check / timeout / failure).
+--
+-- refundPendingAmount is the portion of refundedAmount that has been reserved
+-- but not yet confirmed by Paystack. Invariant: 0 <= refundPendingAmount <=
+-- refundedAmount at all times.
+--
+-- Lifecycle:
+--   * refundBookingPayment (online path): increment both refundedAmount and
+--     refundPendingAmount by the refund amount.
+--   * refund.processed webhook: clear refundPendingAmount to 0 (acceptance by
+--     Paystack is not confirmation; only the processed webhook confirms).
+--   * refund.failed webhook: decrement both refundedAmount and
+--     refundPendingAmount by the failed amount (release only that refund's slice).
+--   * Paystack definite rejection: decrement both by the refund amount (roll back).
+--   * Timeout / network error: keep both incremented; mark paystackRefundRef as
+--     PAYSTACK_REFUND_MANUAL_CHECK for admin resolution.
+--   * mark-not-refunded admin action: release only refundPendingAmount
+--     (refundedAmount = refundedAmount - refundPendingAmount, then zero it).
+--   * mark-refunded admin action: clear refundPendingAmount to 0 (admin attests
+--     Paystack already refunded).
+--
+-- Only adds a new column with a default of 0; no existing data is modified.
+
+-- AddColumn
+ALTER TABLE "booking_payments" ADD COLUMN "refundPendingAmount" DECIMAL(12,2) NOT NULL DEFAULT 0;

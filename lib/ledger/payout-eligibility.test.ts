@@ -80,7 +80,7 @@ function buildClient(seed: { items?: SeedItem[]; returnRequests?: SeedReturnRequ
           }
           if (where?.status?.in !== undefined && !where.status.in.includes(p.status)) return false
           return true
-        }).map((p) => ({ amount: p.amount }))
+        }).map((p) => ({ amount: p.amount, bookingIds: p.bookingIds }))
       }),
     },
     store: {
@@ -216,6 +216,20 @@ describe('computeStoreBalance', () => {
       ],
     })
     const b = await computeStoreBalance(client, { storeId: 's1', now: NOW, holdDays: 0 })
+    expect(b.paid.toString()).toBe('20')
+    expect(b.available.toString()).toBe('80')
+  })
+
+  it('booking payouts excluded from paid in computeStoreBalance', async () => {
+    const client = buildClient({
+      items: [{ id: 'i1', storeId: 's1', vendorEarnings: 100, deliveredAt: new Date(NOW.getTime() - 10 * DAY), paymentStatus: 'PAID', orderStatus: 'DELIVERED', source: 'ONLINE' }],
+      payouts: [
+        { storeId: 's1', amount: 30, status: 'PAID', bookingIds: ['booking_1'] },
+        { storeId: 's1', amount: 20, status: 'PENDING' },
+      ],
+    })
+    const b = await computeStoreBalance(client, { storeId: 's1', now: NOW, holdDays: 0 })
+    // Only the order payout (20) is subtracted; booking payout (30) is excluded
     expect(b.paid.toString()).toBe('20')
     expect(b.available.toString()).toBe('80')
   })

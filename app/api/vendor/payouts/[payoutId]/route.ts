@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getPrisma } from '@/lib/prisma'
 import { requireAdmin, requireSuperAdmin } from '@/lib/adminAuth'
 import { createAuditLog } from '@/lib/audit-log'
+import { rateLimit } from '@/lib/rate-limit'
 
 export const dynamic = 'force-dynamic'
 
@@ -15,6 +16,11 @@ export async function PATCH(
       return authResult
     }
 
+    const rateLimitCheck = rateLimit('vendor-payouts', authResult.userId)(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
+    }
+
     const { payoutId } = params
     const body = await request.json()
     const { status, reference, note, paidAt } = body
@@ -25,6 +31,30 @@ export async function PATCH(
 
     if (!existingPayout) {
       return NextResponse.json({ error: 'Payout not found' }, { status: 404 })
+    }
+
+    const isBookingPayout =
+      Array.isArray(existingPayout.bookingIds) && existingPayout.bookingIds.length > 0
+
+    if (isBookingPayout) {
+      if (status === 'PAID') {
+        return NextResponse.json(
+          { error: 'Booking payouts cannot be marked paid from this route' },
+          { status: 400 }
+        )
+      }
+      if (reference !== undefined) {
+        return NextResponse.json(
+          { error: 'Reference cannot be changed on booking payouts' },
+          { status: 400 }
+        )
+      }
+      if (paidAt !== undefined) {
+        return NextResponse.json(
+          { error: 'paidAt cannot be changed on booking payouts' },
+          { status: 400 }
+        )
+      }
     }
 
     const allowedTransitions: Record<string, string[]> = {
@@ -106,6 +136,11 @@ export async function DELETE(
     const authResult = await requireSuperAdmin()
     if (authResult instanceof Response) {
       return authResult
+    }
+
+    const rateLimitCheck = rateLimit('vendor-payouts', authResult.userId)(request)
+    if (rateLimitCheck.success !== true) {
+      return rateLimitCheck.response
     }
 
     const { payoutId } = params
