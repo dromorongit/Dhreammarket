@@ -12,6 +12,7 @@ export function ChipsScrollRow({ children, showArrows = true }: ChipsScrollRowPr
   const scrollRef = useRef<HTMLDivElement>(null)
   const [canScrollLeft, setCanScrollLeft] = useState(false)
   const [canScrollRight, setCanScrollRight] = useState(false)
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false)
 
   const updateScrollState = useCallback(() => {
     const el = scrollRef.current
@@ -33,8 +34,15 @@ export function ChipsScrollRow({ children, showArrows = true }: ChipsScrollRowPr
     }
   }, [updateScrollState])
 
-  const prefersReducedMotion =
-    typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+  useEffect(() => {
+    if (typeof matchMedia === 'function') {
+      const mediaQuery = matchMedia('(prefers-reduced-motion: reduce)')
+      setPrefersReducedMotion(mediaQuery.matches)
+      const handler = (e: MediaQueryListEvent) => setPrefersReducedMotion(e.matches)
+      mediaQuery.addEventListener('change', handler)
+      return () => mediaQuery.removeEventListener('change', handler)
+    }
+  }, [])
 
   const scrollLeft = useCallback(() => {
     const el = scrollRef.current

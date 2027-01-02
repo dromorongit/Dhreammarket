@@ -18,6 +18,9 @@ export async function GET(request: NextRequest) {
     const limit = parseInt(request.nextUrl.searchParams.get('limit') || '10')
     const userId = payload?.userId
 
+    // For RECOMMENDED_FOR_YOU, if user is not logged in, fall back to trending
+    const effectiveType = type === 'RECOMMENDED_FOR_YOU' && !userId ? 'TRENDING' : type
+
     const engine = getAIEngine()
 
     const reasonsMap: Record<string, string[]> = {
@@ -28,10 +31,10 @@ export async function GET(request: NextRequest) {
       TRENDING: ['TRENDING'],
     }
 
-    const reasons = (reasonsMap[type] ?? ['RECOMMENDED_FOR_YOU']) as RecommendationReason[]
+    const reasons = (reasonsMap[effectiveType] ?? ['RECOMMENDED_FOR_YOU']) as RecommendationReason[]
 
     const input = {
-      userId: type === 'RECOMMENDED_FOR_YOU' || type === 'PERSONALIZED' || type === 'TRENDING' ? userId : undefined,
+      userId: effectiveType === 'RECOMMENDED_FOR_YOU' || effectiveType === 'PERSONALIZED' || effectiveType === 'TRENDING' ? userId : undefined,
       entityType: entityType || undefined,
       entityId: entityId || undefined,
       limit,
@@ -44,6 +47,10 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ recommendations })
   } catch (error) {
     console.error('Error fetching AI recommendations:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    // Log stack trace for debugging
+    if (error instanceof Error) {
+      console.error('Stack trace:', error.stack)
+    }
+    return NextResponse.json({ error: 'Internal server error', details: error instanceof Error ? error.message : 'Unknown error' }, { status: 500 })
   }
 }
